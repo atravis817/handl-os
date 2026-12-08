@@ -125,6 +125,7 @@ def create_handler(runtime: HandlRuntime):
   <div id="killBox" title="Subscription Active · Kill Switch Armed" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
     <span style="display:flex;align-items:center;gap:6px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="killLabel">Active</span></span>
     <div style="display:flex;gap:4px;">
+      <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
       <button class="btn btn-ghost btn-sm" title="Send Feedback to Antigravity" onclick="sendFeedback()">💬</button>
       <button class="btn btn-ghost btn-sm" onclick="signOut()">Sign Out</button>
     </div>
@@ -323,6 +324,18 @@ def create_handler(runtime: HandlRuntime):
       <button class="btn" style="flex:1;" onclick="window.open(document.getElementById('subBrowserUrl').value, 'handl_auth', 'width=960,height=720')">1. Open Login Window</button>
       <button class="btn btn-green" style="flex:1;" onclick="confirmSubBrowser()">2. Confirm &amp; Save</button>
     </div>
+  </div>
+</div>
+
+<div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:246px;width:380px;background:#121217;border:1px solid var(--accent);border-radius:12px;padding:16px;box-shadow:0 12px 36px rgba(0,0,0,0.6);z-index:220;">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+    <span id="tourStepLabel" style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Step 1 of 5</span>
+    <button class="btn btn-ghost btn-sm" onclick="endTour()">Skip</button>
+  </div>
+  <h3 id="tourTitle" style="margin:0 0 6px;font-size:15px;"></h3>
+  <p id="tourBody" style="margin:0 0 12px;font-size:12px;color:var(--muted);line-height:1.45;"></p>
+  <div style="display:flex;justify-content:flex-end;gap:8px;">
+    <button class="btn btn-sm" id="tourNextBtn" onclick="nextTourStep()">Next →</button>
   </div>
 </div>
 
@@ -564,8 +577,33 @@ async function sendFeedback() {
   await fetch('/feedback', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg.trim(), user: localStorage.getItem('handl_user') || 'anonymous'}) });
   alert('Feedback sent to Antigravity!');
 }
+const TOUR_STEPS = [
+  { tab: 'plugins', idx: 6, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on Salesforce (Trinity Org) and Outlook using the 2-step Guided Portal Connect.' },
+  { tab: 'mission', idx: 0, title: '2. Select & Sign Into Your AI', body: 'Pick your AI provider (OpenAI, Anthropic, Gemini, Grok) in the top bar of Pipeline Command to power Relay, drafting, and coaching.' },
+  { tab: 'mission', idx: 0, title: '3. Sync & Run Pipeline', body: 'Click ⚡ Sync & Run Pipeline to ingest your live Salesforce data and surface Stage-4 >14d stalls, Track C gaps, and Open Cases.' },
+  { tab: 'queue', idx: 1, title: '4. Review & Approve Outreach', body: 'In Sign-Off Queue, review AI-drafted messages (Disclaimer Lock ON), select individual or all items, and click Open in Mail.' },
+  { tab: 'voice', idx: 5, title: '5. Mine Leads & Coach Calls', body: 'Use Opportunity Miner for dormant leads, and Voice Coaching to upload appointment clips for AI ratings and tactical tweaks.' }
+];
+let tourIdx = 0;
+function startTour() { tourIdx = 0; renderTour(); document.getElementById('tourModal').classList.remove('hidden'); }
+function endTour() { document.getElementById('tourModal').classList.add('hidden'); localStorage.setItem('handl_tour_done', '1'); }
+function renderTour() {
+  const s = TOUR_STEPS[tourIdx];
+  showTab(s.tab, document.querySelectorAll('.nav-btn')[s.idx]);
+  document.getElementById('tourStepLabel').textContent = `Step ${tourIdx + 1} of ${TOUR_STEPS.length}`;
+  document.getElementById('tourTitle').textContent = s.title;
+  document.getElementById('tourBody').textContent = s.body;
+  document.getElementById('tourNextBtn').textContent = tourIdx === TOUR_STEPS.length - 1 ? 'Finish ✓' : 'Next →';
+}
+function nextTourStep() {
+  if (tourIdx >= TOUR_STEPS.length - 1) { endTour(); return; }
+  tourIdx++;
+  renderTour();
+}
 if (!localStorage.getItem('handl_user')) {
   document.getElementById('authModal').classList.remove('hidden');
+} else if (!localStorage.getItem('handl_tour_done')) {
+  startTour();
 }
 loadQueue();
 loadPlugins();
