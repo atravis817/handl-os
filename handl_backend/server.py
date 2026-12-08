@@ -414,6 +414,7 @@ async function loadInAppTenants() {
       <div><strong>${t.tenant_id}</strong> <span style="font-size:11px;color:var(--muted);">(${t.plan} · ${t.reason})</span></div>
       <div style="display:flex;gap:6px;">
         <button class="btn btn-sm btn-green" onclick="inAppSetEnt('${t.tenant_id}', true, 'active')">Active</button>
+        <button class="btn btn-sm" style="background:var(--accent);box-shadow:none;" onclick="inAppSetEnt('${t.tenant_id}', true, 'owner_override')">Override</button>
         <button class="btn btn-sm" style="background:var(--amber);box-shadow:none;" onclick="inAppSetEnt('${t.tenant_id}', true, 'past_due')">Past Due</button>
         <button class="btn btn-sm btn-red" onclick="inAppSetEnt('${t.tenant_id}', false, 'unpaid_subscription')">Kill Switch</button>
       </div>
@@ -609,6 +610,7 @@ async function loadTenants(){
     <div><strong>${t.tenant_id}</strong> <span style="font-size:12px;color:#a1a1aa;">(${t.plan} · ${t.reason})</span></div>
     <div style="display:flex;gap:6px;">
       <button class="btn btn-green" onclick="setEnt('${t.tenant_id}',true,'active')">Active</button>
+      <button class="btn" onclick="setEnt('${t.tenant_id}',true,'owner_override')">Override</button>
       <button class="btn btn-amber" onclick="setEnt('${t.tenant_id}',true,'past_due')">Past Due</button>
       <button class="btn btn-red" onclick="setEnt('${t.tenant_id}',false,'unpaid_subscription')">Kill Switch</button>
     </div></div>`).join('');
