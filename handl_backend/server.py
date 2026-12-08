@@ -321,7 +321,7 @@ def create_handler(runtime: HandlRuntime):
     <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Sign in on the portal window, then confirm below to retain your session.</p>
     <input id="subBrowserUrl" type="text" readonly style="width:100%;background:#09090b;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button class="btn" style="flex:1;" onclick="window.open(document.getElementById('subBrowserUrl').value, 'handl_auth', 'width=960,height=720')">1. Open Login Window</button>
+      <a id="subBrowserLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" style="flex:1;text-align:center;text-decoration:none;">1. Open Login Window ↗</a>
       <button class="btn btn-green" style="flex:1;" onclick="confirmSubBrowser()">2. Confirm &amp; Save</button>
     </div>
   </div>
@@ -489,6 +489,7 @@ async function setModel() {
     pendingPluginId = 'agentic_model';
     document.getElementById('subBrowserTitle').textContent = `Sign in to ${provider.toUpperCase()} · Retain Session`;
     document.getElementById('subBrowserUrl').value = aiUrls[provider];
+    document.getElementById('subBrowserLink').href = aiUrls[provider];
     document.getElementById('subBrowserModal').classList.remove('hidden');
   }
 }
@@ -500,6 +501,7 @@ async function togglePlugin(id, connected) {
     pendingPluginId = id;
     document.getElementById('subBrowserTitle').textContent = `Connect ${id} · Retain Session`;
     document.getElementById('subBrowserUrl').value = info.portal_url;
+    document.getElementById('subBrowserLink').href = info.portal_url;
     document.getElementById('subBrowserModal').classList.remove('hidden');
     return;
   }
