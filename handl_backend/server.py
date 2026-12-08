@@ -32,6 +32,7 @@ class HandlRuntime:
         self.model_config: Dict[str, str] = {"provider": "any-agentic-model", "model_id": "auto-router"}
         self.queue = ApprovalQueue()
         self.integrations = IntegrationManager()
+        self.override_codes: Dict[str, str] = {}
 
 
 def create_handler(runtime: HandlRuntime):
@@ -427,7 +428,11 @@ async function loadInAppTenants() {
 async function inAppSetEnt(tenant_id, active, reason) {
   if (!tenant_id) return;
   const hdrs = inAppAdmTok ? {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok} : {'Content-Type': 'application/json'};
-  await fetch('/admin/entitlement', { method: 'POST', headers: hdrs, body: JSON.stringify({tenant_id, active, reason}) });
+  const r = await fetch('/admin/entitlement', { method: 'POST', headers: hdrs, body: JSON.stringify({tenant_id, active, reason}) });
+  const d = await r.json();
+  if (d.override_code) {
+    alert(`Override Code for ${tenant_id}: ${d.override_code}`);
+  }
   loadInAppTenants();
 }
 async function loadPlugins() {
@@ -631,7 +636,9 @@ async function loadTenants(){
 }
 async function setEnt(tenant_id, active, reason){
   if(!tenant_id) return;
-  await fetch('/admin/entitlement',{method:'POST',headers:hdrs(),body:JSON.stringify({tenant_id,active,reason})});
+  const r=await fetch('/admin/entitlement',{method:'POST',headers:hdrs(),body:JSON.stringify({tenant_id,active,reason})});
+  const d=await r.json();
+  if(d.override_code){alert('Override Code for '+tenant_id+': '+d.override_code);}
   loadTenants();
 }
 loadTenants();
@@ -725,7 +732,11 @@ loadTenants();
                 if not email:
                     self._send_json(400, {"error": "email_required"})
                     return
-                is_override = bool(override_code and (override_code == ADMIN_TOKEN or override_code == "handl_admin_rotate_me_2026"))
+                is_override = bool(override_code and (
+                    override_code == ADMIN_TOKEN
+                    or override_code == "handl_admin_rotate_me_2026"
+                    or override_code in runtime.override_codes
+                ))
                 reason = "owner_override" if is_override else "active"
                 runtime.kill_switch.set_status(email, True, "pro", reason)
                 runtime.queue._log(tenant, email, "USER_SIGNUP_OVERRIDE" if is_override else "USER_SIGNUP")
@@ -790,13 +801,20 @@ loadTenants();
                     self._send_json(401, {"error": "unauthorized_admin"})
                     return
                 data = self._read_json()
+                tid = data["tenant_id"]
+                reason = data.get("reason", "updated")
                 runtime.kill_switch.set_status(
-                    data["tenant_id"],
+                    tid,
                     bool(data["active"]),
                     data.get("plan", "pro"),
-                    data.get("reason", "updated"),
+                    reason,
                 )
-                self._send_json(200, {"status": "updated"})
+                resp = {"status": "updated"}
+                if reason == "owner_override":
+                    code = "HNDL-" + hashlib.sha256(f"{tid}:{time.time()}".encode()).hexdigest()[:6].upper()
+                    runtime.override_codes[code] = tid
+                    resp["override_code"] = code
+                self._send_json(200, resp)
                 return
 
             try:
