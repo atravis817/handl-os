@@ -1,6 +1,8 @@
-"""Subscription entitlement and backend kill switch for Handl."""
+"""Subscription entitlement and backend kill switch with SQLite persistence."""
 
+import sqlite3
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict
 
 
@@ -15,13 +17,28 @@ class SubscriptionStatus:
 class EntitlementKillSwitch:
     """Centralized gate that suspends autonomous execution when unpaid."""
 
-    def __init__(self) -> None:
-        self._tenants: Dict[str, SubscriptionStatus] = {
-            "demo-active": SubscriptionStatus("demo-active", True, "pro"),
-        }
+    def __init__(self, db_path: str = "") -> None:
+        default_db = Path.home() / ".handl" / "handl.db"
+        self.db_path = Path(db_path) if db_path else default_db
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS tenants (tenant_id TEXT PRIMARY KEY, active INTEGER, plan TEXT, reason TEXT)"
+        )
+        self._conn.commit()
+        self._tenants: Dict[str, SubscriptionStatus] = {}
+        for row in self._conn.execute("SELECT tenant_id, active, plan, reason FROM tenants"):
+            self._tenants[row[0]] = SubscriptionStatus(row[0], bool(row[1]), row[2], row[3])
+        if "demo-active" not in self._tenants:
+            self.set_status("demo-active", True, "pro", "active")
 
     def set_status(self, tenant_id: str, active: bool, plan: str = "pro", reason: str = "active") -> None:
         self._tenants[tenant_id] = SubscriptionStatus(tenant_id, active, plan, reason)
+        self._conn.execute(
+            "INSERT OR REPLACE INTO tenants (tenant_id, active, plan, reason) VALUES (?, ?, ?, ?)",
+            (tenant_id, int(active), plan, reason),
+        )
+        self._conn.commit()
 
     def check(self, tenant_id: str) -> SubscriptionStatus:
         status = self._tenants.get(tenant_id)
