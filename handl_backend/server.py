@@ -312,15 +312,17 @@ def create_handler(runtime: HandlRuntime):
 </div>
 
 <div id="subBrowserModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:210;">
-  <div class="card" style="width:90%;max-width:960px;height:82vh;display:flex;flex-direction:column;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
-      <strong id="subBrowserTitle" style="font-size:14px;">In-App Browser Session</strong>
-      <input id="subBrowserUrl" type="text" readonly style="flex:1;background:#09090b;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:12px;" />
-      <button class="btn btn-ghost btn-sm" onclick="window.open(document.getElementById('subBrowserUrl').value, 'handl_auth', 'width=900,height=700')">Popup Fallback</button>
-      <button class="btn btn-sm btn-green" onclick="confirmSubBrowser()">Confirm Login &amp; Retain Cookies</button>
-      <button class="btn btn-sm btn-red" onclick="document.getElementById('subBrowserModal').classList.add('hidden')">Close</button>
+  <div class="card" style="width:460px;max-width:92vw;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <strong id="subBrowserTitle" style="font-size:15px;">Connect Portal Session</strong>
+      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('subBrowserModal').classList.add('hidden')">✕</button>
     </div>
-    <iframe id="subBrowserFrame" style="flex:1;width:100%;border:1px solid var(--border);border-radius:8px;background:#fff;"></iframe>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Sign in on the portal window, then confirm below to retain your session.</p>
+    <input id="subBrowserUrl" type="text" readonly style="width:100%;background:#09090b;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:12px;" />
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="btn" style="flex:1;" onclick="window.open(document.getElementById('subBrowserUrl').value, 'handl_auth', 'width=960,height=720')">1. Open Login Window</button>
+      <button class="btn btn-green" style="flex:1;" onclick="confirmSubBrowser()">2. Confirm &amp; Save</button>
+    </div>
   </div>
 </div>
 
@@ -474,7 +476,6 @@ async function setModel() {
     pendingPluginId = 'agentic_model';
     document.getElementById('subBrowserTitle').textContent = `Sign in to ${provider.toUpperCase()} · Retain Session`;
     document.getElementById('subBrowserUrl').value = aiUrls[provider];
-    document.getElementById('subBrowserFrame').src = aiUrls[provider];
     document.getElementById('subBrowserModal').classList.remove('hidden');
   }
 }
@@ -486,7 +487,6 @@ async function togglePlugin(id, connected) {
     pendingPluginId = id;
     document.getElementById('subBrowserTitle').textContent = `Connect ${id} · Retain Session`;
     document.getElementById('subBrowserUrl').value = info.portal_url;
-    document.getElementById('subBrowserFrame').src = info.portal_url;
     document.getElementById('subBrowserModal').classList.remove('hidden');
     return;
   }
