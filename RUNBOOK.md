@@ -26,6 +26,23 @@ The server **refuses to boot** unless the first two are set to real values. Set 
 
 **Rotate** `HANDL_ADMIN_TOKEN` and `HANDL_SESSION_SECRET` regularly. Setting `HANDL_DEV_MODE=1` in production disables email-code privacy.
 
+### Setup: email verification codes
+Verification codes are delivered by SMTP when configured. Without SMTP the code is
+not emailed; issue it manually via `POST /admin/issue_code {"email": "..."}`.
+
+Set these five variables in Railway (any SMTP provider works: SendGrid, Postmark,
+Amazon SES, Mailgun, or a Google app password):
+
+| Variable | Example |
+|---|---|
+| `HANDL_SMTP_HOST` | `smtp.sendgrid.net` |
+| `HANDL_SMTP_PORT` | `587` |
+| `HANDL_SMTP_USER` | `apikey` (SendGrid) or your SMTP username |
+| `HANDL_SMTP_PASSWORD` | the SMTP password / API key |
+| `HANDL_SMTP_FROM` | `Handl <no-reply@yourdomain.com>` |
+
+Codes are never written to logs. They expire in 15 minutes with a 5-attempt limit.
+
 ### Setup: Stripe webhook
 1. Stripe Dashboard → Developers → Webhooks → `we_1UkDDIDdmpbdczjMOsmYp1RS`.
 2. Copy the **Signing secret** (`whsec_...`) into `HANDL_STRIPE_WEBHOOK_SECRET`.

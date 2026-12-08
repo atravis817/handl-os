@@ -441,6 +441,47 @@ class TestBillingWebhook(HttpTestBase):
         self.assertLessEqual(len(kept), backup.KEEP_BACKUPS)
 
 
+    def test_verify_code_email_delivery(self) -> None:
+        import smtplib
+        import types
+        from server import create_handler
+
+        sent = {}
+
+        class FakeSMTP:
+            def __init__(self, host, port, timeout=None):
+                sent["host"] = host
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def starttls(self):
+                sent["tls"] = True
+            def login(self, user, password):
+                sent["login"] = user
+            def send_message(self, msg):
+                sent["to"] = msg["To"]
+
+        os.environ["HANDL_SMTP_HOST"] = "smtp.example.com"
+        os.environ["HANDL_SMTP_PORT"] = "587"
+        os.environ["HANDL_SMTP_USER"] = "mailer"
+        os.environ["HANDL_SMTP_PASSWORD"] = "pw"
+        os.environ["HANDL_SMTP_FROM"] = "Handl <no-reply@example.com>"
+        orig = smtplib.SMTP
+        smtplib.SMTP = FakeSMTP
+        try:
+            handler_cls = create_handler(self.runtime)
+            stub = types.SimpleNamespace(config=self.runtime.config)
+            result = handler_cls._deliver_verify_code(stub, "someone@example.com", "123456")
+        finally:
+            smtplib.SMTP = orig
+            for k in ("HANDL_SMTP_HOST", "HANDL_SMTP_PORT", "HANDL_SMTP_USER", "HANDL_SMTP_PASSWORD", "HANDL_SMTP_FROM"):
+                os.environ.pop(k, None)
+        self.assertEqual(result, "email")
+        self.assertEqual(sent.get("host"), "smtp.example.com")
+        self.assertEqual(sent.get("to"), "someone@example.com")
+
+
 class TestConfigFailClosed(unittest.TestCase):
     def test_validate_rejects_missing_and_default_secrets(self) -> None:
         from server import HandlConfig
