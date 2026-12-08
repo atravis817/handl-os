@@ -276,8 +276,9 @@ def create_handler(runtime: HandlRuntime):
         <div><strong>Backend Kill Switch</strong><br><span style="font-size:12px;color:var(--muted);">Suspends all autonomous execution if subscription is unpaid</span></div>
         <span class="tag ok">Armed &amp; Verified</span>
       </div>
-      <div style="margin-top:14px;display:flex;gap:8px;">
-        <button class="btn" onclick="showTab('owner', document.querySelectorAll('.nav-btn')[9])">Manage Subscription (Command Center)</button>
+      <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn" onclick="window.open('https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
+        <button class="btn btn-ghost" onclick="showTab('owner', document.querySelectorAll('.nav-btn')[9])">Manage Subscription (Command Center)</button>
       </div>
     </div>
   </div>
