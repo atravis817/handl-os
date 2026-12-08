@@ -16,6 +16,8 @@ from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
 ADMIN_TOKEN = os.environ.get("HANDL_ADMIN_TOKEN", "")
+ADMIN_EMAIL = os.environ.get("HANDL_ADMIN_EMAIL", "admin@handl.os")
+ADMIN_PASSWORD = os.environ.get("HANDL_ADMIN_PASSWORD", ADMIN_TOKEN or "handl_admin_rotate_me_2026")
 STRIPE_WEBHOOK_SECRET = os.environ.get("HANDL_STRIPE_WEBHOOK_SECRET", "")
 SESSION_SECRET = os.environ.get("HANDL_SESSION_SECRET", "handl-dev-secret-change-in-prod")
 ALLOWED_ORIGIN = os.environ.get("HANDL_ALLOWED_ORIGIN", "*")
@@ -532,14 +534,26 @@ loadPlugins();
   <h1 style="margin:0 0 4px;">Owner Command Center</h1>
   <p style="margin:0 0 18px;color:#a1a1aa;font-size:13px;">Private control plane · Kill Switch &amp; Tenant Entitlements</p>
   <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-    <input id="admTok" type="password" placeholder="Admin Token (if set)" />
+    <input id="admEmail" type="email" placeholder="Admin Email (admin@handl.os)" />
+    <input id="admPass" type="password" placeholder="Admin Password" />
+    <button class="btn" onclick="adminLogin()">Admin Sign In</button>
     <input id="newTenant" type="text" placeholder="Tenant ID (e.g. rep-john)" />
     <button class="btn" onclick="setEnt(document.getElementById('newTenant').value, true, 'active')">+ Provision Active</button>
-    <button class="btn" onclick="loadTenants()">Refresh</button>
   </div>
   <div class="card"><h2 style="margin:0 0 12px;font-size:15px;">Tenants &amp; Kill Switch</h2><div id="tList"></div></div>
 </div><script>
-function hdrs(){ const t=document.getElementById('admTok').value; return t?{'Content-Type':'application/json','Authorization':'Bearer '+t}:{'Content-Type':'application/json'}; }
+let adminTok = localStorage.getItem('handl_admin_tok') || '';
+function hdrs(){ return adminTok?{'Content-Type':'application/json','Authorization':'Bearer '+adminTok}:{'Content-Type':'application/json'}; }
+async function adminLogin(){
+  const email=document.getElementById('admEmail').value.trim();
+  const password=document.getElementById('admPass').value;
+  const r=await fetch('/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
+  if(!r.ok){alert('Invalid admin credentials');return;}
+  const d=await r.json();
+  adminTok=d.token;
+  localStorage.setItem('handl_admin_tok', adminTok);
+  loadTenants();
+}
 async function loadTenants(){
   const r=await fetch('/admin/tenants',{headers:hdrs()});
   if(!r.ok){document.getElementById('tList').innerHTML='<p style="color:#ef4444;">Unauthorized — enter Admin Token.</p>';return;}
@@ -677,6 +691,16 @@ loadTenants();
                     runtime.kill_switch.set_status(target_tenant, False, "pro", "unpaid_subscription")
                 st = runtime.kill_switch.check(target_tenant)
                 self._send_json(200, {"received": True, "active": st.active, "reason": st.reason})
+                return
+
+            if self.path == "/admin/login":
+                data = self._read_json()
+                email = (data.get("email") or "").strip().lower()
+                pw = data.get("password") or ""
+                if email == ADMIN_EMAIL.lower() and hmac.compare_digest(pw, ADMIN_PASSWORD):
+                    self._send_json(200, {"authenticated": True, "token": ADMIN_TOKEN})
+                else:
+                    self._send_json(401, {"error": "invalid_admin_credentials"})
                 return
 
             if self.path == "/admin/entitlement":
