@@ -421,6 +421,26 @@ class TestBillingWebhook(HttpTestBase):
         self.assertTrue(res["active"])
 
 
+    def test_admin_backup_creates_snapshot(self) -> None:
+        import backup
+        dest = backup.run_backup(db_path=os.path.join(self._tmp, "http.db"), backup_dir=os.path.join(self._tmp, "backups"))
+        self.assertTrue(dest and os.path.exists(dest))
+        code, res, _ = self.request("/admin/backup", {}, headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["created"])
+
+    def test_backup_retention(self) -> None:
+        import backup
+        bdir = os.path.join(self._tmp, "backups-ret")
+        os.makedirs(bdir, exist_ok=True)
+        for i in range(backup.KEEP_BACKUPS + 3):
+            with open(os.path.join(bdir, f"handl-202601{i:02d}-000000.db"), "w") as handle:
+                handle.write("x")
+        backup.run_backup(db_path=os.path.join(self._tmp, "http.db"), backup_dir=bdir)
+        kept = [f for f in os.listdir(bdir) if f.startswith("handl-")]
+        self.assertLessEqual(len(kept), backup.KEEP_BACKUPS)
+
+
 class TestConfigFailClosed(unittest.TestCase):
     def test_validate_rejects_missing_and_default_secrets(self) -> None:
         from server import HandlConfig
