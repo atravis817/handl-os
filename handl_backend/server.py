@@ -298,11 +298,14 @@ def create_handler(runtime: HandlRuntime):
 
 <div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.92);display:flex;align-items:center;justify-content:center;z-index:200;">
   <div class="card" style="width:360px;">
-    <h2 style="margin:0 0 6px;">Sign in to Handl OS</h2>
+    <h2 style="margin:0 0 6px;" id="authTitle">Sign in to Handl OS</h2>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
     <input id="loginEmail" type="email" placeholder="Work email (e.g. rep@trinity-solar.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
     <input id="loginPass" type="password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
-    <button class="btn" style="width:100%;" onclick="signIn()">Sign In</button>
+    <div style="display:flex;gap:8px;">
+      <button class="btn" style="flex:1;" onclick="signIn()">Sign In</button>
+      <button class="btn btn-ghost" style="flex:1;" onclick="signUp()">Sign Up ($49/mo)</button>
+    </div>
   </div>
 </div>
 
@@ -493,6 +496,15 @@ async function signIn() {
   await fetch('/auth/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email}) });
   localStorage.setItem('handl_user', email);
   document.getElementById('authModal').classList.add('hidden');
+}
+async function signUp() {
+  const email = document.getElementById('loginEmail').value.trim();
+  if (!email) { alert('Enter your work email to sign up.'); return; }
+  const r = await fetch('/auth/signup', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email}) });
+  const d = await r.json();
+  localStorage.setItem('handl_user', email);
+  document.getElementById('authModal').classList.add('hidden');
+  if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
 }
 async function signOut() {
   await fetch('/auth/logout', { method: 'POST' });
@@ -704,6 +716,23 @@ loadTenants();
 
         def do_POST(self) -> None:
             tenant = self._tenant()
+            if self.path == "/auth/signup":
+                data = self._read_json()
+                email = (data.get("email") or "").strip().lower()
+                if not email:
+                    self._send_json(400, {"error": "email_required"})
+                    return
+                runtime.kill_switch.set_status(email, True, "pro", "active")
+                runtime.queue._log(tenant, email, "USER_SIGNUP")
+                sig = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
+                cookie = f"handl_session={email}:{sig}; HttpOnly; SameSite=Lax; Path=/"
+                self._send_json(200, {
+                    "authenticated": True,
+                    "email": email,
+                    "checkout_url": "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01",
+                }, {"Set-Cookie": cookie})
+                return
+
             if self.path == "/auth/login":
                 data = self._read_json()
                 email = data.get("email", "rep@trinity-solar.com")
