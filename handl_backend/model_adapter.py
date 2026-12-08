@@ -24,6 +24,10 @@ class DefaultTemplateAdapter(AgenticModelAdapter):
             if language == "es":
                 return f"Hola {name}, para avanzar con su proyecto solar necesitamos una copia de su factura eléctrica más reciente.{self.DISCLAIMER_ES}"
             return f"Hi {name}, to keep your solar project moving forward, please send a copy of your most recent electric bill.{self.DISCLAIMER_EN}"
+        if task_type == "stage4_followup":
+            if language == "es":
+                return f"Hola {name}, le escribimos para dar seguimiento a su proyecto solar en etapa de ingeniería/permisos.{self.DISCLAIMER_ES}"
+            return f"Hi {name}, checking in on your solar project in engineering/permitting to keep everything on track.{self.DISCLAIMER_EN}"
         if task_type == "proposal_recap":
             if language == "es":
                 return f"Hola {name}, aquí tiene el resumen de su propuesta solar.{self.DISCLAIMER_ES}"

@@ -33,6 +33,8 @@ class HandlRuntime:
         self.queue = ApprovalQueue()
         self.integrations = IntegrationManager()
         self.override_codes: Dict[str, str] = {}
+        self.pipelines: Dict[str, str] = {}
+        self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
 
 
 def create_handler(runtime: HandlRuntime):
@@ -638,10 +640,27 @@ loadPlugins();
         def _read_json(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))
+            try:
+                data = json.loads(raw.decode("utf-8"))
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                raise ValueError("invalid_json")
+
+        def _session_user(self) -> str:
+            cookie = self.headers.get("Cookie", "")
+            for part in cookie.split(";"):
+                part = part.strip()
+                if part.startswith("handl_session="):
+                    val = part.split("=", 1)[1]
+                    if ":" in val:
+                        email, sig = val.rsplit(":", 1)
+                        expected = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
+                        if hmac.compare_digest(sig, expected):
+                            return email
+            return ""
 
         def _tenant(self) -> str:
-            return self.headers.get("X-Tenant-Id", "demo-active")
+            return self._session_user() or self.headers.get("X-Tenant-Id", "")
 
         def do_GET(self) -> None:
             if self.path == "/":
@@ -827,11 +846,15 @@ loadTenants();
                 return
 
             if self.path == "/auth/signup":
-                data = self._read_json()
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
                 email = (data.get("email") or "").strip().lower()
                 override_code = (data.get("override_code") or "").strip()
-                if not email:
-                    self._send_json(400, {"error": "email_required"})
+                if not email or "@" not in email or "." not in email.split("@")[-1]:
+                    self._send_json(400, {"error": "invalid_email"})
                     return
                 is_override = bool(override_code and (
                     override_code == ADMIN_TOKEN
@@ -1041,7 +1064,7 @@ loadTenants();
                     if any(r.startswith("Track C:") for r in reasons):
                         task_type = "track_c_bill"
                     elif any("stalled" in r for r in reasons):
-                        task_type = "proposal_recap"
+                        task_type = "stage4_followup"
                     elif any(r.startswith("Open Cases:") for r in reasons):
                         task_type = "case_followup"
                     else:
