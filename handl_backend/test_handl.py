@@ -379,6 +379,18 @@ class TestBillingWebhook(HttpTestBase):
         )
         self.assertEqual(code, 400)
 
+    def test_webhook_subscription_event_with_string_customer_id(self) -> None:
+        body = {"type": "customer.subscription.created", "data": {"object": {"customer": "cus_123"}}}
+        payload = json.dumps(body).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        code, res = self.request_error(
+            "/billing/webhook", body,
+            headers={"Stripe-Signature": f"t={ts},v1={sig}"},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(res.get("error"), "tenant_unresolved")
+
     def test_webhook_delete_suspends_tenant(self) -> None:
         body = {"type": "customer.subscription.deleted", "data": {"object": {"metadata": {"tenant_id": "stripe-cust@example.com"}}}}
         payload = json.dumps(body).encode("utf-8")

@@ -1355,12 +1355,15 @@ loadTenants();
                 event_obj = (data.get("data") or {}).get("object") or {}
                 metadata = event_obj.get("metadata") or {}
                 customer_details = event_obj.get("customer_details") or {}
+                customer = event_obj.get("customer")
+                if not isinstance(customer, dict):
+                    customer = {}
                 target_tenant = (
                     metadata.get("tenant_id")
                     or event_obj.get("client_reference_id")
                     or event_obj.get("customer_email")
                     or customer_details.get("email")
-                    or (event_obj.get("customer") or {}).get("email")
+                    or customer.get("email")
                     or ""
                 )
                 if not target_tenant:
