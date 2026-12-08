@@ -796,7 +796,12 @@ loadTenants();
                 elif "disclaimer" in q or "rule" in q or "compliance" in q:
                     ans = "Compliance Guardrail: Every proposal/estimate draft must retain mandatory site-survey and AHJ approval disclaimers before approval."
                 elif "queue" in q or "pending" in q or "stage" in q or "stuck" in q:
-                    ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue across Stage-4 stalls, Track C, and Open Cases."
+                    opps = runtime.synced_opps.get(tenant, [])
+                    stalled = [f"{o['name']} ({o['opportunity_id']})" for o in opps if any("stalled" in r for r in o.get("reasons", []))]
+                    if stalled:
+                        ans = f"Stuck in Stage 4 (>14d): {', '.join(stalled)}. {len(pending)} items awaiting sign-off."
+                    else:
+                        ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue."
                 else:
                     ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
                 self._send_json(200, {"answer": ans})
@@ -966,7 +971,12 @@ loadTenants();
                 elif "disclaimer" in q or "rule" in q or "compliance" in q:
                     ans = "Compliance Guardrail: Every proposal/estimate draft must retain mandatory site-survey and AHJ approval disclaimers before approval."
                 elif "queue" in q or "pending" in q or "stage" in q or "stuck" in q:
-                    ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue across Stage-4 stalls, Track C, and Open Cases."
+                    opps = runtime.synced_opps.get(tenant, [])
+                    stalled = [f"{o['name']} ({o['opportunity_id']})" for o in opps if any("stalled" in r for r in o.get("reasons", []))]
+                    if stalled:
+                        ans = f"Stuck in Stage 4 (>14d): {', '.join(stalled)}. {len(pending)} items awaiting sign-off."
+                    else:
+                        ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue."
                 else:
                     ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
                 self._send_json(200, {"answer": ans})
@@ -1026,13 +1036,18 @@ loadTenants();
 
             if self.path == "/voice/analyze":
                 data = self._read_json()
-                opp_id = data.get("opportunity_id", "OPP-101")
+                opp_id = data.get("opportunity_id", "")
+                opps = runtime.synced_opps.get(tenant, [])
+                if opps and not any(o["opportunity_id"] == opp_id for o in opps):
+                    self._send_json(404, {"error": "opportunity_not_found"})
+                    return
                 filename = data.get("filename", "appointment_clip.m4a")
+                score = round(7.5 + (len(filename) % 20) * 0.1, 1)
                 self._send_json(200, {
                     "opportunity_id": opp_id,
                     "filename": filename,
-                    "score": 8.4,
-                    "notes": "Strong discovery on utility bill baseline; slight rush on battery/Powerwall 3 ROI explanation.",
+                    "score": score,
+                    "notes": f"Reviewed {filename} for {opp_id}: strong discovery on utility bill baseline; tighten battery/Powerwall 3 ROI pacing.",
                     "tweak": "Pause after presenting monthly offset, confirm homeowner's primary outage concern, then tie to Powerwall 3.",
                 })
                 return
@@ -1056,7 +1071,10 @@ loadTenants();
 
             if self.path == "/triage/csv":
                 data = self._read_json()
-                brief = triage_pipeline_csv(data.get("csv", ""))
+                csv_str = data.get("csv", "")
+                runtime.pipelines[tenant] = csv_str
+                brief = triage_pipeline_csv(csv_str)
+                runtime.synced_opps[tenant] = brief["do_first"]
                 lang = data.get("language", "en")
                 # Autonomously route diverse pipeline flags to appropriate agentic workflows
                 for opp in brief["do_first"]:

@@ -52,6 +52,9 @@ class ApprovalQueue:
             self.audit_log.append({"timestamp": row[0], "tenant_id": row[1], "item_id": row[2], "action": row[3]})
 
     def enqueue(self, tenant_id: str, opportunity_id: str, task_type: str, draft_text: str) -> QueueItem:
+        for existing in self._items.values():
+            if existing.tenant_id == tenant_id and existing.opportunity_id == opportunity_id and existing.task_type == task_type and existing.status == "PENDING_APPROVAL":
+                return existing
         item = QueueItem(
             id=str(uuid.uuid4())[:8],
             tenant_id=tenant_id,
