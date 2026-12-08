@@ -244,10 +244,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="card" style="margin-bottom:18px;">
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
         <select id="voiceOpp" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
-          <option value="OPP-101">OPP-101 · Alex Rivera</option>
-          <option value="OPP-102">OPP-102 · Jordan Lee</option>
-          <option value="OPP-104">OPP-104 · Carlos Mendez</option>
-          <option value="OPP-105">OPP-105 · Elena Rostova</option>
+          <option value="">Connect CRM &amp; Sync Pipeline to load appointments</option>
         </select>
         <input id="voiceFile" type="file" accept="audio/*" style="font-size:12px;color:var(--muted);" />
         <button class="btn" onclick="analyzeVoice()">🎙️ Upload &amp; Rate Appointment</button>
@@ -335,27 +332,29 @@ function showTab(tab, el) {
   if (tab === 'audit') loadAudit();
   if (tab === 'owner') loadInAppTenants();
 }
-const DEFAULT_CSV = `Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases
-OPP-101,Alex Rivera,Stage 4,18,,0
-OPP-102,Jordan Lee,Stage 3,5,Missing Electric Bill,1
-OPP-103,Samira Patel,Stage 2,3,,0
-OPP-104,Carlos Mendez,Stage 4,21,Missing Electric Bill,0
-OPP-105,Elena Rostova,Stage 5,4,,1`;
-
 async function runTriage() {
-  const csvEl = document.getElementById('csvInput');
-  const csv = csvEl ? csvEl.value : DEFAULT_CSV;
+  const plugRes = await fetch('/integrations');
+  const plugData = await plugRes.json();
+  const sf = plugData.plugins.find(p => p.id === 'salesforce');
+  if (!sf || !sf.connected) {
+    alert('Connect Salesforce (Trinity Org) in Tech Stack & Vault first before syncing your live pipeline.');
+    showTab('plugins', document.querySelectorAll('.nav-btn')[6]);
+    return;
+  }
+  const csv = prompt('Paste your live Salesforce CSV export (or leave blank to sync connected session):', '');
+  if (!csv) return;
   const res = await fetch('/triage/csv', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({csv, language: currentLang}) });
   const data = await res.json();
   document.getElementById('kTotal').textContent = data.total_opportunities;
   document.getElementById('kDoFirst').textContent = data.do_first_count;
   document.getElementById('oppList').innerHTML = data.do_first.map(o => `
-    <div class="row" style="cursor:pointer;" title="Click to inspect ${o.opportunity_id} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[1])">
+    <div class="row" style="cursor:pointer;" title="Click to inspect ${o.opportunity_id} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[3])">
       <div><strong>${o.name}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${o.opportunity_id}</span> <span style="font-size:11px;color:var(--muted);">· ${o.stage}</span></div>
       <div>${o.reasons.map(r => `<span class="tag ${r.includes('stalled')?'stall':''}">${r}</span>`).join(' ')}</div>
     </div>`).join('');
   document.getElementById('fullPipelineTable').innerHTML = data.do_first.map(o => `
     <tr title="Hover Info: ${o.name} (${o.opportunity_id}) | ${o.stage} | ${o.reasons.join(', ')}"><td><strong>${o.name}</strong> (${o.opportunity_id})</td><td>${o.stage}</td><td>${o.reasons.map(r => `<span class="tag ${r.includes('stalled')?'stall':''}">${r}</span>`).join(' ')}</td></tr>`).join('');
+  document.getElementById('voiceOpp').innerHTML = data.do_first.map(o => `<option value="${o.opportunity_id}">${o.opportunity_id} · ${o.name}</option>`).join('') || '<option value="">No synced appointments</option>';
   loadQueue();
 }
 async function loadAudit() {
@@ -519,9 +518,9 @@ async function signOut() {
   document.getElementById('authModal').classList.remove('hidden');
 }
 if (!localStorage.getItem('handl_user')) {
-  localStorage.setItem('handl_user', 'rep@trinity-solar.com');
+  document.getElementById('authModal').classList.remove('hidden');
 }
-runTriage();
+loadQueue();
 loadPlugins();
 </script>
 </body>
@@ -712,6 +711,12 @@ loadTenants();
             if self.path == "/integrations":
                 self._send_json(200, {"plugins": runtime.integrations.list_plugins()})
                 return
+            if self.path == "/ai/context":
+                self._send_json(200, {
+                    "model": runtime.model_config,
+                    "connected_plugins": [p for p in runtime.integrations.list_plugins() if p["connected"]],
+                })
+                return
             if self.path == "/model/config":
                 self._send_json(200, runtime.model_config)
                 return
@@ -873,6 +878,12 @@ loadTenants();
                     self._send_json(404, {"error": str(exc)})
                 return
 
+            if self.path == "/ai/context":
+                self._send_json(200, {
+                    "model": runtime.model_config,
+                    "connected_plugins": [p for p in runtime.integrations.list_plugins() if p["connected"]],
+                })
+                return
             if self.path == "/model/config":
                 data = self._read_json()
                 runtime.model_config = {
