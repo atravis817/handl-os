@@ -644,12 +644,14 @@ loadTenants();
             if self.path == "/auth/login":
                 data = self._read_json()
                 email = data.get("email", "rep@trinity-solar.com")
+                runtime.queue._log(tenant, email, "USER_LOGIN")
                 sig = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
                 cookie = f"handl_session={email}:{sig}; HttpOnly; SameSite=Lax; Path=/"
                 self._send_json(200, {"authenticated": True, "email": email}, {"Set-Cookie": cookie})
                 return
 
             if self.path == "/auth/logout":
+                runtime.queue._log(tenant, "session", "USER_LOGOUT")
                 self._send_json(200, {"authenticated": False}, {"Set-Cookie": "handl_session=; HttpOnly; Max-Age=0; Path=/"})
                 return
 
