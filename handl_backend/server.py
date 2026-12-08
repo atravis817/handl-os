@@ -21,7 +21,7 @@ from mail_intake import fetch_local_inbox
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-CHECKOUT_URL = "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01"
+CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 
 
 def checkout_url_for(email: str) -> str:
