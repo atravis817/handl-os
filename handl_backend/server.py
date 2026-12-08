@@ -119,6 +119,7 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" onclick="showTab('plugins', this)">🔌 Tech Stack &amp; Vault</button>
     <button class="nav-btn" onclick="showTab('audit', this)">📜 Audit &amp; Autonomy Log</button>
     <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
+    <button class="nav-btn" onclick="showTab('owner', this)">🛡️ Command Center</button>
   </div>
   <div id="killBox" title="Subscription Active · Kill Switch Armed" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);">
     <span style="display:flex;align-items:center;gap:8px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="killLabel">Active</span></span>
@@ -280,6 +281,18 @@ def create_handler(runtime: HandlRuntime):
       </div>
     </div>
   </div>
+
+  <div id="tab-owner" class="hidden">
+    <div class="top"><div><h1>Owner Command Center</h1><p>Quick view of subscribers, live status, and Kill Switch controls</p></div></div>
+    <div class="card" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="inAppAdmEmail" type="email" placeholder="Admin Email (admin@handl.os)" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
+      <input id="inAppAdmPass" type="password" placeholder="Admin Password" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
+      <button class="btn btn-sm" onclick="inAppAdminLogin()">Admin Sign In</button>
+      <input id="inAppNewTenant" type="text" placeholder="New Subscriber ID" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
+      <button class="btn btn-sm" onclick="inAppSetEnt(document.getElementById('inAppNewTenant').value, true, 'active')">+ Add Subscriber</button>
+    </div>
+    <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2></div><div id="inAppTenants"><p style="color:var(--muted);font-size:12px;">Sign in as Admin to view subscribers.</p></div></div>
+  </div>
 </main>
 
 <div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.92);display:flex;align-items:center;justify-content:center;z-index:200;">
@@ -310,10 +323,11 @@ function toggleLang() {
 function showTab(tab, el) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   el.classList.add('active');
-  ['mission', 'queue', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account'].forEach(t => {
+  ['mission', 'queue', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', tab !== t);
   });
   if (tab === 'audit') loadAudit();
+  if (tab === 'owner') loadInAppTenants();
 }
 const DEFAULT_CSV = `Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases
 OPP-101,Alex Rivera,Stage 4,18,,0
@@ -377,6 +391,38 @@ async function askDockRelay() {
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
   const data = await res.json();
   document.getElementById('dockReply').textContent = data.answer;
+}
+let inAppAdmTok = localStorage.getItem('handl_admin_tok') || '';
+async function inAppAdminLogin() {
+  const email = document.getElementById('inAppAdmEmail').value.trim();
+  const password = document.getElementById('inAppAdmPass').value;
+  const r = await fetch('/admin/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password}) });
+  if (!r.ok) { alert('Invalid admin credentials'); return; }
+  const d = await r.json();
+  inAppAdmTok = d.token;
+  localStorage.setItem('handl_admin_tok', inAppAdmTok);
+  loadInAppTenants();
+}
+async function loadInAppTenants() {
+  const hdrs = inAppAdmTok ? {'Authorization': 'Bearer ' + inAppAdmTok} : {};
+  const r = await fetch('/admin/tenants', { headers: hdrs });
+  if (!r.ok) return;
+  const d = await r.json();
+  document.getElementById('inAppTenants').innerHTML = d.tenants.map(t => `
+    <div class="row">
+      <div><strong>${t.tenant_id}</strong> <span style="font-size:11px;color:var(--muted);">(${t.plan} · ${t.reason})</span></div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm btn-green" onclick="inAppSetEnt('${t.tenant_id}', true, 'active')">Active</button>
+        <button class="btn btn-sm" style="background:var(--amber);box-shadow:none;" onclick="inAppSetEnt('${t.tenant_id}', true, 'past_due')">Past Due</button>
+        <button class="btn btn-sm btn-red" onclick="inAppSetEnt('${t.tenant_id}', false, 'unpaid_subscription')">Kill Switch</button>
+      </div>
+    </div>`).join('');
+}
+async function inAppSetEnt(tenant_id, active, reason) {
+  if (!tenant_id) return;
+  const hdrs = inAppAdmTok ? {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok} : {'Content-Type': 'application/json'};
+  await fetch('/admin/entitlement', { method: 'POST', headers: hdrs, body: JSON.stringify({tenant_id, active, reason}) });
+  loadInAppTenants();
 }
 async function loadPlugins() {
   const res = await fetch('/integrations');
