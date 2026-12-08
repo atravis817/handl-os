@@ -508,6 +508,61 @@ loadPlugins();
                 self.end_headers()
                 self.wfile.write(svg)
                 return
+            if self.path == "/owner":
+                owner_html = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Handl — Owner Command Center</title>
+<style>
+  body{margin:0;background:#09090b;color:#fafafa;font-family:-apple-system,Inter,sans-serif;padding:28px;}
+  .wrap{max-width:920px;margin:0 auto;}
+  .card{background:#121217;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:18px;margin-bottom:18px;}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid rgba(255,255,255,0.08);border-radius:8px;margin-bottom:8px;}
+  .btn{background:#6366f1;color:#fff;border:none;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;}
+  .btn-green{background:#10b981;}.btn-amber{background:#f59e0b;}.btn-red{background:#ef4444;}
+  input{background:#09090b;color:#fff;border:1px solid rgba(255,255,255,0.12);border-radius:6px;padding:7px 10px;font-size:12px;}
+</style></head><body><div class="wrap">
+  <h1 style="margin:0 0 4px;">Owner Command Center</h1>
+  <p style="margin:0 0 18px;color:#a1a1aa;font-size:13px;">Private control plane · Kill Switch &amp; Tenant Entitlements</p>
+  <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+    <input id="admTok" type="password" placeholder="Admin Token (if set)" />
+    <input id="newTenant" type="text" placeholder="Tenant ID (e.g. rep-john)" />
+    <button class="btn" onclick="setEnt(document.getElementById('newTenant').value, true, 'active')">+ Provision Active</button>
+    <button class="btn" onclick="loadTenants()">Refresh</button>
+  </div>
+  <div class="card"><h2 style="margin:0 0 12px;font-size:15px;">Tenants &amp; Kill Switch</h2><div id="tList"></div></div>
+</div><script>
+function hdrs(){ const t=document.getElementById('admTok').value; return t?{'Content-Type':'application/json','Authorization':'Bearer '+t}:{'Content-Type':'application/json'}; }
+async function loadTenants(){
+  const r=await fetch('/admin/tenants',{headers:hdrs()});
+  if(!r.ok){document.getElementById('tList').innerHTML='<p style="color:#ef4444;">Unauthorized — enter Admin Token.</p>';return;}
+  const d=await r.json();
+  document.getElementById('tList').innerHTML=d.tenants.map(t=>`<div class="row">
+    <div><strong>${t.tenant_id}</strong> <span style="font-size:12px;color:#a1a1aa;">(${t.plan} · ${t.reason})</span></div>
+    <div style="display:flex;gap:6px;">
+      <button class="btn btn-green" onclick="setEnt('${t.tenant_id}',true,'active')">Active</button>
+      <button class="btn btn-amber" onclick="setEnt('${t.tenant_id}',true,'past_due')">Past Due</button>
+      <button class="btn btn-red" onclick="setEnt('${t.tenant_id}',false,'unpaid_subscription')">Kill Switch</button>
+    </div></div>`).join('');
+}
+async function setEnt(tenant_id, active, reason){
+  if(!tenant_id) return;
+  await fetch('/admin/entitlement',{method:'POST',headers:hdrs(),body:JSON.stringify({tenant_id,active,reason})});
+  loadTenants();
+}
+loadTenants();
+</script></body></html>""".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(owner_html)))
+                self.end_headers()
+                self.wfile.write(owner_html)
+                return
+            if self.path == "/admin/tenants":
+                if ADMIN_TOKEN and self.headers.get("Authorization") != f"Bearer {ADMIN_TOKEN}":
+                    self._send_json(401, {"error": "unauthorized_admin"})
+                    return
+                self._send_json(200, {"tenants": runtime.kill_switch.list_all()})
+                return
             if self.path == "/billing/status":
                 st = runtime.kill_switch.check(tenant)
                 self._send_json(200, {"tenant_id": st.tenant_id, "active": st.active, "plan": st.plan, "reason": st.reason})

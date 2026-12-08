@@ -33,3 +33,9 @@ class EntitlementKillSwitch:
         status = self.check(tenant_id)
         if not status.active:
             raise PermissionError(f"KILL_SWITCH_ACTIVE: Tenant '{tenant_id}' blocked ({status.reason}).")
+
+    def list_all(self) -> list:
+        return [
+            {"tenant_id": s.tenant_id, "active": s.active, "plan": s.plan, "reason": s.reason}
+            for s in self._tenants.values()
+        ]
