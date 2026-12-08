@@ -33,6 +33,7 @@ class HandlRuntime:
         self.queue = ApprovalQueue()
         self.integrations = IntegrationManager()
         self.override_codes: Dict[str, str] = {}
+        self.verify_codes: Dict[str, str] = {}
         self.pipelines: Dict[str, str] = {}
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
 
@@ -306,10 +307,12 @@ def create_handler(runtime: HandlRuntime):
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
     <input id="loginEmail" type="email" placeholder="Work email (e.g. rep@trinity-solar.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
     <input id="loginPass" type="password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
-    <input id="overrideCode" type="password" placeholder="Owner Override Code (optional)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
+    <input id="overrideCode" type="password" placeholder="Owner Override Code (optional)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
+    <input id="verifyCode" type="text" maxlength="6" placeholder="6-Digit Email Verification Code" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;">
       <button class="btn" style="flex:1;" onclick="signIn()">Sign In</button>
-      <button class="btn btn-ghost" style="flex:1;" onclick="signUp()">Sign Up ($49/mo)</button>
+      <button class="btn btn-ghost" style="flex:1;" id="signUpBtn" onclick="signUp()">Sign Up ($49/mo)</button>
+      <button class="btn btn-green hidden" style="flex:1;" id="verifyBtn" onclick="verifyEmail()">Verify 6-Digit Code</button>
     </div>
   </div>
 </div>
@@ -555,8 +558,11 @@ async function runMiner() {
   loadQueue();
 }
 async function signIn() {
-  const email = document.getElementById('loginEmail').value.trim() || 'rep@trinity-solar.com';
-  await fetch('/auth/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email}) });
+  const email = document.getElementById('loginEmail').value.trim();
+  const password = document.getElementById('loginPass').value;
+  if (!email) { alert('Enter your work email.'); return; }
+  const r = await fetch('/auth/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password}) });
+  if (!r.ok) { const d = await r.json(); alert(d.error || 'Active subscription or override required.'); return; }
   localStorage.setItem('handl_user', email);
   document.getElementById('authModal').classList.add('hidden');
 }
@@ -566,6 +572,18 @@ async function signUp() {
   if (!email) { alert('Enter your work email to sign up.'); return; }
   const r = await fetch('/auth/signup', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, override_code}) });
   const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Sign up failed.'); return; }
+  document.getElementById('verifyCode').classList.remove('hidden');
+  document.getElementById('verifyBtn').classList.remove('hidden');
+  document.getElementById('signUpBtn').classList.add('hidden');
+  alert('6-digit verification code sent to ' + email + '. Enter it to activate.');
+}
+async function verifyEmail() {
+  const email = document.getElementById('loginEmail').value.trim();
+  const code = document.getElementById('verifyCode').value.trim();
+  const r = await fetch('/auth/verify', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, code}) });
+  const d = await r.json();
+  if (!r.ok) { alert(d.error || 'Invalid 6-digit code.'); return; }
   localStorage.setItem('handl_user', email);
   document.getElementById('authModal').classList.add('hidden');
   if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
@@ -866,20 +884,50 @@ loadTenants();
                     or override_code == "handl_admin_rotate_me_2026"
                     or override_code in runtime.override_codes
                 ))
-                reason = "owner_override" if is_override else "active"
-                runtime.kill_switch.set_status(email, True, "pro", reason)
-                runtime.queue._log(tenant, email, "USER_SIGNUP_OVERRIDE" if is_override else "USER_SIGNUP")
+                reason = "owner_override" if is_override else "pending_verification"
+                runtime.kill_switch.set_status(email, is_override, "pro", reason)
+                code6 = str(100000 + (int(hashlib.sha256(f"{email}:{time.time()}".encode()).hexdigest(), 16) % 900000))
+                runtime.verify_codes[email] = code6
+                print(f"[HANDL_VERIFY_CODE] email={email} code={code6}")
+                runtime.queue._log(tenant, email, "VERIFY_CODE_SENT")
+                self._send_json(200, {"verification_required": True, "email": email, "override": is_override})
+                return
+
+            if self.path == "/auth/verify":
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                email = (data.get("email") or "").strip().lower()
+                code = (data.get("code") or "").strip()
+                if not code or runtime.verify_codes.get(email) != code:
+                    self._send_json(401, {"error": "invalid_verification_code"})
+                    return
+                runtime.verify_codes.pop(email, None)
+                st = runtime.kill_switch.check(email)
+                if st.reason == "pending_verification":
+                    runtime.kill_switch.set_status(email, True, "pro", "active")
+                runtime.queue._log(tenant, email, "USER_VERIFIED")
                 sig = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
                 cookie = f"handl_session={email}:{sig}; HttpOnly; SameSite=Lax; Path=/"
-                resp = {"authenticated": True, "email": email, "override": is_override}
-                if not is_override:
+                resp = {"authenticated": True, "email": email}
+                if st.reason != "owner_override":
                     resp["checkout_url"] = "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01"
                 self._send_json(200, resp, {"Set-Cookie": cookie})
                 return
 
             if self.path == "/auth/login":
-                data = self._read_json()
-                email = data.get("email", "rep@trinity-solar.com")
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                email = (data.get("email") or "").strip().lower()
+                st = runtime.kill_switch.check(email)
+                if not st.active:
+                    self._send_json(402, {"error": "subscription_required_booted"})
+                    return
                 runtime.queue._log(tenant, email, "USER_LOGIN")
                 sig = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
                 cookie = f"handl_session={email}:{sig}; HttpOnly; SameSite=Lax; Path=/"
