@@ -1,12 +1,22 @@
-"""Unit tests for Handl headless backend using synthetic data."""
+"""Unit and HTTP integration tests for the Handl headless backend."""
 
+import hashlib
+import hmac
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
 import unittest
+import urllib.error
+import urllib.request
+from http.server import HTTPServer
 
 from approval_queue import ApprovalQueue
 from entitlement import EntitlementKillSwitch
 from model_adapter import DefaultTemplateAdapter
-from triage import triage_pipeline_csv
-
+from triage import mine_opportunities, triage_pipeline_csv
 
 SYNTHETIC_CSV = """Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases
 OPP-001,Alex Rivera,Stage 4,18,,0
@@ -14,15 +24,30 @@ OPP-002,Jordan Lee,Stage 3,5,Missing Electric Bill,1
 OPP-003,Samira Patel,Stage 2,3,,0
 """
 
+ADMIN_TOKEN = "test-admin-token-123"
+SESSION_SECRET = "test-session-secret-456"
+STRIPE_SECRET = "whsec_test_789"
 
-class TestHandlBackend(unittest.TestCase):
-    def test_kill_switch_blocks_unpaid_tenant(self) -> None:
-        ks = EntitlementKillSwitch()
-        ks.assert_active("demo-active")
-        ks.set_status("demo-active", False, reason="unpaid_subscription")
-        with self.assertRaises(PermissionError):
-            ks.assert_active("demo-active")
 
+def _stripe_sig(secret: str, payload: bytes, ts: str) -> str:
+    signed = f"{ts}.".encode("utf-8") + payload
+    return hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+
+
+class TempDirMixin:
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.mkdtemp(prefix="handl-test-")
+        os.environ["HANDL_DATA_DIR"] = cls._tmp
+        os.environ.pop("HANDL_SEED_DEMO", None)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        os.environ.pop("HANDL_DATA_DIR", None)
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+
+class TestDeterministicTriage(TempDirMixin, unittest.TestCase):
     def test_deterministic_triage(self) -> None:
         brief = triage_pipeline_csv(SYNTHETIC_CSV)
         self.assertEqual(brief["total_opportunities"], 3)
@@ -30,54 +55,342 @@ class TestHandlBackend(unittest.TestCase):
         ids = [item["opportunity_id"] for item in brief["do_first"]]
         self.assertEqual(ids, ["OPP-001", "OPP-002"])
 
+    def test_mine_opportunities(self) -> None:
+        res = mine_opportunities(SYNTHETIC_CSV, 14, ["Stage 4"])
+        self.assertEqual(len(res["mined"]), 1)
+        self.assertEqual(res["mined"][0]["opportunity_id"], "OPP-001")
+
+
+class TestKillSwitchAndQueue(TempDirMixin, unittest.TestCase):
+    def test_kill_switch_blocks_unpaid_tenant(self) -> None:
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "ks.db"))
+        ks.set_status("rep-a", True, "pro", "active")
+        ks.assert_active("rep-a")
+        ks.set_status("rep-a", False, reason="unpaid_subscription")
+        with self.assertRaises(PermissionError):
+            ks.assert_active("rep-a")
+
+    def test_unseeded_install_has_no_demo_tenant(self) -> None:
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "ks2.db"))
+        self.assertFalse(ks.check("demo-active").active)
+
     def test_approval_queue_and_disclaimer_guardrail(self) -> None:
         model = DefaultTemplateAdapter()
-        queue = ApprovalQueue()
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "q.db"))
 
         valid_draft = model.generate_draft("track_c_bill", {"customer_name": "Jordan Lee"}, "en")
-        item = queue.enqueue("demo-active", "OPP-002", "track_c_bill", valid_draft)
-        approved = queue.approve("demo-active", item.id)
+        item = queue.enqueue("rep-a", "OPP-002", "track_c_bill", valid_draft)
+        approved = queue.approve("rep-a", item.id)
         self.assertEqual(approved.status, "APPROVED")
 
-        bad_item = queue.enqueue("demo-active", "OPP-002", "proposal_recap", "Here is your quote.")
+        bad_item = queue.enqueue("rep-a", "OPP-002", "proposal_recap", "Here is your quote.")
         with self.assertRaises(ValueError):
-            queue.approve("demo-active", bad_item.id)
+            queue.approve("rep-a", bad_item.id)
 
-    def test_billing_webhook_kill_switch_flow(self) -> None:
-        from server import HandlRuntime, create_handler
-        import json, threading, urllib.request, urllib.error
-        from http.server import HTTPServer
+    def test_queue_dedup_and_tenant_isolation(self) -> None:
+        model = DefaultTemplateAdapter()
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "q2.db"))
+        draft = model.generate_draft("track_c_bill", {"customer_name": "Jordan Lee"}, "en")
+        first = queue.enqueue("rep-a", "OPP-002", "track_c_bill", draft)
+        second = queue.enqueue("rep-a", "OPP-002", "track_c_bill", draft)
+        self.assertEqual(first.id, second.id)
 
-        runtime = HandlRuntime()
-        srv = HTTPServer(("127.0.0.1", 0), create_handler(runtime))
+        queue.enqueue("rep-b", "OPP-002", "track_c_bill", draft)
+        self.assertEqual(len(queue.list_items("rep-a")), 1)
+        self.assertEqual(len(queue.list_items("rep-b")), 1)
+        with self.assertRaises(KeyError):
+            queue.approve("rep-a", queue.list_items("rep-b")[0]["id"])
+
+    def test_audit_is_scoped_by_tenant(self) -> None:
+        model = DefaultTemplateAdapter()
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "q3.db"))
+        draft = model.generate_draft("track_c_bill", {"customer_name": "Jordan Lee"}, "en")
+        queue.enqueue("rep-a", "OPP-1", "track_c_bill", draft)
+        queue.enqueue("rep-b", "OPP-2", "track_c_bill", draft)
+        self.assertTrue(all(e["tenant_id"] == "rep-a" for e in queue.list_audit("rep-a")))
+        self.assertTrue(len(queue.list_audit("rep-a")) >= 1)
+
+
+class HttpTestBase(TempDirMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        from server import HandlConfig, HandlRuntime, create_handler
+
+        cls.config = HandlConfig(
+            admin_token=ADMIN_TOKEN,
+            admin_email="admin@handl.os",
+            admin_password="admin-pass-123",
+            stripe_webhook_secret=STRIPE_SECRET,
+            session_secret=SESSION_SECRET,
+            allowed_origin="http://localhost:9999",
+            dev_mode=True,
+        )
+        cls.runtime = HandlRuntime(config=cls.config, db_path=os.path.join(cls._tmp, "http.db"))
+        cls.srv = HTTPServer(("127.0.0.1", 0), create_handler(cls.runtime))
+        cls.port = cls.srv.server_address[1]
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        super().tearDownClass()
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def request(self, path: str, body: dict = None, method: str = "POST", headers: dict = None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        hdrs = {"Content-Type": "application/json"}
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(self.url(path), data=data, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                raw = resp.read().decode("utf-8")
+                return resp.status, (json.loads(raw) if raw.strip() else {}), resp.headers
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8") or "{}"
+            raise AssertionError(f"{method} {path} -> {exc.code}: {raw}")
+
+    def request_error(self, path: str, body: dict = None, method: str = "POST", headers: dict = None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        hdrs = {"Content-Type": "application/json"}
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(self.url(path), data=data, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                raw = resp.read().decode("utf-8")
+                return resp.status, (json.loads(raw) if raw.strip() else {})
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8") or "{}"
+            return exc.code, (json.loads(raw) if raw.strip() else {})
+
+
+class TestAuthFlows(HttpTestBase):
+    def test_full_signup_verify_activate_login_flow(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "rep-one@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["verification_required"])
+        self.assertIn("dev_code", res)
+
+        code, res, _ = self.request("/auth/verify", {"email": "rep-one@example.com", "code": res["dev_code"]})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["verified"])
+
+        code, res = self.request_error("/auth/login", {"email": "rep-one@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 402)
+        self.assertIn("message", res)
+
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "rep-one@example.com", "active": True, "reason": "active"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+
+        code, res, hdrs = self.request("/auth/login", {"email": "rep-one@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["authenticated"])
+        cookie = hdrs.get("Set-Cookie", "")
+        self.assertIn("handl_session=", cookie)
+        self.assertIn("HttpOnly", cookie)
+
+        code, res, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("items", res)
+
+    def test_login_requires_correct_password(self) -> None:
+        self.request("/auth/signup", {"email": "rep-two@example.com", "password": "supersecret1"})
+        code, res = self.request_error("/auth/login", {"email": "rep-two@example.com", "password": "wrong-password"})
+        self.assertEqual(code, 401)
+        self.assertEqual(res["error"], "invalid_credentials")
+
+    def test_login_rejects_missing_and_unknown_credentials(self) -> None:
+        code, _ = self.request_error("/auth/login", {"email": "ghost@example.com"})
+        self.assertEqual(code, 400)
+        code, _ = self.request_error("/auth/login", {"email": "ghost@example.com", "password": "whatever12"})
+        self.assertEqual(code, 401)
+
+    def test_signup_rejects_duplicate_and_weak_password(self) -> None:
+        self.request("/auth/signup", {"email": "rep-three@example.com", "password": "supersecret1"})
+        code, _ = self.request_error("/auth/signup", {"email": "rep-three@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 409)
+        code, _ = self.request_error("/auth/signup", {"email": "rep-four@example.com", "password": "short"})
+        self.assertEqual(code, 400)
+
+    def test_verify_rejects_wrong_code(self) -> None:
+        self.request("/auth/signup", {"email": "rep-five@example.com", "password": "supersecret1"})
+        code, _ = self.request_error("/auth/verify", {"email": "rep-five@example.com", "code": "000000"})
+        self.assertEqual(code, 401)
+
+    def test_hardcoded_override_secret_is_gone(self) -> None:
+        code, _ = self.request_error(
+            "/auth/signup",
+            {"email": "attacker@example.com", "password": "supersecret1", "override_code": "handl_admin_rotate_me_2026"},
+        )
+        self.assertEqual(code, 403)
+
+    def test_valid_override_code_activates_immediately(self) -> None:
+        code, res, hdrs = self.request(
+            "/auth/signup",
+            {"email": "vip@example.com", "password": "supersecret1", "override_code": ADMIN_TOKEN},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["authenticated"])
+        code, res, _ = self.request("/queue", method="GET", headers={"Cookie": hdrs.get("Set-Cookie", "")})
+        self.assertEqual(code, 200)
+
+    def test_x_tenant_id_header_is_not_an_identity(self) -> None:
+        code, res, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "victim@example.com", "active": True, "reason": "active"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        code, body = self.request_error("/queue", method="GET", headers={"X-Tenant-Id": "victim@example.com"})
+        self.assertEqual(code, 402)
+
+    def test_cross_tenant_queue_isolation(self) -> None:
+        cookie_a = self._login_fresh("iso-a@example.com")
+        cookie_b = self._login_fresh("iso-b@example.com")
+        code, res, _ = self.request(
+            "/triage/csv",
+            {"csv": SYNTHETIC_CSV},
+            headers={"Cookie": cookie_a},
+        )
+        self.assertEqual(code, 200)
+        code, res_a, _ = self.request("/queue", method="GET", headers={"Cookie": cookie_a})
+        code, res_b, _ = self.request("/queue", method="GET", headers={"Cookie": cookie_b})
+        self.assertGreater(len(res_a["items"]), 0)
+        self.assertEqual(len(res_b["items"]), 0)
+
+    def _login_fresh(self, email: str) -> str:
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "active": True, "reason": "active"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "")
+
+
+class TestAdminAuthz(HttpTestBase):
+    def test_admin_endpoints_require_token(self) -> None:
+        for path in ("/admin/tenants", "/admin/pending_signups"):
+            code, body = self.request_error(path, method="GET")
+            self.assertEqual(code, 401, f"{path} must not leak without admin auth")
+        code, body = self.request_error("/admin/entitlement", {"tenant_id": "x", "active": True})
+        self.assertEqual(code, 401)
+
+    def test_admin_login_with_bad_credentials(self) -> None:
+        code, body = self.request_error("/admin/login", {"email": "admin@handl.os", "password": "nope"})
+        self.assertEqual(code, 401)
+
+    def test_admin_login_returns_scoped_token_not_master_secret(self) -> None:
+        code, res, _ = self.request("/admin/login", {"email": "admin@handl.os", "password": "admin-pass-123"})
+        self.assertEqual(code, 200)
+        self.assertNotEqual(res["token"], ADMIN_TOKEN)
+        code, res, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {res['token']}"})
+        self.assertEqual(code, 200)
+
+    def test_bearer_token_constant_match(self) -> None:
+        code, res, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.assertEqual(code, 200)
+
+
+class TestBillingWebhook(HttpTestBase):
+    def test_webhook_requires_configured_secret(self) -> None:
+        from server import HandlConfig, HandlRuntime, create_handler
+
+        cfg = HandlConfig(admin_token=ADMIN_TOKEN, session_secret=SESSION_SECRET, stripe_webhook_secret="")
+        rt = HandlRuntime(config=cfg, db_path=os.path.join(self._tmp, "nowebhook.db"))
+        srv = HTTPServer(("127.0.0.1", 0), create_handler(rt))
         port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
         try:
-            def post(path: str, body: dict):
-                req = urllib.request.Request(
-                    f"http://127.0.0.1:{port}{path}",
-                    data=json.dumps(body).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "X-Tenant-Id": "demo-active"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req) as resp:
-                    return resp.status, json.loads(resp.read().decode("utf-8"))
-
-            code, res = post("/billing/webhook", {"type": "customer.subscription.deleted", "tenant_id": "demo-active"})
-            self.assertEqual(code, 200)
-            self.assertFalse(res["active"])
-
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/queue")
-            self.assertEqual(ctx.exception.code, 402)
-
-            code, res = post("/billing/webhook", {"type": "invoice.paid", "tenant_id": "demo-active"})
-            self.assertEqual(code, 200)
-            self.assertTrue(res["active"])
+            payload = json.dumps({"type": "invoice.paid", "data": {"object": {"metadata": {"tenant_id": "x"}}}}).encode()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/billing/webhook", data=payload,
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            try:
+                urllib.request.urlopen(req)
+                self.fail("expected 503")
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code, 503)
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_webhook_rejects_bad_signature_and_cannot_be_forged(self) -> None:
+        payload = json.dumps({"type": "invoice.paid", "tenant_id": "anyone", "data": {"object": {"metadata": {"tenant_id": "anyone"}}}}).encode()
+        code, body = self.request_error(
+            "/billing/webhook", method="POST",
+            headers={"Stripe-Signature": "t=1,v1=deadbeef"},
+            body=json.loads(payload.decode()),
+        )
+        self.assertEqual(code, 401)
+
+    def test_webhook_signed_event_activates_metadata_tenant(self) -> None:
+        body = {"type": "invoice.paid", "data": {"object": {"metadata": {"tenant_id": "stripe-cust@example.com"}}}}
+        payload = json.dumps(body).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        req = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload,
+            headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            res = json.loads(resp.read().decode())
+        self.assertEqual(res["received"], True)
+        self.assertTrue(res["active"])
+
+    def test_webhook_delete_suspends_tenant(self) -> None:
+        body = {"type": "customer.subscription.deleted", "data": {"object": {"metadata": {"tenant_id": "stripe-cust@example.com"}}}}
+        payload = json.dumps(body).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        req = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload,
+            headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            res = json.loads(resp.read().decode())
+        self.assertFalse(res["active"])
+
+
+class TestConfigFailClosed(unittest.TestCase):
+    def test_validate_rejects_missing_and_default_secrets(self) -> None:
+        from server import HandlConfig
+
+        with self.assertRaises(SystemExit):
+            HandlConfig(admin_token="", session_secret="").validate()
+        with self.assertRaises(SystemExit):
+            HandlConfig(admin_token="tok", session_secret="handl-dev-secret-change-in-prod").validate()
+        HandlConfig(admin_token="tok", session_secret="real-secret").validate()
+
+
+class TestStaticRoutes(HttpTestBase):
+    def test_health_and_favicon_bypass_the_kill_switch(self) -> None:
+        code, body, _ = self.request("/health", method="GET")
+        self.assertEqual(code, 200)
+        code, body = self.request_error("/favicon.ico", method="GET")
+        self.assertEqual(code, 200)
+
+    def test_server_header_is_generic(self) -> None:
+        req = urllib.request.Request(self.url("/health"), method="GET")
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.headers.get("Server"), "Handl")
 
 
 if __name__ == "__main__":

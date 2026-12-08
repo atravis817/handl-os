@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List
 
+from auth_store import data_dir
+
 
 REQUIRED_DISCLAIMER_MARKERS = (
     "subject to site survey",
@@ -29,10 +31,11 @@ class ApprovalQueue:
     """Manages approval-gated drafts with SQLite persistence and compliance guardrails."""
 
     def __init__(self, db_path: str = "") -> None:
-        default_db = Path.home() / ".handl" / "handl.db"
-        self.db_path = Path(db_path) if db_path else default_db
+        self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS queue (id TEXT PRIMARY KEY, tenant_id TEXT, opportunity_id TEXT, task_type TEXT, draft_text TEXT, status TEXT, created_at TEXT)"
         )
@@ -84,6 +87,11 @@ class ApprovalQueue:
             for i in self._items.values()
             if i.tenant_id == tenant_id
         ]
+
+    def list_audit(self, tenant_id: str, limit: int = 100) -> List[Dict[str, str]]:
+        return [
+            entry for entry in self.audit_log if entry.get("tenant_id") == tenant_id
+        ][:limit]
 
     def approve(self, tenant_id: str, item_id: str) -> QueueItem:
         item = self._get(tenant_id, item_id)

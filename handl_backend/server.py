@@ -4,38 +4,116 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
+import smtplib
+import sys
 import time
+from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from approval_queue import ApprovalQueue
+from auth_store import AuthStore, data_dir
 from entitlement import EntitlementKillSwitch
 from integrations import IntegrationManager
 from mail_intake import fetch_local_inbox
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-ADMIN_TOKEN = os.environ.get("HANDL_ADMIN_TOKEN", "")
-ADMIN_EMAIL = os.environ.get("HANDL_ADMIN_EMAIL", "admin@handl.os")
-ADMIN_PASSWORD = os.environ.get("HANDL_ADMIN_PASSWORD", ADMIN_TOKEN or "handl_admin_rotate_me_2026")
-STRIPE_WEBHOOK_SECRET = os.environ.get("HANDL_STRIPE_WEBHOOK_SECRET", "")
-SESSION_SECRET = os.environ.get("HANDL_SESSION_SECRET", "handl-dev-secret-change-in-prod")
-ALLOWED_ORIGIN = os.environ.get("HANDL_ALLOWED_ORIGIN", "*")
+CHECKOUT_URL = "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01"
+
+
+class HandlConfig:
+    """Runtime configuration. Secrets are required in production (fail closed)."""
+
+    def __init__(
+        self,
+        admin_token: str = "",
+        admin_email: str = "admin@handl.os",
+        admin_password: str = "",
+        stripe_webhook_secret: str = "",
+        session_secret: str = "",
+        allowed_origin: str = "",
+        dev_mode: bool = False,
+        allow_mail_intake: bool = False,
+    ) -> None:
+        self.admin_token = admin_token
+        self.admin_email = admin_email
+        self.admin_password = admin_password or admin_token
+        self.stripe_webhook_secret = stripe_webhook_secret
+        self.session_secret = session_secret
+        self.allowed_origin = allowed_origin or "http://localhost:8080"
+        self.dev_mode = dev_mode
+        self.allow_mail_intake = allow_mail_intake
+
+    @classmethod
+    def from_env(cls) -> "HandlConfig":
+        return cls(
+            admin_token=os.environ.get("HANDL_ADMIN_TOKEN", ""),
+            admin_email=os.environ.get("HANDL_ADMIN_EMAIL", "admin@handl.os"),
+            admin_password=os.environ.get("HANDL_ADMIN_PASSWORD", ""),
+            stripe_webhook_secret=os.environ.get("HANDL_STRIPE_WEBHOOK_SECRET", ""),
+            session_secret=os.environ.get("HANDL_SESSION_SECRET", ""),
+            allowed_origin=os.environ.get("HANDL_ALLOWED_ORIGIN", ""),
+            dev_mode=os.environ.get("HANDL_DEV_MODE", "") == "1",
+            allow_mail_intake=os.environ.get("HANDL_ALLOW_MAIL_INTAKE", "") == "1",
+        )
+
+    def validate(self) -> None:
+        """Refuse to boot without the secrets that guard admin and sessions."""
+        missing = []
+        if not self.admin_token:
+            missing.append("HANDL_ADMIN_TOKEN")
+        if not self.session_secret or self.session_secret == "handl-dev-secret-change-in-prod":
+            missing.append("HANDL_SESSION_SECRET")
+        if missing:
+            raise SystemExit(
+                "Refusing to start: missing or default secret(s): " + ", ".join(missing)
+            )
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.allowed_origin.startswith("https://")
+
+
+class RateLimiter:
+    """In-memory sliding-window limiter (per process)."""
+
+    def __init__(self) -> None:
+        self._hits: Dict[str, List[float]] = {}
+
+    def allow(self, key: str, max_hits: int, window_seconds: int) -> bool:
+        now = time.time()
+        window = self._hits.setdefault(key, [])
+        window[:] = [t for t in window if t > now - window_seconds]
+        if len(window) >= max_hits:
+            return False
+        window.append(now)
+        return True
 
 
 class HandlRuntime:
     """Shared state for the Handl autonomous backend."""
 
-    def __init__(self) -> None:
-        self.kill_switch = EntitlementKillSwitch()
+    def __init__(self, config: Optional[HandlConfig] = None, db_path: str = "") -> None:
+        self.config = config or HandlConfig.from_env()
+        self.kill_switch = EntitlementKillSwitch(db_path=db_path)
+        self.auth = AuthStore(db_path=db_path)
         self.model = DefaultTemplateAdapter()
-        self.model_config: Dict[str, str] = {"provider": "any-agentic-model", "model_id": "auto-router"}
-        self.queue = ApprovalQueue()
+        self.model_config: Dict[str, Dict[str, str]] = {}
+        self.queue = ApprovalQueue(db_path=db_path)
         self.integrations = IntegrationManager()
         self.override_codes: Dict[str, str] = {}
-        self.verify_codes: Dict[str, str] = {}
         self.pipelines: Dict[str, str] = {}
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
+        self.admin_sessions: Dict[str, float] = {}
+        self.rate = RateLimiter()
+
+    def default_model_config(self) -> Dict[str, str]:
+        return {"provider": "any-agentic-model", "model_id": "auto-router"}
+
+    def tenant_model_config(self, tenant: str) -> Dict[str, str]:
+        return self.model_config.get(tenant, self.default_model_config())
 
 
 def create_handler(runtime: HandlRuntime):
@@ -66,6 +144,15 @@ def create_handler(runtime: HandlRuntime):
   .nav-btn.active { border-left: 2px solid var(--accent); }
   .kill-box { background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); border-radius: 10px; padding: 12px; font-size: 11px; }
   .kill-box strong { color: var(--green); display: block; margin-bottom: 2px; }
+  .kill-box.warn { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.30); }
+  .kill-box.muted { background: rgba(255,255,255,0.04); border-color: var(--border); }
+  .empty-state { color: var(--muted); font-size: 13px; padding: 18px 8px; text-align: center; }
+  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 24px; background: #121217; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 18px; font-size: 13px; max-width: 520px; z-index: 300; opacity: 0; pointer-events: none; transition: opacity 0.25s; box-shadow: 0 12px 36px rgba(0,0,0,0.5); }
+  .toast.show { opacity: 1; }
+  .toast.err { border-color: var(--red); }
+  .nav-toggle { display: none; position: fixed; top: 12px; left: 12px; z-index: 150; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 16px; cursor: pointer; }
+  .file-label { display: inline-flex; align-items: center; gap: 8px; background: rgba(255,255,255,0.06); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 12px; cursor: pointer; color: var(--text); }
+  .file-label input { display: none; }
   main { flex: 1; overflow-y: auto; padding: 28px 32px; }
   .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
   .top h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
@@ -95,14 +182,17 @@ def create_handler(runtime: HandlRuntime):
   td { padding: 10px 8px; border-bottom: 1px solid var(--border); }
   @media (max-width: 768px) {
     body { flex-direction: column; height: auto; overflow: auto; }
-    aside { width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 12px; }
-    main { padding: 16px; }
+    aside { width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 12px; display: none; }
+    aside.open { display: flex; }
+    .nav-toggle { display: block; }
+    main { padding: 16px; padding-top: 60px; }
     .flow, .grid { grid-template-columns: 1fr; }
     .top { flex-direction: column; align-items: flex-start; gap: 10px; }
   }
 </style>
 </head>
 <body>
+<button id="navToggle" class="nav-toggle" aria-label="Toggle navigation">☰</button>
 <aside>
   <div>
     <div class="logo">
@@ -125,12 +215,12 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
     <button class="nav-btn" onclick="showTab('owner', this)">🛡️ Command Center</button>
   </div>
-  <div id="killBox" title="Subscription Active · Kill Switch Armed" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
-    <span style="display:flex;align-items:center;gap:6px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="killLabel">Active</span></span>
+  <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
+    <span style="display:flex;align-items:center;gap:6px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="subPillText">Not signed in</span></span>
     <div style="display:flex;gap:4px;">
       <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
       <button class="btn btn-ghost btn-sm" title="Send Feedback to Antigravity" onclick="sendFeedback()">💬</button>
-      <button class="btn btn-ghost btn-sm" onclick="signOut()">Sign Out</button>
+      <button id="signOutBtn" class="btn btn-ghost btn-sm hidden" onclick="signOut()">Sign Out</button>
     </div>
   </div>
 </aside>
@@ -154,6 +244,9 @@ def create_handler(runtime: HandlRuntime):
         <button class="btn btn-ghost" id="langBtn" onclick="toggleLang()">Language: EN</button>
         <button class="btn" onclick="runTriage()">⚡ Sync &amp; Run Pipeline</button>
       </div>
+    </div>
+    <div id="csvInput" class="hidden">
+      <textarea id="csvInputBox" placeholder="Paste your Salesforce CSV export here (Opportunity ID, Opportunity Name, Stage, Days in Stage, Track C, Open Cases), then click Sync &amp; Run Pipeline again." oninput="document.getElementById('csvInput').dataset.filled='1'"></textarea>
     </div>
 
     <div class="flow">
@@ -180,7 +273,7 @@ def create_handler(runtime: HandlRuntime):
       <div><h1>Human Sign-Off Queue</h1><p>Select individual, multiple, or all drafts—or ask Relay to refine</p></div>
       <div style="display:flex;gap:8px;">
         <button class="btn btn-ghost" onclick="approveSelected()">Approve Selected</button>
-        <button class="btn btn-green" onclick="approveAll()">Select All · Approve</button>
+        <button id="approveAllBtn" class="btn btn-green" onclick="approveAll()">Select All · Approve</button>
       </div>
     </div>
     <div class="card">
@@ -237,6 +330,9 @@ def create_handler(runtime: HandlRuntime):
         </div>
         <button class="btn" onclick="runMiner()">⛏️ Mine &amp; Prompt Outreach</button>
       </div>
+      <div style="margin-bottom:12px;">
+        <textarea id="minerCsvInput" placeholder="Paste a Salesforce CSV export to mine (optional if you already ran Sync &amp; Run Pipeline)." style="height:60px;"></textarea>
+      </div>
       <div style="display:flex;gap:8px;padding-top:10px;border-top:1px solid var(--border);">
         <input id="minerRelayInput" type="text" placeholder="Relay Customer &amp; Email Search (e.g. 'Alex Rivera', 'electric bill')" style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
         <button class="btn btn-ghost" onclick="askMinerRelay()">Ask Relay</button>
@@ -253,7 +349,7 @@ def create_handler(runtime: HandlRuntime):
         <select id="voiceOpp" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
           <option value="">Connect CRM &amp; Sync Pipeline to load appointments</option>
         </select>
-        <input id="voiceFile" type="file" accept="audio/*" style="font-size:12px;color:var(--muted);" />
+        <label class="file-label">🎙️ Choose audio<input id="voiceFile" type="file" accept="audio/*" onchange="this.parentNode.childNodes[0].textContent = (this.files[0] ? '🎙️ ' + this.files[0].name : '🎙️ Choose audio')" /></label>
         <button class="btn" onclick="analyzeVoice()">🎙️ Upload &amp; Rate Appointment</button>
       </div>
     </div>
@@ -290,14 +386,16 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-owner" class="hidden">
     <div class="top"><div><h1>Owner Command Center</h1><p>Quick view of subscribers, live status, and Kill Switch controls</p></div></div>
-    <div class="card" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      <input id="inAppAdmEmail" type="email" placeholder="Admin Email (admin@handl.os)" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
+    <div class="card admin-gate" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="inAppAdmEmail" type="email" placeholder="Admin Email" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
       <input id="inAppAdmPass" type="password" placeholder="Admin Password" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
       <button class="btn btn-sm" onclick="inAppAdminLogin()">Admin Sign In</button>
+    </div>
+    <div class="card admin-only hidden" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="inAppNewTenant" type="text" placeholder="New Subscriber ID" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
       <button class="btn btn-sm" onclick="inAppSetEnt(document.getElementById('inAppNewTenant').value, true, 'active')">+ Add Subscriber</button>
     </div>
-    <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2></div><div id="inAppTenants"><p style="color:var(--muted);font-size:12px;">Sign in as Admin to view subscribers.</p></div></div>
+    <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2></div><div id="inAppTenants"><p class="empty-state">Sign in as Admin to view subscribers.</p></div></div>
   </div>
 </main>
 
@@ -352,8 +450,27 @@ def create_handler(runtime: HandlRuntime):
   </div>
   <div id="dockReply" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
 </div>
+<div id="toast" class="toast" role="status"></div>
 
 <script>
+function esc(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function toast(message, isError) {
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.className = isError ? 'toast show err' : 'toast show';
+  clearTimeout(window.__toastT);
+  window.__toastT = setTimeout(() => { el.className = 'toast'; }, 4500);
+}
+function friendlyError(payload, fallback) {
+  return (payload && payload.message) || fallback || 'Something went wrong. Try again.';
+}
+async function readJson(res) {
+  try { return await res.json(); } catch (e) { return {}; }
+}
 let currentLang = 'en';
 function toggleLang() {
   currentLang = currentLang === 'en' ? 'es' : 'en';
@@ -370,116 +487,170 @@ function showTab(tab, el) {
 }
 async function runTriage() {
   const plugRes = await fetch('/integrations');
-  const plugData = await plugRes.json();
-  const sf = plugData.plugins.find(p => p.id === 'salesforce');
+  const plugData = await readJson(plugRes);
+  const plugins = plugData.plugins || [];
+  const sf = plugins.find(p => p.id === 'salesforce');
   if (!sf || !sf.connected) {
-    alert('Connect Salesforce (Trinity Org) in Tech Stack & Vault first before syncing your live pipeline.');
+    toast('Connect Salesforce (Trinity Org) in Tech Stack & Vault first before syncing your live pipeline.', true);
     showTab('plugins', document.querySelectorAll('.nav-btn')[6]);
     return;
   }
-  const csv = prompt('Paste your live Salesforce CSV export (or leave blank to sync connected session):', '');
-  if (!csv) return;
+  const csvBox = document.getElementById('csvInputBox');
+  document.getElementById('csvInput').classList.remove('hidden');
+  csvBox.focus();
+  const csv = csvBox.value.trim();
+  if (!csv) {
+    toast('Paste your live Salesforce CSV export into the box that just opened, then click Sync & Run Pipeline again.', false);
+    return;
+  }
   const res = await fetch('/triage/csv', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({csv, language: currentLang}) });
-  const data = await res.json();
+  const data = await readJson(res);
+  if (!res.ok) {
+    toast(friendlyError(data, 'Could not run triage.'), true);
+    return;
+  }
+  const doFirst = data.do_first || [];
   document.getElementById('kTotal').textContent = data.total_opportunities;
   document.getElementById('kDoFirst').textContent = data.do_first_count;
-  document.getElementById('oppList').innerHTML = data.do_first.map(o => `
-    <div class="row" style="cursor:pointer;" title="Click to inspect ${o.opportunity_id} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[3])">
-      <div><strong>${o.name}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${o.opportunity_id}</span> <span style="font-size:11px;color:var(--muted);">· ${o.stage}</span></div>
-      <div>${o.reasons.map(r => `<span class="tag ${r.includes('stalled')?'stall':''}">${r}</span>`).join(' ')}</div>
-    </div>`).join('');
-  document.getElementById('fullPipelineTable').innerHTML = data.do_first.map(o => `
-    <tr title="Hover Info: ${o.name} (${o.opportunity_id}) | ${o.stage} | ${o.reasons.join(', ')}"><td><strong>${o.name}</strong> (${o.opportunity_id})</td><td>${o.stage}</td><td>${o.reasons.map(r => `<span class="tag ${r.includes('stalled')?'stall':''}">${r}</span>`).join(' ')}</td></tr>`).join('');
-  document.getElementById('voiceOpp').innerHTML = data.do_first.map(o => `<option value="${o.opportunity_id}">${o.opportunity_id} · ${o.name}</option>`).join('') || '<option value="">No synced appointments</option>';
+  document.getElementById('oppList').innerHTML = doFirst.length ? doFirst.map(o => `
+    <div class="row" style="cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[3])">
+      <div><strong>${esc(o.name)}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${esc(o.opportunity_id)}</span> <span style="font-size:11px;color:var(--muted);">· ${esc(o.stage)}</span></div>
+      <div>${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}</div>
+    </div>`).join('') : '<p class="empty-state">No opportunities matched the triage rules. Import a CSV with Stage 4 stalls, Track C gaps, or open cases.</p>';
+  document.getElementById('fullPipelineTable').innerHTML = doFirst.length ? doFirst.map(o => `
+    <tr title="Hover Info: ${esc(o.name)} (${esc(o.opportunity_id)}) | ${esc(o.stage)} | ${esc((o.reasons || []).join(', '))}"><td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})</td><td>${esc(o.stage)}</td><td>${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}</td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No rows yet. Run Sync &amp; Run Pipeline to populate stages.</td></tr>';
+  document.getElementById('voiceOpp').innerHTML = doFirst.map(o => `<option value="${esc(o.opportunity_id)}">${esc(o.opportunity_id)} · ${esc(o.name)}</option>`).join('') || '<option value="">No synced appointments</option>';
+  toast(`Triaged ${data.total_opportunities} rows. ${data.do_first_count} need attention today.`, false);
   loadQueue();
 }
 async function loadAudit() {
   const res = await fetch('/audit');
-  const data = await res.json();
-  document.getElementById('auditTable').innerHTML = data.log.map(l => `
-    <tr><td style="color:var(--muted);">${l.timestamp}</td><td>${l.item_id}</td><td><span class="tag ok">${l.action}</span></td></tr>`).join('');
+  const data = await readJson(res);
+  const log = res.ok ? (data.log || []) : [];
+  document.getElementById('auditTable').innerHTML = log.length ? log.map(l => `
+    <tr><td style="color:var(--muted);">${esc(l.timestamp)}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No audit events yet. Actions will appear here as they happen.</td></tr>';
 }
 async function loadQueue() {
   const res = await fetch('/queue');
-  const data = await res.json();
-  document.getElementById('kPending').textContent = data.items.filter(i => i.status === 'PENDING_APPROVAL').length;
-  document.getElementById('kApproved').textContent = data.items.filter(i => i.status === 'APPROVED').length;
-  document.getElementById('queueBox').innerHTML = data.items.map(i => `
+  const data = await readJson(res);
+  const items = res.ok ? (data.items || []) : [];
+  const pending = items.filter(i => i.status === 'PENDING_APPROVAL');
+  document.getElementById('kPending').textContent = pending.length;
+  document.getElementById('kApproved').textContent = items.filter(i => i.status === 'APPROVED').length;
+  const selectAllBtn = document.getElementById('approveAllBtn');
+  if (selectAllBtn) selectAllBtn.disabled = pending.length === 0;
+  document.getElementById('queueBox').innerHTML = items.length ? items.map(i => `
     <div class="row" style="flex-direction:column;align-items:stretch;gap:8px;">
       <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
-        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="q-check" value="${i.id}" /> ${i.opportunity_id} · ${i.task_type}</label>
-        <span class="tag ${i.status==='APPROVED'?'ok':''}">${i.status}</span>
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="q-check" value="${esc(i.id)}" /> ${esc(i.opportunity_id)} · ${esc(i.task_type)}</label>
+        <span class="tag ${i.status==='APPROVED'?'ok':''}">${esc(i.status)}</span>
       </div>
-      <div style="font-size:12px;line-height:1.45;">${i.draft_text}</div>
-      ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green" onclick="act('${i.id}','approve')">Approve</button> <button class="btn btn-sm btn-red" onclick="act('${i.id}','reject')">Reject</button></div>` : `<div style="display:flex;gap:6px;"><a class="btn btn-sm" style="text-decoration:none;" href="mailto:?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
-    </div>`).join('');
+      <div style="font-size:12px;line-height:1.45;">${esc(i.draft_text)}</div>
+      ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button> <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button></div>` : `<div style="display:flex;gap:6px;"><a class="btn btn-sm" style="text-decoration:none;" href="mailto:?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
+    </div>`).join('') : '<p class="empty-state">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>';
 }
-async function act(id, action) { await fetch(`/queue/${id}/${action}`, { method: 'POST' }); loadQueue(); }
+async function act(id, action) {
+  const res = await fetch(`/queue/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
+  const data = await readJson(res);
+  if (!res.ok) toast(friendlyError(data, 'Could not update that draft.'), true);
+  loadQueue();
+}
 async function approveAll() {
-  await fetch('/queue/approve_all', { method: 'POST' });
+  const count = parseInt(document.getElementById('kPending').textContent || '0', 10);
+  if (!count) { toast('There are no pending drafts to approve.', true); return; }
+  if (!confirm(`Approve all ${count} pending draft(s)? Each keeps its mandatory disclaimer.`)) return;
+  const res = await fetch('/queue/approve_all', { method: 'POST' });
+  const data = await readJson(res);
+  if (!res.ok) toast(friendlyError(data, 'Bulk approve failed.'), true);
+  else toast(`Approved ${data.approved_count || 0} draft(s).`, false);
   loadQueue();
 }
 async function approveSelected() {
   const ids = Array.from(document.querySelectorAll('.q-check:checked')).map(el => el.value);
+  if (!ids.length) { toast('Select at least one draft first.', true); return; }
+  if (!confirm(`Approve ${ids.length} selected draft(s)?`)) return;
   for (const id of ids) {
-    await fetch(`/queue/${id}/approve`, { method: 'POST' });
+    await fetch(`/queue/${encodeURIComponent(id)}/approve`, { method: 'POST' });
   }
+  toast(`Processed ${ids.length} draft(s).`, false);
   loadQueue();
 }
+document.addEventListener('click', (e) => {
+  const qbtn = e.target.closest('.q-act');
+  if (qbtn) { act(qbtn.dataset.id, qbtn.dataset.act); return; }
+  const tbtn = e.target.closest('.ent-act');
+  if (tbtn) { inAppSetEnt(tbtn.dataset.tenant, tbtn.dataset.active === 'true', tbtn.dataset.reason); return; }
+  const pbtn = e.target.closest('.plugin-act');
+  if (pbtn) { togglePlugin(pbtn.dataset.id, pbtn.dataset.connect === 'true'); return; }
+});
 async function askDockRelay() {
   const q = document.getElementById('dockInput').value.trim();
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
-  const data = await res.json();
-  document.getElementById('dockReply').textContent = data.answer;
+  const data = await readJson(res);
+  document.getElementById('dockReply').textContent = res.ok ? (data.answer || '') : friendlyError(data, 'Relay is unavailable.');
 }
 let inAppAdmTok = localStorage.getItem('handl_admin_tok') || '';
+function updateAdminPanels() {
+  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !inAppAdmTok));
+  document.querySelectorAll('.admin-gate').forEach(el => el.classList.toggle('hidden', !!inAppAdmTok));
+}
 async function inAppAdminLogin() {
   const email = document.getElementById('inAppAdmEmail').value.trim();
   const password = document.getElementById('inAppAdmPass').value;
   const r = await fetch('/admin/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password}) });
-  if (!r.ok) { alert('Invalid admin credentials'); return; }
-  const d = await r.json();
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Invalid admin credentials.'), true); return; }
   inAppAdmTok = d.token;
   localStorage.setItem('handl_admin_tok', inAppAdmTok);
+  updateAdminPanels();
   loadInAppTenants();
 }
 async function loadInAppTenants() {
   const hdrs = inAppAdmTok ? {'Authorization': 'Bearer ' + inAppAdmTok} : {};
   const r = await fetch('/admin/tenants', { headers: hdrs });
-  if (!r.ok) return;
-  const d = await r.json();
-  document.getElementById('inAppTenants').innerHTML = d.tenants.map(t => `
+  if (!r.ok) {
+    document.getElementById('inAppTenants').innerHTML = '<p class="empty-state">Sign in as Admin to view subscribers.</p>';
+    return;
+  }
+  const d = await readJson(r);
+  const tenants = d.tenants || [];
+  document.getElementById('inAppTenants').innerHTML = tenants.length ? tenants.map(t => `
     <div class="row">
-      <div><strong>${t.tenant_id}</strong> <span style="font-size:11px;color:var(--muted);">(${t.plan} · ${t.reason})</span></div>
+      <div><strong>${esc(t.tenant_id)}</strong> <span style="font-size:11px;color:var(--muted);">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-sm btn-green" onclick="inAppSetEnt('${t.tenant_id}', true, 'active')">Active</button>
-        <button class="btn btn-sm" style="background:var(--accent);box-shadow:none;" onclick="inAppSetEnt('${t.tenant_id}', true, 'owner_override')">Override</button>
-        <button class="btn btn-sm" style="background:var(--amber);box-shadow:none;" onclick="inAppSetEnt('${t.tenant_id}', true, 'past_due')">Past Due</button>
-        <button class="btn btn-sm btn-red" onclick="inAppSetEnt('${t.tenant_id}', false, 'unpaid_subscription')">Kill Switch</button>
+        <button class="btn btn-sm btn-green ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="active">Active</button>
+        <button class="btn btn-sm ent-act" style="background:var(--accent);box-shadow:none;" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="owner_override">Override</button>
+        <button class="btn btn-sm ent-act" style="background:var(--amber);box-shadow:none;" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="past_due">Past Due</button>
+        <button class="btn btn-sm btn-red ent-act" data-tenant="${esc(t.tenant_id)}" data-active="false" data-reason="unpaid_subscription">Kill Switch</button>
       </div>
-    </div>`).join('');
+    </div>`).join('') : '<p class="empty-state">No subscribers yet.</p>';
 }
 async function inAppSetEnt(tenant_id, active, reason) {
   if (!tenant_id) return;
-  const hdrs = inAppAdmTok ? {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok} : {'Content-Type': 'application/json'};
+  if (!inAppAdmTok) { toast('Sign in as Admin first.', true); return; }
+  const hdrs = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok};
   const r = await fetch('/admin/entitlement', { method: 'POST', headers: hdrs, body: JSON.stringify({tenant_id, active, reason}) });
-  const d = await r.json();
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Could not update entitlement.'), true); return; }
   if (d.override_code) {
-    alert(`Override Code for ${tenant_id}: ${d.override_code}`);
+    toast(`Override Code for ${tenant_id}: ${d.override_code}`, false);
+  } else {
+    toast(`Updated ${tenant_id} to ${reason}.`, false);
   }
   loadInAppTenants();
 }
 async function loadPlugins() {
   const res = await fetch('/integrations');
-  const data = await res.json();
-  document.getElementById('pluginTable').innerHTML = data.plugins.map(p => `
+  const data = await readJson(res);
+  const plugins = res.ok ? (data.plugins || []) : [];
+  document.getElementById('pluginTable').innerHTML = plugins.length ? plugins.map(p => `
     <tr>
-      <td><strong>${p.name}</strong></td><td>${p.category}</td><td style="color:var(--muted);">${p.auth_mode}</td>
-      <td><input type="number" min="0" max="365" value="${p.retention_days}" id="ret-${p.id}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
+      <td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td style="color:var(--muted);">${esc(p.auth_mode)}</td>
+      <td><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
       <td><span class="tag ${p.connected?'ok':''}">${p.connected?'Connected':'Disconnected'}</span></td>
-      <td><button class="btn btn-sm ${p.connected?'btn-red':'btn-green'}" onclick="togglePlugin('${p.id}', ${!p.connected})">${p.connected?'Disconnect':'Connect'}</button></td>
-    </tr>`).join('');
+      <td><button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button></td>
+    </tr>`).join('') : '<tr><td colspan="6" class="empty-state">No integrations loaded. Connect your tech stack to begin.</td></tr>';
 }
 async function setModel() {
   const provider = document.getElementById('modelSelect').value;
@@ -502,21 +673,22 @@ let pendingPluginId = null;
 async function togglePlugin(id, connected) {
   if (connected) {
     const res = await fetch('/integrations/browser_login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id}) });
-    const info = await res.json();
+    const info = await readJson(res);
+    if (!res.ok) { toast(friendlyError(info, 'Could not open the connect flow.'), true); return; }
     pendingPluginId = id;
-    document.getElementById('subBrowserTitle').textContent = `Connect ${id} · Retain Session`;
+    document.getElementById('subBrowserTitle').textContent = `Connect ${esc(id)} · Retain Session`;
     document.getElementById('subBrowserUrl').value = info.portal_url;
     document.getElementById('subBrowserLink').href = info.portal_url;
     document.getElementById('subBrowserModal').classList.remove('hidden');
     return;
   }
-  const retention_days = parseInt(document.getElementById(`ret-${id}`).value || '7', 10);
+  const retention_days = parseInt((document.getElementById(`ret-${id}`) || {}).value || '7', 10);
   await fetch('/integrations', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id, connected: false, retention_days}) });
   loadPlugins();
 }
 async function confirmSubBrowser() {
   if (!pendingPluginId) return;
-  const retention_days = parseInt(document.getElementById(`ret-${pendingPluginId}`).value || '7', 10);
+  const retention_days = parseInt((document.getElementById(`ret-${pendingPluginId}`) || {}).value || '7', 10);
   await fetch('/integrations', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: pendingPluginId, connected: true, retention_days}) });
   document.getElementById('subBrowserModal').classList.add('hidden');
   pendingPluginId = null;
@@ -526,78 +698,136 @@ async function askMinerRelay() {
   const q = document.getElementById('minerRelayInput').value.trim();
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: 'email ' + q}) });
-  const data = await res.json();
-  document.getElementById('minerRelayReply').innerHTML = `<span style="color:var(--text);">${data.answer}</span>`;
+  const data = await readJson(res);
+  document.getElementById('minerRelayReply').innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
 }
 async function analyzeVoice() {
   const opp = document.getElementById('voiceOpp').value;
   const fileEl = document.getElementById('voiceFile');
-  const filename = fileEl.files.length ? fileEl.files[0].name : 'appointment_clip.m4a';
-  const res = await fetch('/voice/analyze', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({opportunity_id: opp, filename}) });
-  const data = await res.json();
+  const file = fileEl.files.length ? fileEl.files[0] : null;
+  if (!file) { toast('Choose an appointment audio file first.', true); return; }
+  if (!opp) { toast('Connect CRM & Sync Pipeline, then pick an appointment.', true); return; }
+  const res = await fetch('/voice/analyze', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({opportunity_id: opp, filename: file.name, size_bytes: file.size}) });
+  const data = await readJson(res);
+  if (!res.ok) {
+    document.getElementById('voiceResults').innerHTML = `<p class="empty-state">${esc(friendlyError(data, 'Could not analyze that clip.'))}</p>`;
+    return;
+  }
   document.getElementById('voiceResults').innerHTML = `
-    <div class="row"><div><strong>${data.opportunity_id} · ${data.filename}</strong></div><span class="tag ok">Score: ${data.score}/10</span></div>
-    <div style="font-size:13px;line-height:1.5;margin-top:8px;"><strong>Development Notes:</strong> ${data.notes}<br><strong>Next Tactic:</strong> ${data.tweak}</div>`;
+    <div class="row"><div><strong>${esc(data.opportunity_id)} · ${esc(data.filename)}</strong></div><span class="tag ok">Score: ${esc(data.score)}/10</span> <span class="tag">Simulated preview</span></div>
+    <div style="font-size:13px;line-height:1.5;margin-top:8px;"><strong>Development Notes:</strong> ${esc(data.notes)}<br><strong>Next Tactic:</strong> ${esc(data.tweak)}</div>`;
 }
 async function askHelper() {
   const q = document.getElementById('helperInput').value.trim();
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
-  const data = await res.json();
-  document.getElementById('helperReply').innerHTML = `<span style="color:var(--text);">${data.answer}</span>`;
+  const data = await readJson(res);
+  document.getElementById('helperReply').innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
 }
 async function runMiner() {
-  const csv = document.getElementById('csvInput').value;
+  const csvBox = document.getElementById('minerCsvInput');
+  const csv = (csvBox ? csvBox.value.trim() : '');
   const min_days = parseInt(document.getElementById('mineDays').value || '14', 10);
   const target_stages = Array.from(document.querySelectorAll('.mine-stage:checked')).map(el => el.value);
   const res = await fetch('/miner/run', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({csv, min_days, target_stages, language: currentLang}) });
-  const data = await res.json();
-  document.getElementById('minerResults').innerHTML = data.mined.length
-    ? data.mined.map(m => `<div class="row"><div><strong>${m.name}</strong> (${m.opportunity_id})</div><div><span class="tag stall">${m.stage} · ${m.days_in_stage}d dormant</span> <span class="tag ok">Outreach Queued</span></div></div>`).join('')
-    : '<p style="color:var(--muted);font-size:13px;">No dormant leads matched those parameters.</p>';
+  const data = await readJson(res);
+  if (!res.ok) {
+    document.getElementById('minerResults').innerHTML = `<p class="empty-state">${esc(friendlyError(data, 'Mining failed.'))}</p>`;
+    return;
+  }
+  const mined = data.mined || [];
+  document.getElementById('minerResults').innerHTML = mined.length
+    ? mined.map(m => `<div class="row"><div><strong>${esc(m.name)}</strong> (${esc(m.opportunity_id)})</div><div><span class="tag stall">${esc(m.stage)} · ${esc(m.days_in_stage)}d dormant</span> <span class="tag ok">Outreach Queued</span></div></div>`).join('')
+    : '<p class="empty-state">No dormant leads matched those parameters. Lower Min Days Dormant or include more stages.</p>';
   loadQueue();
 }
 async function signIn() {
   const email = document.getElementById('loginEmail').value.trim();
   const password = document.getElementById('loginPass').value;
-  if (!email) { alert('Enter your work email.'); return; }
+  if (!email) { toast('Enter your work email.', true); return; }
+  if (!password) { toast('Enter your password.', true); return; }
   const r = await fetch('/auth/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password}) });
-  if (!r.ok) { const d = await r.json(); alert(d.error || 'Active subscription or override required.'); return; }
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Could not sign in.'), true); return; }
   localStorage.setItem('handl_user', email);
   document.getElementById('authModal').classList.add('hidden');
+  await refreshSessionState();
+  if (!localStorage.getItem('handl_tour_done')) startTour();
 }
 async function signUp() {
   const email = document.getElementById('loginEmail').value.trim();
+  const password = document.getElementById('loginPass').value;
   const override_code = document.getElementById('overrideCode').value.trim();
-  if (!email) { alert('Enter your work email to sign up.'); return; }
-  const r = await fetch('/auth/signup', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, override_code}) });
-  const d = await r.json();
-  if (!r.ok) { alert(d.error || 'Sign up failed.'); return; }
+  if (!email) { toast('Enter your work email to sign up.', true); return; }
+  if (password.length < 8) { toast('Choose a password of at least 8 characters.', true); return; }
+  const r = await fetch('/auth/signup', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password, override_code}) });
+  const d = await readJson(r);
+  if (!r.ok) {
+    toast(friendlyError(d, 'Sign up failed.'), true);
+    return;
+  }
+  if (d.authenticated) {
+    localStorage.setItem('handl_user', email);
+    document.getElementById('authModal').classList.add('hidden');
+    await refreshSessionState();
+    toast('Account activated with your override code.', false);
+    return;
+  }
   document.getElementById('verifyCode').classList.remove('hidden');
   document.getElementById('verifyBtn').classList.remove('hidden');
   document.getElementById('signUpBtn').classList.add('hidden');
-  alert('6-digit verification code sent to ' + email + '. Enter it to activate.');
+  if (d.dev_code) {
+    toast('Dev mode: your verification code is ' + d.dev_code, false);
+  } else if (d.delivery === 'email') {
+    toast('6-digit verification code sent to ' + email + '. Enter it to continue.', false);
+  } else {
+    toast('Account created. Your verification code will be provided by the workspace owner.', false);
+  }
 }
 async function verifyEmail() {
   const email = document.getElementById('loginEmail').value.trim();
   const code = document.getElementById('verifyCode').value.trim();
   const r = await fetch('/auth/verify', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, code}) });
-  const d = await r.json();
-  if (!r.ok) { alert(d.error || 'Invalid 6-digit code.'); return; }
-  localStorage.setItem('handl_user', email);
-  document.getElementById('authModal').classList.add('hidden');
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'That code is not valid.'), true); return; }
+  document.getElementById('verifyBtn').textContent = 'Verified ✓';
+  document.getElementById('verifyBtn').disabled = true;
+  toast('Email verified. Complete checkout to activate, then sign in.', false);
   if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
 }
 async function signOut() {
   await fetch('/auth/logout', { method: 'POST' });
   localStorage.removeItem('handl_user');
   document.getElementById('authModal').classList.remove('hidden');
+  await refreshSessionState();
 }
 async function sendFeedback() {
   const msg = prompt('Send feedback directly to Antigravity:');
   if (!msg || !msg.trim()) return;
   await fetch('/feedback', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg.trim(), user: localStorage.getItem('handl_user') || 'anonymous'}) });
-  alert('Feedback sent to Antigravity!');
+  toast('Feedback sent to Antigravity!', false);
+}
+async function refreshSessionState() {
+  const res = await fetch('/billing/status');
+  const st = await readJson(res);
+  const signedIn = !!localStorage.getItem('handl_user') && res.ok && !!st.tenant_id;
+  const pill = document.getElementById('subPill');
+  const pillText = document.getElementById('subPillText');
+  const signOutBtn = document.getElementById('signOutBtn');
+  if (signedIn && st.active) {
+    pill.className = 'kill-box';
+    pillText.textContent = 'Subscription Active · Kill Switch Armed';
+  } else if (signedIn) {
+    pill.className = 'kill-box warn';
+    pillText.textContent = 'Subscription ' + (st.reason || 'inactive');
+  } else {
+    pill.className = 'kill-box muted';
+    pillText.textContent = 'Not signed in';
+  }
+  signOutBtn.classList.toggle('hidden', !signedIn);
+  updateAdminPanels();
+  loadQueue();
+  loadPlugins();
 }
 const TOUR_STEPS = [
   { tab: 'plugins', idx: 6, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on Salesforce (Trinity Org) and Outlook using the 2-step Guided Portal Connect.' },
@@ -622,23 +852,42 @@ function nextTourStep() {
   tourIdx++;
   renderTour();
 }
+function setupNavToggle() {
+  const toggle = document.getElementById('navToggle');
+  const aside = document.querySelector('aside');
+  if (!toggle || !aside) return;
+  toggle.addEventListener('click', () => aside.classList.toggle('open'));
+}
 if (!localStorage.getItem('handl_user')) {
   document.getElementById('authModal').classList.remove('hidden');
-} else if (!localStorage.getItem('handl_tour_done')) {
-  startTour();
 }
-loadQueue();
-loadPlugins();
+setupNavToggle();
+refreshSessionState().then(() => {
+  if (localStorage.getItem('handl_user') && !localStorage.getItem('handl_tour_done')) startTour();
+});
 </script>
 </body>
 </html>"""
 
     class HandlHandler(BaseHTTPRequestHandler):
+        server_version = "Handl"
+        sys_version = ""
+
+        def version_string(self) -> str:
+            return "Handl"
+
+        def _origin_allowed(self) -> bool:
+            origin = self.headers.get("Origin", "")
+            if not origin:
+                return True
+            allowed = runtime.config.allowed_origin
+            return allowed == "*" or origin == allowed
+
         def _send_json(self, code: int, payload: Dict[str, Any], extra_headers: Dict[str, str] = None) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", ALLOWED_ORIGIN)
+            self.send_header("Access-Control-Allow-Origin", runtime.config.allowed_origin)
             self.send_header("Access-Control-Allow-Headers", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             if extra_headers:
@@ -650,7 +899,7 @@ loadPlugins();
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", ALLOWED_ORIGIN)
+            self.send_header("Access-Control-Allow-Origin", runtime.config.allowed_origin)
             self.send_header("Access-Control-Allow-Headers", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.end_headers()
@@ -664,21 +913,93 @@ loadPlugins();
             except Exception:
                 raise ValueError("invalid_json")
 
-        def _session_user(self) -> str:
+        def _client_key(self) -> str:
+            return self.client_address[0] if self.client_address else "unknown"
+
+        def _cookie_value(self, name: str) -> str:
             cookie = self.headers.get("Cookie", "")
             for part in cookie.split(";"):
                 part = part.strip()
-                if part.startswith("handl_session="):
-                    val = part.split("=", 1)[1]
-                    if ":" in val:
-                        email, sig = val.rsplit(":", 1)
-                        expected = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
-                        if hmac.compare_digest(sig, expected):
-                            return email
+                if part.startswith(name + "="):
+                    return part.split("=", 1)[1]
             return ""
 
+        def _sign(self, value: str) -> str:
+            return hmac.new(
+                runtime.config.session_secret.encode("utf-8"),
+                value.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+
+        def _session_user(self) -> str:
+            raw = self._cookie_value("handl_session")
+            if not raw or "." not in raw:
+                return ""
+            session_id, sig = raw.rsplit(".", 1)
+            if not hmac.compare_digest(sig, self._sign(session_id)):
+                return ""
+            return runtime.auth.get_session_email(session_id)
+
+        def _session_id(self) -> str:
+            raw = self._cookie_value("handl_session")
+            return raw.split(".", 1)[0] if raw and "." in raw else ""
+
         def _tenant(self) -> str:
-            return self._session_user() or self.headers.get("X-Tenant-Id", "")
+            return self._session_user()
+
+        def _set_session_cookie(self, session_id: str) -> str:
+            cookie = f"handl_session={session_id}.{self._sign(session_id)}; HttpOnly; SameSite=Lax; Path=/"
+            if runtime.config.secure_cookies:
+                cookie += "; Secure"
+            return cookie
+
+        def _clear_session_cookie(self) -> str:
+            cookie = "handl_session=; HttpOnly; Max-Age=0; Path=/"
+            if runtime.config.secure_cookies:
+                cookie += "; Secure"
+            return cookie
+
+        def _require_admin(self) -> bool:
+            header = self.headers.get("Authorization", "")
+            if not header.startswith("Bearer "):
+                return False
+            token = header[len("Bearer "):]
+            if not runtime.config.admin_token:
+                return False
+            if hmac.compare_digest(token, runtime.config.admin_token):
+                return True
+            expiry = runtime.admin_sessions.get(token)
+            if expiry and expiry > time.time():
+                return True
+            return False
+
+        def _send_unauthorized(self) -> None:
+            if not runtime.config.admin_token:
+                self._send_json(401, {"error": "admin_not_configured"})
+            else:
+                self._send_json(401, {"error": "unauthorized_admin"})
+
+        def _deliver_verify_code(self, email: str, code: str) -> str:
+            """Send the code by SMTP when configured; otherwise leave it for the owner."""
+            smtp_host = os.environ.get("HANDL_SMTP_HOST", "")
+            if smtp_host:
+                try:
+                    msg = EmailMessage()
+                    msg["Subject"] = "Your Handl OS verification code"
+                    msg["From"] = os.environ.get("HANDL_SMTP_FROM", smtp_host)
+                    msg["To"] = email
+                    msg.set_content(f"Your Handl OS verification code is: {code}\n\nIt expires in 15 minutes.")
+                    port = int(os.environ.get("HANDL_SMTP_PORT", "587"))
+                    with smtplib.SMTP(smtp_host, port, timeout=15) as smtp:
+                        smtp.starttls()
+                        user = os.environ.get("HANDL_SMTP_USER", "")
+                        if user:
+                            smtp.login(user, os.environ.get("HANDL_SMTP_PASSWORD", ""))
+                        smtp.send_message(msg)
+                    return "email"
+                except (OSError, smtplib.SMTPException):
+                    return "admin"
+            return "dev" if runtime.config.dev_mode else "admin"
 
         def do_GET(self) -> None:
             if self.path == "/":
@@ -708,6 +1029,12 @@ loadPlugins();
                 self.end_headers()
                 self.wfile.write(svg)
                 return
+            if self.path == "/favicon.ico":
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path == "/owner":
                 owner_html = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
@@ -730,38 +1057,44 @@ loadPlugins();
     <input id="newTenant" type="text" placeholder="Tenant ID (e.g. rep-john)" />
     <button class="btn" onclick="setEnt(document.getElementById('newTenant').value, true, 'active')">+ Provision Active</button>
   </div>
-  <div class="card"><h2 style="margin:0 0 12px;font-size:15px;">Tenants &amp; Kill Switch</h2><div id="tList"></div></div>
+  <div class="card"><h2 style="margin:0 0 12px;font-size:15px;">Tenants &amp; Kill Switch</h2><div id="msg" style="display:none;font-size:12px;padding:8px;border-radius:6px;margin-bottom:10px;"></div><div id="tList"></div></div>
 </div><script>
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function showMsg(text, isErr){const m=document.getElementById('msg');m.style.display='block';m.style.background=isErr?'rgba(239,68,68,0.12)':'rgba(16,185,129,0.12)';m.style.color=isErr?'#ef4444':'#10b981';m.textContent=text;}
 let adminTok = localStorage.getItem('handl_admin_tok') || '';
 function hdrs(){ return adminTok?{'Content-Type':'application/json','Authorization':'Bearer '+adminTok}:{'Content-Type':'application/json'}; }
 async function adminLogin(){
   const email=document.getElementById('admEmail').value.trim();
   const password=document.getElementById('admPass').value;
   const r=await fetch('/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
-  if(!r.ok){alert('Invalid admin credentials');return;}
-  const d=await r.json();
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){showMsg(d.message||'Invalid admin credentials.',true);return;}
   adminTok=d.token;
   localStorage.setItem('handl_admin_tok', adminTok);
+  showMsg('Signed in as admin.',false);
   loadTenants();
 }
 async function loadTenants(){
   const r=await fetch('/admin/tenants',{headers:hdrs()});
-  if(!r.ok){document.getElementById('tList').innerHTML='<p style="color:#ef4444;">Unauthorized — enter Admin Token.</p>';return;}
+  if(!r.ok){document.getElementById('tList').innerHTML='<p style="color:#a1a1aa;">Sign in as Admin to view subscribers.</p>';return;}
   const d=await r.json();
-  document.getElementById('tList').innerHTML=d.tenants.map(t=>`<div class="row">
-    <div><strong>${t.tenant_id}</strong> <span style="font-size:12px;color:#a1a1aa;">(${t.plan} · ${t.reason})</span></div>
+  const tenants=d.tenants||[];
+  document.getElementById('tList').innerHTML=tenants.length?tenants.map(t=>`<div class="row">
+    <div><strong>${esc(t.tenant_id)}</strong> <span style="font-size:12px;color:#a1a1aa;">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
     <div style="display:flex;gap:6px;">
-      <button class="btn btn-green" onclick="setEnt('${t.tenant_id}',true,'active')">Active</button>
-      <button class="btn" onclick="setEnt('${t.tenant_id}',true,'owner_override')">Override</button>
-      <button class="btn btn-amber" onclick="setEnt('${t.tenant_id}',true,'past_due')">Past Due</button>
-      <button class="btn btn-red" onclick="setEnt('${t.tenant_id}',false,'unpaid_subscription')">Kill Switch</button>
-    </div></div>`).join('');
+      <button class="btn btn-green ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="active">Active</button>
+      <button class="btn ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="owner_override">Override</button>
+      <button class="btn btn-amber ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="past_due">Past Due</button>
+      <button class="btn btn-red ent-act" data-tenant="${esc(t.tenant_id)}" data-active="false" data-reason="unpaid_subscription">Kill Switch</button>
+    </div></div>`).join(''):'<p style="color:#a1a1aa;">No subscribers yet.</p>';
 }
+document.addEventListener('click',(e)=>{const b=e.target.closest('.ent-act');if(b){setEnt(b.dataset.tenant,b.dataset.active==='true',b.dataset.reason);}});
 async function setEnt(tenant_id, active, reason){
   if(!tenant_id) return;
   const r=await fetch('/admin/entitlement',{method:'POST',headers:hdrs(),body:JSON.stringify({tenant_id,active,reason})});
-  const d=await r.json();
-  if(d.override_code){alert('Override Code for '+tenant_id+': '+d.override_code);}
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){showMsg(d.message||'Update failed.',true);return;}
+  showMsg(d.override_code?('Override Code for '+tenant_id+': '+d.override_code):('Updated '+tenant_id+' to '+reason+'.'),false);
   loadTenants();
 }
 loadTenants();
@@ -773,12 +1106,22 @@ loadTenants();
                 self.wfile.write(owner_html)
                 return
             if self.path == "/admin/tenants":
-                if ADMIN_TOKEN and self.headers.get("Authorization") != f"Bearer {ADMIN_TOKEN}":
-                    self._send_json(401, {"error": "unauthorized_admin"})
+                if not self._require_admin():
+                    self._send_unauthorized()
                     return
                 self._send_json(200, {"tenants": runtime.kill_switch.list_all()})
                 return
+            if self.path == "/admin/pending_signups":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                pending = runtime.kill_switch.list_all()
+                self._send_json(200, {
+                    "pending": [t for t in pending if t["reason"] in ("pending_verification", "pending_payment")]
+                })
+                return
             if self.path == "/billing/status":
+                tenant = self._tenant()
                 st = runtime.kill_switch.check(tenant)
                 self._send_json(200, {"tenant_id": st.tenant_id, "active": st.active, "plan": st.plan, "reason": st.reason})
                 return
@@ -825,39 +1168,33 @@ loadTenants();
                 self._send_json(200, {"answer": ans})
                 return
 
-            if self.path == "/integrations/register":
-                data = self._read_json()
-                created = runtime.integrations.register_plugin(
-                    data["id"],
-                    data["name"],
-                    data.get("category", "Custom"),
-                    data.get("auth_mode", "API / Webhook"),
-                    int(data.get("retention_days", 7)),
-                )
-                self._send_json(200, created)
-                return
-
             if self.path == "/integrations":
                 self._send_json(200, {"plugins": runtime.integrations.list_plugins()})
                 return
             if self.path == "/ai/context":
                 self._send_json(200, {
-                    "model": runtime.model_config,
+                    "model": runtime.tenant_model_config(tenant),
                     "connected_plugins": [p for p in runtime.integrations.list_plugins() if p["connected"]],
                 })
                 return
             if self.path == "/model/config":
-                self._send_json(200, runtime.model_config)
+                self._send_json(200, runtime.tenant_model_config(tenant))
                 return
             if self.path == "/audit":
-                self._send_json(200, {"log": runtime.queue.audit_log})
+                self._send_json(200, {"log": runtime.queue.list_audit(tenant)})
                 return
             if self.path == "/mail/intake":
+                if not runtime.config.allow_mail_intake:
+                    self._send_json(404, {"error": "not_found"})
+                    return
                 self._send_json(200, fetch_local_inbox())
                 return
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
+            if not self._origin_allowed():
+                self._send_json(403, {"error": "origin_not_allowed", "message": "Cross-origin requests are not permitted."})
+                return
             tenant = self._tenant()
             if self.path == "/feedback":
                 data = self._read_json()
@@ -875,22 +1212,41 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_json"})
                     return
                 email = (data.get("email") or "").strip().lower()
+                password = data.get("password") or ""
                 override_code = (data.get("override_code") or "").strip()
                 if not email or "@" not in email or "." not in email.split("@")[-1]:
-                    self._send_json(400, {"error": "invalid_email"})
+                    self._send_json(400, {"error": "invalid_email", "message": "Enter a valid work email."})
                     return
-                is_override = bool(override_code and (
-                    override_code == ADMIN_TOKEN
-                    or override_code == "handl_admin_rotate_me_2026"
-                    or override_code in runtime.override_codes
-                ))
-                reason = "owner_override" if is_override else "pending_verification"
-                runtime.kill_switch.set_status(email, is_override, "pro", reason)
-                code6 = str(100000 + (int(hashlib.sha256(f"{email}:{time.time()}".encode()).hexdigest(), 16) % 900000))
-                runtime.verify_codes[email] = code6
-                print(f"[HANDL_VERIFY_CODE] email={email} code={code6}")
-                runtime.queue._log(tenant, email, "VERIFY_CODE_SENT")
-                self._send_json(200, {"verification_required": True, "email": email, "override": is_override})
+                if len(password) < 8:
+                    self._send_json(400, {"error": "weak_password", "message": "Password must be at least 8 characters."})
+                    return
+                if not runtime.rate.allow(f"signup:{self._client_key()}:{email}", 5, 3600):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many sign-up attempts. Try again later."})
+                    return
+                if runtime.auth.get_user(email) is not None:
+                    self._send_json(409, {"error": "email_already_registered", "message": "That email already has an account. Sign in instead."})
+                    return
+                is_override = bool(override_code and hmac.compare_digest(override_code, runtime.config.admin_token)) or (
+                    override_code in runtime.override_codes
+                )
+                if override_code and not is_override:
+                    self._send_json(403, {"error": "invalid_override_code", "message": "That override code is not valid."})
+                    return
+                runtime.auth.create_user(email, password)
+                if is_override:
+                    runtime.kill_switch.set_status(email, True, "pro", "owner_override")
+                    runtime.queue._log(email, email, "USER_SIGNUP_OVERRIDE")
+                    session_id = runtime.auth.create_session(email)
+                    self._send_json(200, {"authenticated": True, "email": email, "override": True}, {"Set-Cookie": self._set_session_cookie(session_id)})
+                    return
+                runtime.kill_switch.set_status(email, False, "pro", "pending_verification")
+                code6 = runtime.auth.issue_verify_code(email)
+                delivered = self._deliver_verify_code(email, code6)
+                runtime.queue._log(email, email, "VERIFY_CODE_SENT")
+                resp: Dict[str, Any] = {"verification_required": True, "email": email, "override": False, "delivery": delivered}
+                if runtime.config.dev_mode:
+                    resp["dev_code"] = code6
+                self._send_json(200, resp)
                 return
 
             if self.path == "/auth/verify":
@@ -901,20 +1257,25 @@ loadTenants();
                     return
                 email = (data.get("email") or "").strip().lower()
                 code = (data.get("code") or "").strip()
-                if not code or runtime.verify_codes.get(email) != code:
-                    self._send_json(401, {"error": "invalid_verification_code"})
+                if not email or not code:
+                    self._send_json(400, {"error": "invalid_request", "message": "Email and code are required."})
                     return
-                runtime.verify_codes.pop(email, None)
+                if not runtime.rate.allow(f"verify:{self._client_key()}:{email}", 10, 900):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many verification attempts. Try again later."})
+                    return
+                if not runtime.auth.check_verify_code(email, code):
+                    self._send_json(401, {"error": "invalid_verification_code", "message": "That code is not valid or has expired."})
+                    return
                 st = runtime.kill_switch.check(email)
-                if st.reason == "pending_verification":
-                    runtime.kill_switch.set_status(email, True, "pro", "active")
-                runtime.queue._log(tenant, email, "USER_VERIFIED")
-                sig = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
-                cookie = f"handl_session={email}:{sig}; HttpOnly; SameSite=Lax; Path=/"
-                resp = {"authenticated": True, "email": email}
-                if st.reason != "owner_override":
-                    resp["checkout_url"] = "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01"
-                self._send_json(200, resp, {"Set-Cookie": cookie})
+                if st.reason in ("pending_verification", "subscription_not_found"):
+                    runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
+                runtime.queue._log(email, email, "USER_VERIFIED")
+                self._send_json(200, {
+                    "verified": True,
+                    "email": email,
+                    "checkout_url": CHECKOUT_URL,
+                    "message": "Email verified. Complete checkout to activate your subscription, then sign in.",
+                })
                 return
 
             if self.path == "/auth/login":
@@ -924,74 +1285,160 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_json"})
                     return
                 email = (data.get("email") or "").strip().lower()
+                password = data.get("password") or ""
+                if not email or not password:
+                    self._send_json(400, {"error": "invalid_request", "message": "Email and password are required."})
+                    return
+                if not runtime.rate.allow(f"login:{self._client_key()}:{email}", 10, 300):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many sign-in attempts. Try again later."})
+                    return
+                if not runtime.auth.verify_login(email, password):
+                    self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
+                    return
                 st = runtime.kill_switch.check(email)
                 if not st.active:
-                    self._send_json(402, {"error": "subscription_required_booted"})
+                    messages = {
+                        "pending_verification": "Verify your email first: enter the 6-digit code to continue.",
+                        "pending_payment": "Your subscription is not active yet. Complete checkout, then sign in.",
+                        "past_due": "Your subscription is past due. Update payment in Account & Billing.",
+                        "unpaid_subscription": "Your subscription is unpaid. Update payment in Account & Billing.",
+                        "subscription_not_found": "No active subscription found for this account.",
+                    }
+                    self._send_json(402, {
+                        "error": "subscription_required_booted",
+                        "message": messages.get(st.reason, "An active subscription is required to sign in."),
+                    })
                     return
-                runtime.queue._log(tenant, email, "USER_LOGIN")
-                sig = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
-                cookie = f"handl_session={email}:{sig}; HttpOnly; SameSite=Lax; Path=/"
-                self._send_json(200, {"authenticated": True, "email": email}, {"Set-Cookie": cookie})
+                runtime.queue._log(email, email, "USER_LOGIN")
+                session_id = runtime.auth.create_session(email)
+                self._send_json(200, {"authenticated": True, "email": email}, {"Set-Cookie": self._set_session_cookie(session_id)})
                 return
 
             if self.path == "/auth/logout":
+                session_id = self._session_id()
+                if session_id:
+                    runtime.auth.delete_session(session_id)
                 runtime.queue._log(tenant, "session", "USER_LOGOUT")
-                self._send_json(200, {"authenticated": False}, {"Set-Cookie": "handl_session=; HttpOnly; Max-Age=0; Path=/"})
+                self._send_json(200, {"authenticated": False}, {"Set-Cookie": self._clear_session_cookie()})
                 return
 
             if self.path == "/billing/webhook":
                 length = int(self.headers.get("Content-Length", "0"))
                 raw_bytes = self.rfile.read(length) if length > 0 else b"{}"
-                if STRIPE_WEBHOOK_SECRET:
-                    sig_header = self.headers.get("Stripe-Signature", "")
-                    parts = dict(p.split("=", 1) for p in sig_header.split(",") if "=" in p)
-                    signed_payload = f"{parts.get('t', '')}.{raw_bytes.decode('utf-8')}".encode("utf-8")
-                    expected = hmac.new(STRIPE_WEBHOOK_SECRET.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-                    if not hmac.compare_digest(expected, parts.get("v1", "")):
-                        self._send_json(401, {"error": "invalid_stripe_signature"})
-                        return
-                data = json.loads(raw_bytes.decode("utf-8"))
+                if not runtime.config.stripe_webhook_secret:
+                    self._send_json(503, {"error": "webhook_not_configured", "message": "Set HANDL_STRIPE_WEBHOOK_SECRET to accept billing events."})
+                    return
+                sig_header = self.headers.get("Stripe-Signature", "")
+                parts: Dict[str, str] = {}
+                for chunk in sig_header.split(","):
+                    if "=" in chunk:
+                        k, v = chunk.split("=", 1)
+                        parts[k.strip()] = v.strip()
+                signed_payload = f"{parts.get('t', '')}.".encode("utf-8") + raw_bytes
+                expected = hmac.new(runtime.config.stripe_webhook_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+                if not expected or not hmac.compare_digest(expected, parts.get("v1", "")):
+                    self._send_json(401, {"error": "invalid_stripe_signature"})
+                    return
+                try:
+                    data = json.loads(raw_bytes.decode("utf-8"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
                 event_type = data.get("type", "")
-                target_tenant = data.get("tenant_id", tenant)
-                if event_type in ("invoice.paid", "customer.subscription.active"):
+                event_obj = (data.get("data") or {}).get("object") or {}
+                metadata = event_obj.get("metadata") or {}
+                target_tenant = (
+                    metadata.get("tenant_id")
+                    or event_obj.get("client_reference_id")
+                    or event_obj.get("customer_email")
+                    or ""
+                )
+                if not target_tenant:
+                    self._send_json(400, {"error": "tenant_unresolved", "message": "Billing event did not identify a tenant."})
+                    return
+                if event_type in ("invoice.paid", "customer.subscription.active", "checkout.session.completed"):
                     runtime.kill_switch.set_status(target_tenant, True, "pro", "active")
                 elif event_type == "invoice.payment_failed":
                     runtime.kill_switch.set_status(target_tenant, True, "pro", "past_due")
                 elif event_type in ("customer.subscription.deleted", "invoice.payment_action_required"):
                     runtime.kill_switch.set_status(target_tenant, False, "pro", "unpaid_subscription")
                 st = runtime.kill_switch.check(target_tenant)
+                runtime.queue._log(target_tenant, event_type or "webhook", "BILLING_EVENT")
                 self._send_json(200, {"received": True, "active": st.active, "reason": st.reason})
                 return
 
             if self.path == "/admin/login":
+                if not runtime.rate.allow(f"admin_login:{self._client_key()}", 5, 300):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many admin sign-in attempts."})
+                    return
                 data = self._read_json()
                 email = (data.get("email") or "").strip().lower()
                 pw = data.get("password") or ""
-                if email == ADMIN_EMAIL.lower() and hmac.compare_digest(pw, ADMIN_PASSWORD):
-                    self._send_json(200, {"authenticated": True, "token": ADMIN_TOKEN})
+                if not runtime.config.admin_token or not runtime.config.admin_password:
+                    self._send_json(401, {"error": "admin_not_configured"})
+                    return
+                email_ok = hmac.compare_digest(email, runtime.config.admin_email.lower())
+                pass_ok = hmac.compare_digest(pw, runtime.config.admin_password)
+                if email_ok and pass_ok:
+                    admin_token = secrets.token_urlsafe(32)
+                    runtime.admin_sessions[admin_token] = time.time() + 3600
+                    self._send_json(200, {"authenticated": True, "token": admin_token, "expires_in": 3600})
                 else:
-                    self._send_json(401, {"error": "invalid_admin_credentials"})
+                    self._send_json(401, {"error": "invalid_admin_credentials", "message": "Invalid admin credentials."})
                 return
 
             if self.path == "/admin/entitlement":
-                if ADMIN_TOKEN and self.headers.get("Authorization") != f"Bearer {ADMIN_TOKEN}":
-                    self._send_json(401, {"error": "unauthorized_admin"})
+                if not self._require_admin():
+                    self._send_unauthorized()
                     return
                 data = self._read_json()
-                tid = data["tenant_id"]
+                tid = (data.get("tenant_id") or "").strip()
+                if not tid:
+                    self._send_json(400, {"error": "invalid_request", "message": "tenant_id is required."})
+                    return
                 reason = data.get("reason", "updated")
                 runtime.kill_switch.set_status(
                     tid,
-                    bool(data["active"]),
+                    bool(data.get("active")),
                     data.get("plan", "pro"),
                     reason,
                 )
                 resp = {"status": "updated"}
                 if reason == "owner_override":
-                    code = "HNDL-" + hashlib.sha256(f"{tid}:{time.time()}".encode()).hexdigest()[:6].upper()
+                    code = "HNDL-" + secrets.token_urlsafe(6).upper()[:8]
                     runtime.override_codes[code] = tid
                     resp["override_code"] = code
+                runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}")
                 self._send_json(200, resp)
+                return
+
+            if self.path == "/admin/issue_code":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                data = self._read_json()
+                email = (data.get("email") or "").strip().lower()
+                if not email:
+                    self._send_json(400, {"error": "invalid_request", "message": "email is required."})
+                    return
+                code6 = runtime.auth.issue_verify_code(email)
+                runtime.queue._log("admin", email, "VERIFY_CODE_ISSUED")
+                self._send_json(200, {"email": email, "code": code6, "expires_in": 900})
+                return
+
+            if self.path == "/admin/set_password":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                data = self._read_json()
+                email = (data.get("email") or "").strip().lower()
+                password = data.get("password") or ""
+                if not email or len(password) < 8:
+                    self._send_json(400, {"error": "invalid_request", "message": "email and a password of 8+ characters are required."})
+                    return
+                runtime.auth.set_password(email, password)
+                runtime.queue._log("admin", email, "PASSWORD_RESET")
+                self._send_json(200, {"email": email, "password_set": True})
                 return
 
             try:
@@ -1063,11 +1510,11 @@ loadTenants();
                 return
             if self.path == "/model/config":
                 data = self._read_json()
-                runtime.model_config = {
+                runtime.model_config[tenant] = {
                     "provider": data.get("provider", "auto-router"),
                     "model_id": data.get("model_id", "auto-router"),
                 }
-                self._send_json(200, runtime.model_config)
+                self._send_json(200, runtime.tenant_model_config(tenant))
                 return
 
             if self.path == "/integrations/browser_login":
@@ -1105,8 +1552,12 @@ loadTenants();
                 stages = data.get("target_stages")
                 if stages is None and data.get("target_stage"):
                     stages = [data["target_stage"]]
+                csv_str = data.get("csv") or runtime.pipelines.get(tenant, "")
+                if not csv_str:
+                    self._send_json(400, {"error": "csv_required", "message": "Paste a Salesforce CSV export or run Sync & Run Pipeline first."})
+                    return
                 res = mine_opportunities(
-                    data.get("csv", ""),
+                    csv_str,
                     int(data.get("min_days", 14)),
                     stages,
                 )
@@ -1181,8 +1632,11 @@ loadTenants();
 
 def run_server(host: str = "", port: int = 0) -> None:
     bind_host = host or os.environ.get("HOST", "0.0.0.0")
-    bind_port = port or int(os.environ.get("PORT", "8787"))
-    runtime = HandlRuntime()
+    bind_port = port or int(os.environ.get("PORT", "8080"))
+    config = HandlConfig.from_env()
+    config.validate()
+    data_dir().mkdir(parents=True, exist_ok=True)
+    runtime = HandlRuntime(config=config)
     server = HTTPServer((bind_host, bind_port), create_handler(runtime))
     print(f"Handl headless backend listening on http://{bind_host}:{bind_port}")
     server.serve_forever()

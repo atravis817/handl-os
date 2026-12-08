@@ -11,3 +11,14 @@ connections.json
 __pycache__/
 *.pyc
 .DS_Store
+
+# Local macOS app bundle (contains a full copy of handl_backend)
+Handl.app/
+
+# Secrets and local env
+.env
+.env.*
+*.log
+
+# Tool output
+.playwright-cli/
