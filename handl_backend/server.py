@@ -277,7 +277,7 @@ def create_handler(runtime: HandlRuntime):
         <span class="tag ok">Armed &amp; Verified</span>
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;">
-        <button class="btn" onclick="window.open('https://billing.stripe.com/p/login/test', '_blank', 'noopener')">Manage Subscription (Stripe Portal)</button>
+        <button class="btn" onclick="showTab('owner', document.querySelectorAll('.nav-btn')[9])">Manage Subscription (Command Center)</button>
       </div>
     </div>
   </div>
