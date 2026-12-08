@@ -99,7 +99,15 @@ def create_handler(runtime: HandlRuntime):
 <body>
 <aside>
   <div>
-    <div class="logo"><span class="logo-dot"></span> Handl OS</div>
+    <div class="logo">
+    <svg width="24" height="24" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="hg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs>
+      <rect width="128" height="128" rx="28" fill="url(#hg)"/>
+      <path d="M34 30v68h16V70h28v28h16V30H78v26H50V30H34z" fill="#ffffff"/>
+      <circle cx="94" cy="34" r="8" fill="#09090b"/>
+    </svg>
+    Handl OS
+  </div>
     <button class="nav-btn active" onclick="showTab('mission', this)">⚡ Mission Control</button>
     <button class="nav-btn" onclick="showTab('queue', this)">✅ Sign-Off Queue</button>
     <button class="nav-btn" onclick="showTab('relay', this)">🤖 Relay Helper</button>
@@ -501,7 +509,7 @@ loadPlugins();
                 })
                 return
             if self.path == "/icon.svg":
-                svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#6366f1"/><path d="M70 24L36 70h26l-6 34 36-48H66l4-32z" fill="#ffffff"/></svg>'
+                svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="hg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs><rect width="128" height="128" rx="28" fill="url(#hg)"/><path d="M34 30v68h16V70h28v28h16V30H78v26H50V30H34z" fill="#ffffff"/><circle cx="94" cy="34" r="8" fill="#09090b"/></svg>'
                 self.send_response(200)
                 self.send_header("Content-Type", "image/svg+xml")
                 self.send_header("Content-Length", str(len(svg)))
