@@ -2,10 +2,13 @@
 
 import json
 import os
+import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List
+
+from auth_store import data_dir
 
 
 DEFAULT_PLUGINS = [
@@ -34,26 +37,46 @@ class IntegrationManager:
     """Persists plugin connection states and retention policies locally."""
 
     def __init__(self, store_path: str = "") -> None:
-        default_path = Path.home() / ".handl" / "connections.json"
-        self.store_path = Path(store_path) if store_path else default_path
+        self.store_path = Path(store_path) if store_path else data_dir() / "connections.json"
         self.store_path.parent.mkdir(parents=True, exist_ok=True)
         self._plugins: Dict[str, PluginConnection] = {}
         self._load()
 
     def _load(self) -> None:
         if self.store_path.exists():
-            raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+            try:
+                raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                raw = []
             for item in raw:
-                self._plugins[item["id"]] = PluginConnection(**item)
+                try:
+                    self._plugins[item["id"]] = PluginConnection(**item)
+                except (KeyError, TypeError):
+                    continue
+            if not self._plugins:
+                self._seed_defaults()
         else:
-            now = datetime.now(timezone.utc).isoformat()
-            for item in DEFAULT_PLUGINS:
-                self._plugins[item["id"]] = PluginConnection(**item, updated_at=now)
-            self._save()
+            self._seed_defaults()
+
+    def _seed_defaults(self) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        for item in DEFAULT_PLUGINS:
+            self._plugins[item["id"]] = PluginConnection(**item, updated_at=now)
+        self._save()
 
     def _save(self) -> None:
         data = [asdict(p) for p in self._plugins.values()]
-        self.store_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=str(self.store_path.parent), prefix="connections.", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, indent=2)
+            os.replace(tmp_name, str(self.store_path))
+        except OSError:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def list_plugins(self) -> List[Dict]:
         return [asdict(p) for p in self._plugins.values()]
