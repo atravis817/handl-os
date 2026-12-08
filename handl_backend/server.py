@@ -1,0 +1,777 @@
+"""Minimalist headless REST API for Handl (decoupled for custom frontend masking)."""
+
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any, Dict
+
+from approval_queue import ApprovalQueue
+from entitlement import EntitlementKillSwitch
+from integrations import IntegrationManager
+from mail_intake import fetch_local_inbox
+from model_adapter import DefaultTemplateAdapter
+from triage import mine_opportunities, triage_pipeline_csv
+
+
+class HandlRuntime:
+    """Shared state for the Handl autonomous backend."""
+
+    def __init__(self) -> None:
+        self.kill_switch = EntitlementKillSwitch()
+        self.model = DefaultTemplateAdapter()
+        self.model_config: Dict[str, str] = {"provider": "any-agentic-model", "model_id": "auto-router"}
+        self.queue = ApprovalQueue()
+        self.integrations = IntegrationManager()
+
+
+def create_handler(runtime: HandlRuntime):
+    INDEX_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Handl OS" />
+<link rel="manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" href="/icon.svg" />
+<title>Handl — Autonomous Sales OS</title>
+<style>
+  :root {
+    --bg: #09090b; --sidebar: #0c0c0f; --card: #121217; --border: rgba(255,255,255,0.08);
+    --text: #fafafa; --muted: #a1a1aa; --accent: #6366f1; --accent-glow: rgba(99,102,241,0.22);
+    --green: #10b981; --amber: #f59e0b; --red: #ef4444;
+  }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+  aside { width: 230px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+  .logo { font-size: 18px; font-weight: 700; letter-spacing: -0.4px; padding: 0 10px 18px; display: flex; align-items: center; gap: 8px; }
+  .logo-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+  .nav-btn { width: 100%; text-align: left; background: transparent; color: var(--muted); border: none; padding: 9px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; margin-bottom: 4px; transition: 0.15s; }
+  .nav-btn:hover, .nav-btn.active { background: rgba(255,255,255,0.06); color: var(--text); }
+  .nav-btn.active { border-left: 2px solid var(--accent); }
+  .kill-box { background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); border-radius: 10px; padding: 12px; font-size: 11px; }
+  .kill-box strong { color: var(--green); display: block; margin-bottom: 2px; }
+  main { flex: 1; overflow-y: auto; padding: 28px 32px; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+  .top h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
+  .top p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
+  .step { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; position: relative; }
+  .step-num { font-size: 11px; color: var(--accent); font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; }
+  .step-title { font-size: 14px; font-weight: 600; margin: 4px 0; }
+  .step-val { font-size: 22px; font-weight: 700; }
+  .grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .card-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 0 16px var(--accent-glow); }
+  .btn-ghost { background: rgba(255,255,255,0.06); color: var(--text); border: 1px solid var(--border); box-shadow: none; }
+  .btn-sm { padding: 5px 10px; font-size: 11px; }
+  .btn-green { background: var(--green); box-shadow: none; }
+  .btn-red { background: var(--red); box-shadow: none; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; background: rgba(255,255,255,0.02); }
+  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(245,158,11,0.15); color: var(--amber); }
+  .tag.stall { background: rgba(239,68,68,0.15); color: var(--red); }
+  .tag.ok { background: rgba(16,185,129,0.15); color: var(--green); }
+  textarea { width: 100%; height: 70px; background: #09090b; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-family: monospace; font-size: 11px; margin-top: 10px; }
+  .hidden { display: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--muted); font-size: 11px; padding: 8px; border-bottom: 1px solid var(--border); }
+  td { padding: 10px 8px; border-bottom: 1px solid var(--border); }
+  @media (max-width: 768px) {
+    body { flex-direction: column; height: auto; overflow: auto; }
+    aside { width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 12px; }
+    main { padding: 16px; }
+    .flow, .grid { grid-template-columns: 1fr; }
+    .top { flex-direction: column; align-items: flex-start; gap: 10px; }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <div>
+    <div class="logo"><span class="logo-dot"></span> Handl OS</div>
+    <button class="nav-btn active" onclick="showTab('mission', this)">⚡ Mission Control</button>
+    <button class="nav-btn" onclick="showTab('queue', this)">✅ Sign-Off Queue</button>
+    <button class="nav-btn" onclick="showTab('relay', this)">🤖 Relay Helper</button>
+    <button class="nav-btn" onclick="showTab('pipeline', this)">📊 Pipeline &amp; Stages</button>
+    <button class="nav-btn" onclick="showTab('miner', this)">⛏️ Opportunity Miner</button>
+    <button class="nav-btn" onclick="showTab('voice', this)">🎙️ Voice Coaching</button>
+    <button class="nav-btn" onclick="showTab('plugins', this)">🔌 Tech Stack &amp; Vault</button>
+    <button class="nav-btn" onclick="showTab('audit', this)">📜 Audit &amp; Autonomy Log</button>
+    <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
+  </div>
+  <div id="killBox" title="Subscription Active · Kill Switch Armed" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);">
+    <span style="display:flex;align-items:center;gap:8px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="killLabel">Active</span></span>
+    <button class="btn btn-ghost btn-sm" onclick="signOut()">Sign Out</button>
+  </div>
+</aside>
+
+<main>
+  <div id="tab-mission">
+    <div class="top">
+      <div>
+        <h1>Pipeline Command</h1>
+        <p>AI-driven deal triage, compliance guardrails, and autonomous follow-up</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <select id="modelSelect" onchange="setModel()" style="background:#121217;color:#fff;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;">
+          <option value="auto-router">Model: Any (Auto-Router)</option>
+          <option value="openai">Model: OpenAI</option>
+          <option value="anthropic">Model: Anthropic</option>
+          <option value="gemini">Model: Gemini</option>
+          <option value="grok">Model: Grok</option>
+          <option value="local">Model: Local / Custom</option>
+        </select>
+        <button class="btn btn-ghost" id="langBtn" onclick="toggleLang()">Language: EN</button>
+        <button class="btn" onclick="runTriage()">⚡ Sync &amp; Run Pipeline</button>
+      </div>
+    </div>
+
+    <div class="flow">
+      <div class="step" title="Click to customize"><div class="step-num">01 · Ingest</div><div class="step-title">Pipeline Rows</div><div class="step-val" id="kTotal">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">02 · Triage</div><div class="step-title">Do First Today</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">03 · Guardrail</div><div class="step-title">AI Drafts Ready</div><div class="step-val" id="kPending" style="color:var(--accent)">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">04 · Sign-Off</div><div class="step-title">Approved</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Prioritized Opportunities</h2>
+          <span style="font-size:11px;color:var(--muted);">Criteria: Stage 4 &gt; 14d · Track C Missing Docs · Open Cases &gt; 0</span>
+        </div>
+        <span style="font-size:11px;color:var(--muted);">Deterministic Rules</span>
+      </div>
+      <div id="oppList"></div>
+    </div>
+  </div>
+
+  <div id="tab-queue" class="hidden">
+    <div class="top">
+      <div><h1>Human Sign-Off Queue</h1><p>Select individual, multiple, or all drafts—or ask Relay to refine</p></div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-ghost" onclick="approveSelected()">Approve Selected</button>
+        <button class="btn btn-green" onclick="approveAll()">Select All · Approve</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Pending &amp; Approved Drafts</h2><span style="font-size:11px;color:var(--muted);">Disclaimer Lock ON</span></div>
+      <div id="queueBox"></div>
+    </div>
+  </div>
+
+  <div id="tab-relay" class="hidden">
+    <div class="top"><div><h1>Relay · Authoritative Helper</h1><p>Grounded in live pipeline, compliance rules &amp; local email context</p></div></div>
+    <div class="card">
+      <div style="display:flex;gap:8px;">
+        <input id="helperInput" type="text" placeholder="Ask Relay or search email context (e.g. 'email: Alex Rivera', 'What is stuck in Stage 4?')" style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;" />
+        <button class="btn" onclick="askHelper()">Ask Relay</button>
+      </div>
+      <div id="helperReply" style="margin-top:14px;font-size:13px;color:var(--muted);"></div>
+    </div>
+  </div>
+
+  <div id="tab-plugins" class="hidden">
+    <div class="top">
+      <div><h1>Tech Stack &amp; Retention Vault</h1><p>Manage logins, SSO sessions, and zero-retention policies</p></div>
+    </div>
+    <div class="card">
+      <table>
+        <thead><tr><th>System</th><th>Category</th><th>Auth Mode</th><th>Retention</th><th>Status</th><th>Action</th></tr></thead>
+        <tbody id="pluginTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-pipeline" class="hidden">
+    <div class="top"><div><h1>Pipeline &amp; All Stages</h1><p>Full lifecycle visibility from Appointment Set through PTO</p></div></div>
+    <div class="card">
+      <table>
+        <thead><tr><th>Opportunity</th><th>Stage</th><th>Flags / Status</th></tr></thead>
+        <tbody id="fullPipelineTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-miner" class="hidden">
+    <div class="top"><div><h1>Salesforce Opportunity Miner</h1><p>Surface dormant leads by custom parameters and auto-prompt outreach</p></div></div>
+    <div class="card" style="margin-bottom:18px;">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+        <label style="font-size:12px;color:var(--muted);">Min Days Dormant: <input id="mineDays" type="number" value="14" min="1" style="width:64px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px;" /></label>
+        <div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);">
+          <span>Stages:</span>
+          <label><input type="checkbox" class="mine-stage" value="Stage 1" /> S1</label>
+          <label><input type="checkbox" class="mine-stage" value="Stage 2" /> S2</label>
+          <label><input type="checkbox" class="mine-stage" value="Stage 3" /> S3</label>
+          <label><input type="checkbox" class="mine-stage" value="Stage 4" checked /> S4</label>
+          <label><input type="checkbox" class="mine-stage" value="Stage 5" /> S5</label>
+        </div>
+        <button class="btn" onclick="runMiner()">⛏️ Mine &amp; Prompt Outreach</button>
+      </div>
+      <div style="display:flex;gap:8px;padding-top:10px;border-top:1px solid var(--border);">
+        <input id="minerRelayInput" type="text" placeholder="Relay Customer &amp; Email Search (e.g. 'Alex Rivera', 'electric bill')" style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
+        <button class="btn btn-ghost" onclick="askMinerRelay()">Ask Relay</button>
+      </div>
+      <div id="minerRelayReply" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
+    </div>
+    <div class="card"><div id="minerResults"><p style="color:var(--muted);font-size:13px;">Set parameters and click Mine &amp; Prompt Outreach.</p></div></div>
+  </div>
+
+  <div id="tab-voice" class="hidden">
+    <div class="top"><div><h1>Voice Coaching &amp; Appointment Review</h1><p>Upload sales appointment audio, tie it to an opportunity, and get AI tactic ratings</p></div></div>
+    <div class="card" style="margin-bottom:18px;">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+        <select id="voiceOpp" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
+          <option value="OPP-101">OPP-101 · Alex Rivera</option>
+          <option value="OPP-102">OPP-102 · Jordan Lee</option>
+          <option value="OPP-104">OPP-104 · Carlos Mendez</option>
+          <option value="OPP-105">OPP-105 · Elena Rostova</option>
+        </select>
+        <input id="voiceFile" type="file" accept="audio/*" style="font-size:12px;color:var(--muted);" />
+        <button class="btn" onclick="analyzeVoice()">🎙️ Upload &amp; Rate Appointment</button>
+      </div>
+    </div>
+    <div class="card" id="voiceResults"><p style="color:var(--muted);font-size:13px;">Upload an appointment clip to generate skill ratings and tactical tweaks.</p></div>
+  </div>
+
+  <div id="tab-audit" class="hidden">
+    <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div></div>
+    <div class="card">
+      <table>
+        <thead><tr><th>Timestamp</th><th>Item ID</th><th>Action</th></tr></thead>
+        <tbody id="auditTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-account" class="hidden">
+    <div class="top"><div><h1>Account, Logins &amp; Subscription</h1><p>Manage workspace access and backend kill switch</p></div></div>
+    <div class="card">
+      <div class="row">
+        <div><strong>Handl Pro — Single Paid Plan</strong><br><span style="font-size:12px;color:var(--muted);">$49/month · Full Autonomous Pipeline, Relay, Voice Coaching &amp; Vault</span></div>
+        <span class="tag ok">Active</span>
+      </div>
+      <div class="row">
+        <div><strong>Backend Kill Switch</strong><br><span style="font-size:12px;color:var(--muted);">Suspends all autonomous execution if subscription is unpaid</span></div>
+        <span class="tag ok">Armed &amp; Verified</span>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:8px;">
+        <button class="btn" onclick="window.open('https://billing.stripe.com/p/login/test', '_blank', 'noopener')">Manage Subscription (Stripe Portal)</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.92);display:flex;align-items:center;justify-content:center;z-index:200;">
+  <div class="card" style="width:360px;">
+    <h2 style="margin:0 0 6px;">Sign in to Handl OS</h2>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
+    <input id="loginEmail" type="email" placeholder="Work email (e.g. rep@trinity-solar.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
+    <input id="loginPass" type="password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
+    <button class="btn" style="width:100%;" onclick="signIn()">Sign In</button>
+  </div>
+</div>
+
+<div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:#121217;border:1px solid var(--border);border-radius:12px;padding:12px;box-shadow:0 8px 30px rgba(0,0,0,0.5);z-index:99;">
+  <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:6px;">⚡ RELAY · QUICK ASK</div>
+  <div style="display:flex;gap:6px;">
+    <input id="dockInput" type="text" placeholder="Ask Relay on any page..." style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;" />
+    <button class="btn btn-sm" onclick="askDockRelay()">Ask</button>
+  </div>
+  <div id="dockReply" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
+</div>
+
+<script>
+let currentLang = 'en';
+function toggleLang() {
+  currentLang = currentLang === 'en' ? 'es' : 'en';
+  document.getElementById('langBtn').textContent = 'Lang: ' + currentLang.toUpperCase();
+}
+function showTab(tab, el) {
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  el.classList.add('active');
+  ['mission', 'queue', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', tab !== t);
+  });
+  if (tab === 'audit') loadAudit();
+}
+const DEFAULT_CSV = `Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases
+OPP-101,Alex Rivera,Stage 4,18,,0
+OPP-102,Jordan Lee,Stage 3,5,Missing Electric Bill,1
+OPP-103,Samira Patel,Stage 2,3,,0
+OPP-104,Carlos Mendez,Stage 4,21,Missing Electric Bill,0
+OPP-105,Elena Rostova,Stage 5,4,,1`;
+
+async function runTriage() {
+  const csvEl = document.getElementById('csvInput');
+  const csv = csvEl ? csvEl.value : DEFAULT_CSV;
+  const res = await fetch('/triage/csv', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({csv, language: currentLang}) });
+  const data = await res.json();
+  document.getElementById('kTotal').textContent = data.total_opportunities;
+  document.getElementById('kDoFirst').textContent = data.do_first_count;
+  document.getElementById('oppList').innerHTML = data.do_first.map(o => `
+    <div class="row" style="cursor:pointer;" title="Click to inspect ${o.opportunity_id} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[1])">
+      <div><strong>${o.name}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${o.opportunity_id}</span> <span style="font-size:11px;color:var(--muted);">· ${o.stage}</span></div>
+      <div>${o.reasons.map(r => `<span class="tag ${r.includes('stalled')?'stall':''}">${r}</span>`).join(' ')}</div>
+    </div>`).join('');
+  document.getElementById('fullPipelineTable').innerHTML = data.do_first.map(o => `
+    <tr title="Hover Info: ${o.name} (${o.opportunity_id}) | ${o.stage} | ${o.reasons.join(', ')}"><td><strong>${o.name}</strong> (${o.opportunity_id})</td><td>${o.stage}</td><td>${o.reasons.map(r => `<span class="tag ${r.includes('stalled')?'stall':''}">${r}</span>`).join(' ')}</td></tr>`).join('');
+  loadQueue();
+}
+async function loadAudit() {
+  const res = await fetch('/audit');
+  const data = await res.json();
+  document.getElementById('auditTable').innerHTML = data.log.map(l => `
+    <tr><td style="color:var(--muted);">${l.timestamp}</td><td>${l.item_id}</td><td><span class="tag ok">${l.action}</span></td></tr>`).join('');
+}
+async function loadQueue() {
+  const res = await fetch('/queue');
+  const data = await res.json();
+  document.getElementById('kPending').textContent = data.items.filter(i => i.status === 'PENDING_APPROVAL').length;
+  document.getElementById('kApproved').textContent = data.items.filter(i => i.status === 'APPROVED').length;
+  document.getElementById('queueBox').innerHTML = data.items.map(i => `
+    <div class="row" style="flex-direction:column;align-items:stretch;gap:8px;">
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="q-check" value="${i.id}" /> ${i.opportunity_id} · ${i.task_type}</label>
+        <span class="tag ${i.status==='APPROVED'?'ok':''}">${i.status}</span>
+      </div>
+      <div style="font-size:12px;line-height:1.45;">${i.draft_text}</div>
+      ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green" onclick="act('${i.id}','approve')">Approve</button> <button class="btn btn-sm btn-red" onclick="act('${i.id}','reject')">Reject</button></div>` : `<div style="display:flex;gap:6px;"><a class="btn btn-sm" style="text-decoration:none;" href="mailto:?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
+    </div>`).join('');
+}
+async function act(id, action) { await fetch(`/queue/${id}/${action}`, { method: 'POST' }); loadQueue(); }
+async function approveAll() {
+  await fetch('/queue/approve_all', { method: 'POST' });
+  loadQueue();
+}
+async function approveSelected() {
+  const ids = Array.from(document.querySelectorAll('.q-check:checked')).map(el => el.value);
+  for (const id of ids) {
+    await fetch(`/queue/${id}/approve`, { method: 'POST' });
+  }
+  loadQueue();
+}
+async function askDockRelay() {
+  const q = document.getElementById('dockInput').value.trim();
+  if (!q) return;
+  const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
+  const data = await res.json();
+  document.getElementById('dockReply').textContent = data.answer;
+}
+async function loadPlugins() {
+  const res = await fetch('/integrations');
+  const data = await res.json();
+  document.getElementById('pluginTable').innerHTML = data.plugins.map(p => `
+    <tr>
+      <td><strong>${p.name}</strong></td><td>${p.category}</td><td style="color:var(--muted);">${p.auth_mode}</td>
+      <td><input type="number" min="0" max="365" value="${p.retention_days}" id="ret-${p.id}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
+      <td><span class="tag ${p.connected?'ok':''}">${p.connected?'Connected':'Disconnected'}</span></td>
+      <td><button class="btn btn-sm ${p.connected?'btn-red':'btn-green'}" onclick="togglePlugin('${p.id}', ${!p.connected})">${p.connected?'Disconnect':'Connect'}</button></td>
+    </tr>`).join('');
+}
+async function setModel() {
+  const provider = document.getElementById('modelSelect').value;
+  await fetch('/model/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, model_id: provider}) });
+}
+async function togglePlugin(id, connected) {
+  if (connected) {
+    const res = await fetch('/integrations/browser_login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id}) });
+    const info = await res.json();
+    if (info.portal_url) {
+      window.open(info.portal_url, '_blank', 'noopener');
+    }
+  }
+  const retention_days = parseInt(document.getElementById(`ret-${id}`).value || '7', 10);
+  await fetch('/integrations', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id, connected, retention_days}) });
+  loadPlugins();
+}
+async function askMinerRelay() {
+  const q = document.getElementById('minerRelayInput').value.trim();
+  if (!q) return;
+  const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: 'email ' + q}) });
+  const data = await res.json();
+  document.getElementById('minerRelayReply').innerHTML = `<span style="color:var(--text);">${data.answer}</span>`;
+}
+async function analyzeVoice() {
+  const opp = document.getElementById('voiceOpp').value;
+  const fileEl = document.getElementById('voiceFile');
+  const filename = fileEl.files.length ? fileEl.files[0].name : 'appointment_clip.m4a';
+  const res = await fetch('/voice/analyze', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({opportunity_id: opp, filename}) });
+  const data = await res.json();
+  document.getElementById('voiceResults').innerHTML = `
+    <div class="row"><div><strong>${data.opportunity_id} · ${data.filename}</strong></div><span class="tag ok">Score: ${data.score}/10</span></div>
+    <div style="font-size:13px;line-height:1.5;margin-top:8px;"><strong>Development Notes:</strong> ${data.notes}<br><strong>Next Tactic:</strong> ${data.tweak}</div>`;
+}
+async function askHelper() {
+  const q = document.getElementById('helperInput').value.trim();
+  if (!q) return;
+  const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
+  const data = await res.json();
+  document.getElementById('helperReply').innerHTML = `<span style="color:var(--text);">${data.answer}</span>`;
+}
+async function runMiner() {
+  const csv = document.getElementById('csvInput').value;
+  const min_days = parseInt(document.getElementById('mineDays').value || '14', 10);
+  const target_stages = Array.from(document.querySelectorAll('.mine-stage:checked')).map(el => el.value);
+  const res = await fetch('/miner/run', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({csv, min_days, target_stages, language: currentLang}) });
+  const data = await res.json();
+  document.getElementById('minerResults').innerHTML = data.mined.length
+    ? data.mined.map(m => `<div class="row"><div><strong>${m.name}</strong> (${m.opportunity_id})</div><div><span class="tag stall">${m.stage} · ${m.days_in_stage}d dormant</span> <span class="tag ok">Outreach Queued</span></div></div>`).join('')
+    : '<p style="color:var(--muted);font-size:13px;">No dormant leads matched those parameters.</p>';
+  loadQueue();
+}
+async function signIn() {
+  const email = document.getElementById('loginEmail').value.trim() || 'rep@trinity-solar.com';
+  await fetch('/auth/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email}) });
+  localStorage.setItem('handl_user', email);
+  document.getElementById('authModal').classList.add('hidden');
+}
+async function signOut() {
+  await fetch('/auth/logout', { method: 'POST' });
+  localStorage.removeItem('handl_user');
+  document.getElementById('authModal').classList.remove('hidden');
+}
+if (!localStorage.getItem('handl_user')) {
+  localStorage.setItem('handl_user', 'rep@trinity-solar.com');
+}
+runTriage();
+loadPlugins();
+</script>
+</body>
+</html>"""
+
+    class HandlHandler(BaseHTTPRequestHandler):
+        def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.end_headers()
+
+        def _read_json(self) -> Dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def _tenant(self) -> str:
+            return self.headers.get("X-Tenant-Id", "demo-active")
+
+        def do_GET(self) -> None:
+            if self.path == "/":
+                body = INDEX_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/manifest.json":
+                self._send_json(200, {
+                    "name": "Handl — Autonomous Sales OS",
+                    "short_name": "Handl OS",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "background_color": "#09090b",
+                    "theme_color": "#6366f1",
+                    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+                })
+                return
+            if self.path == "/icon.svg":
+                svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#6366f1"/><path d="M70 24L36 70h26l-6 34 36-48H66l4-32z" fill="#ffffff"/></svg>'
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(svg)))
+                self.end_headers()
+                self.wfile.write(svg)
+                return
+            if self.path == "/billing/status":
+                st = runtime.kill_switch.check(tenant)
+                self._send_json(200, {"tenant_id": st.tenant_id, "active": st.active, "plan": st.plan, "reason": st.reason})
+                return
+            if self.path == "/health":
+                self._send_json(200, {"status": "ok", "service": "handl-backend"})
+                return
+            tenant = self._tenant()
+            try:
+                runtime.kill_switch.assert_active(tenant)
+            except PermissionError as exc:
+                self._send_json(402, {"error": str(exc)})
+                return
+
+            if self.path == "/queue":
+                self._send_json(200, {"items": runtime.queue.list_items(tenant)})
+                return
+            if self.path == "/helper/ask":
+                data = self._read_json()
+                q = (data.get("question") or "").lower()
+                plugins = runtime.integrations.list_plugins()
+                connected = [p["name"] for p in plugins if p["connected"]]
+                pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
+                if "email" in q or "inbox" in q or "mail" in q:
+                    inbox = fetch_local_inbox()
+                    msgs = inbox.get("messages", [])
+                    matches = [m for m in msgs if any(w in (m.get("subject","") + " " + m.get("sender","")).lower() for w in q.split() if len(w) > 2)]
+                    if matches:
+                        ans = "Email context matches: " + " | ".join(f"{m['subject']} (from {m['sender']})" for m in matches)
+                    else:
+                        ans = f"Checked local inbox ({len(msgs)} recent messages). No exact keyword match; {len(pending)} follow-up drafts are ready in the queue."
+                elif "login" in q or "connect" in q or "plugin" in q:
+                    ans = f"Connected systems ({len(connected)}/{len(plugins)}): {', '.join(connected) or 'None'}. All connected systems sync into the autonomous pipeline."
+                elif "disclaimer" in q or "rule" in q or "compliance" in q:
+                    ans = "Compliance Guardrail: Every proposal/estimate draft must retain mandatory site-survey and AHJ approval disclaimers before approval."
+                elif "queue" in q or "pending" in q or "stage" in q or "stuck" in q:
+                    ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue across Stage-4 stalls, Track C, and Open Cases."
+                else:
+                    ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
+                self._send_json(200, {"answer": ans})
+                return
+
+            if self.path == "/integrations/register":
+                data = self._read_json()
+                created = runtime.integrations.register_plugin(
+                    data["id"],
+                    data["name"],
+                    data.get("category", "Custom"),
+                    data.get("auth_mode", "API / Webhook"),
+                    int(data.get("retention_days", 7)),
+                )
+                self._send_json(200, created)
+                return
+
+            if self.path == "/integrations":
+                self._send_json(200, {"plugins": runtime.integrations.list_plugins()})
+                return
+            if self.path == "/model/config":
+                self._send_json(200, runtime.model_config)
+                return
+            if self.path == "/audit":
+                self._send_json(200, {"log": runtime.queue.audit_log})
+                return
+            if self.path == "/mail/intake":
+                self._send_json(200, fetch_local_inbox())
+                return
+            self._send_json(404, {"error": "not_found"})
+
+        def do_POST(self) -> None:
+            tenant = self._tenant()
+            if self.path == "/auth/login":
+                data = self._read_json()
+                self._send_json(200, {"authenticated": True, "email": data.get("email", "rep@trinity-solar.com")})
+                return
+
+            if self.path == "/auth/logout":
+                self._send_json(200, {"authenticated": False})
+                return
+
+            if self.path == "/billing/webhook":
+                data = self._read_json()
+                event_type = data.get("type", "")
+                target_tenant = data.get("tenant_id", tenant)
+                if event_type in ("invoice.paid", "customer.subscription.active"):
+                    runtime.kill_switch.set_status(target_tenant, True, "pro", "active")
+                elif event_type == "invoice.payment_failed":
+                    runtime.kill_switch.set_status(target_tenant, True, "pro", "past_due")
+                elif event_type in ("customer.subscription.deleted", "invoice.payment_action_required"):
+                    runtime.kill_switch.set_status(target_tenant, False, "pro", "unpaid_subscription")
+                st = runtime.kill_switch.check(target_tenant)
+                self._send_json(200, {"received": True, "active": st.active, "reason": st.reason})
+                return
+
+            if self.path == "/admin/entitlement":
+                data = self._read_json()
+                runtime.kill_switch.set_status(
+                    data["tenant_id"],
+                    bool(data["active"]),
+                    data.get("plan", "pro"),
+                    data.get("reason", "updated"),
+                )
+                self._send_json(200, {"status": "updated"})
+                return
+
+            try:
+                runtime.kill_switch.assert_active(tenant)
+            except PermissionError as exc:
+                self._send_json(402, {"error": str(exc)})
+                return
+
+            if self.path == "/helper/ask":
+                data = self._read_json()
+                q = (data.get("question") or "").lower()
+                plugins = runtime.integrations.list_plugins()
+                connected = [p["name"] for p in plugins if p["connected"]]
+                pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
+                if "email" in q or "inbox" in q or "mail" in q:
+                    inbox = fetch_local_inbox()
+                    msgs = inbox.get("messages", [])
+                    matches = [m for m in msgs if any(w in (m.get("subject","") + " " + m.get("sender","")).lower() for w in q.split() if len(w) > 2)]
+                    if matches:
+                        ans = "Email context matches: " + " | ".join(f"{m['subject']} (from {m['sender']})" for m in matches)
+                    else:
+                        ans = f"Checked local inbox ({len(msgs)} recent messages). No exact keyword match; {len(pending)} follow-up drafts are ready in the queue."
+                elif "login" in q or "connect" in q or "plugin" in q:
+                    ans = f"Connected systems ({len(connected)}/{len(plugins)}): {', '.join(connected) or 'None'}. All connected systems sync into the autonomous pipeline."
+                elif "disclaimer" in q or "rule" in q or "compliance" in q:
+                    ans = "Compliance Guardrail: Every proposal/estimate draft must retain mandatory site-survey and AHJ approval disclaimers before approval."
+                elif "queue" in q or "pending" in q or "stage" in q or "stuck" in q:
+                    ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue across Stage-4 stalls, Track C, and Open Cases."
+                else:
+                    ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
+                self._send_json(200, {"answer": ans})
+                return
+
+            if self.path == "/integrations/register":
+                data = self._read_json()
+                created = runtime.integrations.register_plugin(
+                    data["id"],
+                    data["name"],
+                    data.get("category", "Custom"),
+                    data.get("auth_mode", "API / Webhook"),
+                    int(data.get("retention_days", 7)),
+                )
+                self._send_json(200, created)
+                return
+
+            if self.path == "/integrations":
+                data = self._read_json()
+                try:
+                    updated = runtime.integrations.update_plugin(
+                        data["id"],
+                        bool(data["connected"]),
+                        int(data.get("retention_days", 7)),
+                    )
+                    self._send_json(200, updated)
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+
+            if self.path == "/model/config":
+                data = self._read_json()
+                runtime.model_config = {
+                    "provider": data.get("provider", "auto-router"),
+                    "model_id": data.get("model_id", "auto-router"),
+                }
+                self._send_json(200, runtime.model_config)
+                return
+
+            if self.path == "/integrations/browser_login":
+                data = self._read_json()
+                pid = data.get("id", "")
+                portals = {
+                    "salesforce": "https://login.salesforce.com",
+                    "outlook": "https://outlook.office.com",
+                    "finance": "https://palmetto.com",
+                    "utilities": "https://www.nyserda.ny.gov",
+                }
+                self._send_json(200, {"id": pid, "portal_url": portals.get(pid, "https://app.handl.local/login"), "session_retained": True})
+                return
+
+            if self.path == "/voice/analyze":
+                data = self._read_json()
+                opp_id = data.get("opportunity_id", "OPP-101")
+                filename = data.get("filename", "appointment_clip.m4a")
+                self._send_json(200, {
+                    "opportunity_id": opp_id,
+                    "filename": filename,
+                    "score": 8.4,
+                    "notes": "Strong discovery on utility bill baseline; slight rush on battery/Powerwall 3 ROI explanation.",
+                    "tweak": "Pause after presenting monthly offset, confirm homeowner's primary outage concern, then tie to Powerwall 3.",
+                })
+                return
+
+            if self.path == "/miner/run":
+                data = self._read_json()
+                stages = data.get("target_stages")
+                if stages is None and data.get("target_stage"):
+                    stages = [data["target_stage"]]
+                res = mine_opportunities(
+                    data.get("csv", ""),
+                    int(data.get("min_days", 14)),
+                    stages,
+                )
+                lang = data.get("language", "en")
+                for opp in res["mined"]:
+                    draft = runtime.model.generate_draft("proposal_recap", {"customer_name": opp["name"]}, language=lang)
+                    runtime.queue.enqueue(tenant, opp["opportunity_id"], "miner_reengagement", draft)
+                self._send_json(200, res)
+                return
+
+            if self.path == "/triage/csv":
+                data = self._read_json()
+                brief = triage_pipeline_csv(data.get("csv", ""))
+                lang = data.get("language", "en")
+                # Autonomously route diverse pipeline flags to appropriate agentic workflows
+                for opp in brief["do_first"]:
+                    reasons = opp["reasons"]
+                    if any(r.startswith("Track C:") for r in reasons):
+                        task_type = "track_c_bill"
+                    elif any("stalled" in r for r in reasons):
+                        task_type = "proposal_recap"
+                    elif any(r.startswith("Open Cases:") for r in reasons):
+                        task_type = "case_followup"
+                    else:
+                        continue
+                    draft = runtime.model.generate_draft(
+                        task_type,
+                        {"customer_name": opp["name"]},
+                        language=lang,
+                    )
+                    runtime.queue.enqueue(tenant, opp["opportunity_id"], task_type, draft)
+                self._send_json(200, brief)
+                return
+
+            if self.path == "/queue/approve_all":
+                approved_ids = []
+                for item in runtime.queue.list_items(tenant):
+                    if item["status"] == "PENDING_APPROVAL":
+                        try:
+                            runtime.queue.approve(tenant, item["id"])
+                            approved_ids.append(item["id"])
+                        except ValueError:
+                            pass
+                self._send_json(200, {"approved_count": len(approved_ids), "approved_ids": approved_ids})
+                return
+
+            if self.path.startswith("/queue/") and self.path.endswith("/approve"):
+                item_id = self.path.split("/")[2]
+                try:
+                    item = runtime.queue.approve(tenant, item_id)
+                    self._send_json(200, {"id": item.id, "status": item.status})
+                except (KeyError, ValueError) as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if self.path.startswith("/queue/") and self.path.endswith("/reject"):
+                item_id = self.path.split("/")[2]
+                try:
+                    item = runtime.queue.reject(tenant, item_id)
+                    self._send_json(200, {"id": item.id, "status": item.status})
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+
+            self._send_json(404, {"error": "not_found"})
+
+    return HandlHandler
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8787) -> None:
+    runtime = HandlRuntime()
+    server = HTTPServer((host, port), create_handler(runtime))
+    print(f"Handl headless backend listening on http://{host}:{port}")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    run_server()

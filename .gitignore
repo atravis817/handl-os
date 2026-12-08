@@ -1,0 +1,13 @@
+# Raw audit & discovery source files (keep local, do not commit)
+*.pdf
+*.docx
+*.zip
+*.webloc
+
+# Local runtime state & databases
+*.db
+*.sqlite
+connections.json
+__pycache__/
+*.pyc
+.DS_Store
