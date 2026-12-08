@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from approval_queue import ApprovalQueue
 from auth_store import AuthStore, data_dir
+from backup import run_backup, schedule_daily_backup
 from entitlement import EntitlementKillSwitch
 from integrations import IntegrationManager
 from mail_intake import fetch_local_inbox
@@ -104,6 +105,7 @@ class HandlRuntime:
 
     def __init__(self, config: Optional[HandlConfig] = None, db_path: str = "") -> None:
         self.config = config or HandlConfig.from_env()
+        self.db_path = db_path
         self.kill_switch = EntitlementKillSwitch(db_path=db_path)
         self.auth = AuthStore(db_path=db_path)
         self.model = DefaultTemplateAdapter()
@@ -1462,6 +1464,18 @@ loadTenants();
                 self._send_json(200, {"email": email, "password_set": True})
                 return
 
+            if self.path == "/admin/backup":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                dest = run_backup(db_path=runtime.db_path)
+                if dest:
+                    runtime.queue._log("admin", "backup", "BACKUP_CREATED")
+                    self._send_json(200, {"created": True, "path": dest})
+                else:
+                    self._send_json(500, {"created": False, "error": "backup_failed"})
+                return
+
             try:
                 runtime.kill_switch.assert_active(tenant)
             except PermissionError as exc:
@@ -1658,6 +1672,7 @@ def run_server(host: str = "", port: int = 0) -> None:
     config.validate()
     data_dir().mkdir(parents=True, exist_ok=True)
     runtime = HandlRuntime(config=config)
+    schedule_daily_backup()
     server = HTTPServer((bind_host, bind_port), create_handler(runtime))
     print(f"Handl headless backend listening on http://{bind_host}:{bind_port}")
     server.serve_forever()
