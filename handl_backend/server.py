@@ -311,6 +311,19 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
+<div id="subBrowserModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:210;">
+  <div class="card" style="width:90%;max-width:960px;height:82vh;display:flex;flex-direction:column;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+      <strong id="subBrowserTitle" style="font-size:14px;">In-App Browser Session</strong>
+      <input id="subBrowserUrl" type="text" readonly style="flex:1;background:#09090b;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:12px;" />
+      <button class="btn btn-ghost btn-sm" onclick="window.open(document.getElementById('subBrowserUrl').value, 'handl_auth', 'width=900,height=700')">Popup Fallback</button>
+      <button class="btn btn-sm btn-green" onclick="confirmSubBrowser()">Confirm Login &amp; Retain Cookies</button>
+      <button class="btn btn-sm btn-red" onclick="document.getElementById('subBrowserModal').classList.add('hidden')">Close</button>
+    </div>
+    <iframe id="subBrowserFrame" style="flex:1;width:100%;border:1px solid var(--border);border-radius:8px;background:#fff;"></iframe>
+  </div>
+</div>
+
 <div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:#121217;border:1px solid var(--border);border-radius:12px;padding:12px;box-shadow:0 8px 30px rgba(0,0,0,0.5);z-index:99;">
   <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:6px;">⚡ RELAY · QUICK ASK</div>
   <div style="display:flex;gap:6px;">
@@ -452,16 +465,28 @@ async function setModel() {
   const provider = document.getElementById('modelSelect').value;
   await fetch('/model/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, model_id: provider}) });
 }
+let pendingPluginId = null;
 async function togglePlugin(id, connected) {
   if (connected) {
     const res = await fetch('/integrations/browser_login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id}) });
     const info = await res.json();
-    if (info.portal_url) {
-      window.open(info.portal_url, '_blank', 'noopener');
-    }
+    pendingPluginId = id;
+    document.getElementById('subBrowserTitle').textContent = `Connect ${id} · Retain Session`;
+    document.getElementById('subBrowserUrl').value = info.portal_url;
+    document.getElementById('subBrowserFrame').src = info.portal_url;
+    document.getElementById('subBrowserModal').classList.remove('hidden');
+    return;
   }
   const retention_days = parseInt(document.getElementById(`ret-${id}`).value || '7', 10);
-  await fetch('/integrations', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id, connected, retention_days}) });
+  await fetch('/integrations', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id, connected: false, retention_days}) });
+  loadPlugins();
+}
+async function confirmSubBrowser() {
+  if (!pendingPluginId) return;
+  const retention_days = parseInt(document.getElementById(`ret-${pendingPluginId}`).value || '7', 10);
+  await fetch('/integrations', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: pendingPluginId, connected: true, retention_days}) });
+  document.getElementById('subBrowserModal').classList.add('hidden');
+  pendingPluginId = null;
   loadPlugins();
 }
 async function askMinerRelay() {
