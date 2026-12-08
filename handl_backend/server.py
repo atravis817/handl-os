@@ -122,9 +122,12 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
     <button class="nav-btn" onclick="showTab('owner', this)">🛡️ Command Center</button>
   </div>
-  <div id="killBox" title="Subscription Active · Kill Switch Armed" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);">
-    <span style="display:flex;align-items:center;gap:8px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="killLabel">Active</span></span>
-    <button class="btn btn-ghost btn-sm" onclick="signOut()">Sign Out</button>
+  <div id="killBox" title="Subscription Active · Kill Switch Armed" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
+    <span style="display:flex;align-items:center;gap:6px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="killLabel">Active</span></span>
+    <div style="display:flex;gap:4px;">
+      <button class="btn btn-ghost btn-sm" title="Send Feedback to Antigravity" onclick="sendFeedback()">💬</button>
+      <button class="btn btn-ghost btn-sm" onclick="signOut()">Sign Out</button>
+    </div>
   </div>
 </aside>
 
@@ -517,6 +520,12 @@ async function signOut() {
   localStorage.removeItem('handl_user');
   document.getElementById('authModal').classList.remove('hidden');
 }
+async function sendFeedback() {
+  const msg = prompt('Send feedback directly to Antigravity:');
+  if (!msg || !msg.trim()) return;
+  await fetch('/feedback', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg.trim(), user: localStorage.getItem('handl_user') || 'anonymous'}) });
+  alert('Feedback sent to Antigravity!');
+}
 if (!localStorage.getItem('handl_user')) {
   document.getElementById('authModal').classList.remove('hidden');
 }
@@ -730,6 +739,15 @@ loadTenants();
 
         def do_POST(self) -> None:
             tenant = self._tenant()
+            if self.path == "/feedback":
+                data = self._read_json()
+                msg = (data.get("message") or "").strip()
+                user = data.get("user", "anonymous")
+                runtime.queue._log(tenant, user, f"FEEDBACK: {msg}")
+                print(f"[ANTIGRAVITY_FEEDBACK] from={user} msg={msg}")
+                self._send_json(200, {"received": True})
+                return
+
             if self.path == "/auth/signup":
                 data = self._read_json()
                 email = (data.get("email") or "").strip().lower()
