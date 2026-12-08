@@ -406,6 +406,21 @@ class TestBillingWebhook(HttpTestBase):
         self.assertFalse(res["active"])
 
 
+    def test_webhook_v1_namespaced_event_type(self) -> None:
+        body = {"type": "v1.invoice.paid", "data": {"object": {"metadata": {"tenant_id": "v1-user@example.com"}}}}
+        payload = json.dumps(body).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        req = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload,
+            headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            res = json.loads(resp.read().decode())
+        self.assertTrue(res["active"])
+
+
 class TestConfigFailClosed(unittest.TestCase):
     def test_validate_rejects_missing_and_default_secrets(self) -> None:
         from server import HandlConfig

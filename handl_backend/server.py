@@ -1352,6 +1352,8 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_json"})
                     return
                 event_type = data.get("type", "")
+                if event_type.startswith("v1."):
+                    event_type = event_type[3:]
                 event_obj = (data.get("data") or {}).get("object") or {}
                 metadata = event_obj.get("metadata") or {}
                 customer_details = event_obj.get("customer_details") or {}
