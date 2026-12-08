@@ -794,10 +794,12 @@ loadPlugins();
     return HandlHandler
 
 
-def run_server(host: str = "127.0.0.1", port: int = 8787) -> None:
+def run_server(host: str = "", port: int = 0) -> None:
+    bind_host = host or os.environ.get("HOST", "0.0.0.0")
+    bind_port = port or int(os.environ.get("PORT", "8787"))
     runtime = HandlRuntime()
-    server = HTTPServer((host, port), create_handler(runtime))
-    print(f"Handl headless backend listening on http://{host}:{port}")
+    server = HTTPServer((bind_host, bind_port), create_handler(runtime))
+    print(f"Handl headless backend listening on http://{bind_host}:{bind_port}")
     server.serve_forever()
 
 
