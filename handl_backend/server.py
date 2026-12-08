@@ -1,6 +1,10 @@
 """Minimalist headless REST API for Handl (decoupled for custom frontend masking)."""
 
+import hashlib
+import hmac
 import json
+import os
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Dict
 
@@ -10,6 +14,11 @@ from integrations import IntegrationManager
 from mail_intake import fetch_local_inbox
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
+
+ADMIN_TOKEN = os.environ.get("HANDL_ADMIN_TOKEN", "")
+STRIPE_WEBHOOK_SECRET = os.environ.get("HANDL_STRIPE_WEBHOOK_SECRET", "")
+SESSION_SECRET = os.environ.get("HANDL_SESSION_SECRET", "handl-dev-secret-change-in-prod")
+ALLOWED_ORIGIN = os.environ.get("HANDL_ALLOWED_ORIGIN", "*")
 
 
 class HandlRuntime:
@@ -442,20 +451,23 @@ loadPlugins();
 </html>"""
 
     class HandlHandler(BaseHTTPRequestHandler):
-        def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+        def _send_json(self, code: int, payload: Dict[str, Any], extra_headers: Dict[str, str] = None) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Origin", ALLOWED_ORIGIN)
             self.send_header("Access-Control-Allow-Headers", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Origin", ALLOWED_ORIGIN)
             self.send_header("Access-Control-Allow-Headers", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.end_headers()
@@ -568,15 +580,28 @@ loadPlugins();
             tenant = self._tenant()
             if self.path == "/auth/login":
                 data = self._read_json()
-                self._send_json(200, {"authenticated": True, "email": data.get("email", "rep@trinity-solar.com")})
+                email = data.get("email", "rep@trinity-solar.com")
+                sig = hmac.new(SESSION_SECRET.encode("utf-8"), email.encode("utf-8"), hashlib.sha256).hexdigest()
+                cookie = f"handl_session={email}:{sig}; HttpOnly; SameSite=Lax; Path=/"
+                self._send_json(200, {"authenticated": True, "email": email}, {"Set-Cookie": cookie})
                 return
 
             if self.path == "/auth/logout":
-                self._send_json(200, {"authenticated": False})
+                self._send_json(200, {"authenticated": False}, {"Set-Cookie": "handl_session=; HttpOnly; Max-Age=0; Path=/"})
                 return
 
             if self.path == "/billing/webhook":
-                data = self._read_json()
+                length = int(self.headers.get("Content-Length", "0"))
+                raw_bytes = self.rfile.read(length) if length > 0 else b"{}"
+                if STRIPE_WEBHOOK_SECRET:
+                    sig_header = self.headers.get("Stripe-Signature", "")
+                    parts = dict(p.split("=", 1) for p in sig_header.split(",") if "=" in p)
+                    signed_payload = f"{parts.get('t', '')}.{raw_bytes.decode('utf-8')}".encode("utf-8")
+                    expected = hmac.new(STRIPE_WEBHOOK_SECRET.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+                    if not hmac.compare_digest(expected, parts.get("v1", "")):
+                        self._send_json(401, {"error": "invalid_stripe_signature"})
+                        return
+                data = json.loads(raw_bytes.decode("utf-8"))
                 event_type = data.get("type", "")
                 target_tenant = data.get("tenant_id", tenant)
                 if event_type in ("invoice.paid", "customer.subscription.active"):
@@ -590,6 +615,9 @@ loadPlugins();
                 return
 
             if self.path == "/admin/entitlement":
+                if ADMIN_TOKEN and self.headers.get("Authorization") != f"Bearer {ADMIN_TOKEN}":
+                    self._send_json(401, {"error": "unauthorized_admin"})
+                    return
                 data = self._read_json()
                 runtime.kill_switch.set_status(
                     data["tenant_id"],
