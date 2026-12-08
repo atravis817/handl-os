@@ -464,6 +464,19 @@ async function loadPlugins() {
 async function setModel() {
   const provider = document.getElementById('modelSelect').value;
   await fetch('/model/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, model_id: provider}) });
+  const aiUrls = {
+    openai: 'https://chatgpt.com',
+    anthropic: 'https://claude.ai',
+    gemini: 'https://gemini.google.com',
+    grok: 'https://grok.com',
+  };
+  if (aiUrls[provider]) {
+    pendingPluginId = 'agentic_model';
+    document.getElementById('subBrowserTitle').textContent = `Sign in to ${provider.toUpperCase()} · Retain Session`;
+    document.getElementById('subBrowserUrl').value = aiUrls[provider];
+    document.getElementById('subBrowserFrame').src = aiUrls[provider];
+    document.getElementById('subBrowserModal').classList.remove('hidden');
+  }
 }
 let pendingPluginId = null;
 async function togglePlugin(id, connected) {
