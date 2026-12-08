@@ -85,7 +85,7 @@ def create_handler(runtime: HandlRuntime):
   .tag.stall { background: rgba(239,68,68,0.15); color: var(--red); }
   .tag.ok { background: rgba(16,185,129,0.15); color: var(--green); }
   textarea { width: 100%; height: 70px; background: #09090b; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-family: monospace; font-size: 11px; margin-top: 10px; }
-  .hidden { display: none; }
+  .hidden { display: none !important; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th { text-align: left; color: var(--muted); font-size: 11px; padding: 8px; border-bottom: 1px solid var(--border); }
   td { padding: 10px 8px; border-bottom: 1px solid var(--border); }
