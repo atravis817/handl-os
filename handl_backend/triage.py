@@ -5,6 +5,14 @@ import io
 from typing import Any, Dict, List
 
 
+def _get_col(row: Dict[str, str], *names: str) -> str:
+    lowered = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+    for n in names:
+        if n.lower() in lowered and lowered[n.lower()]:
+            return lowered[n.lower()]
+    return ""
+
+
 def triage_pipeline_csv(csv_text: str) -> Dict[str, Any]:
     """Parse a Salesforce Opportunity CSV and return a 'Do First' brief."""
     reader = csv.DictReader(io.StringIO(csv_text.strip()))
@@ -13,12 +21,14 @@ def triage_pipeline_csv(csv_text: str) -> Dict[str, Any]:
 
     for row in reader:
         total_rows += 1
-        opp_id = row.get("Opportunity ID", "").strip()
-        name = row.get("Opportunity Name", "").strip()
-        stage = row.get("Stage", "").strip()
-        days_in_stage = int(row.get("Days in Stage", "0") or 0)
-        track_c = row.get("Track C", "").strip()
-        open_cases = int(row.get("Open Cases", "0") or 0)
+        opp_id = _get_col(row, "Opportunity ID", "Opportunity_ID", "ID")
+        name = _get_col(row, "Opportunity Name", "Name", "Customer")
+        stage = _get_col(row, "Stage", "Stage Name")
+        days_raw = _get_col(row, "Days in Stage", "Days_in_Stage", "Days") or "0"
+        days_in_stage = int(days_raw) if days_raw.isdigit() else 0
+        track_c = _get_col(row, "Track C", "Missing Docs", "Missing Documents")
+        cases_raw = _get_col(row, "Open Cases", "Cases") or "0"
+        open_cases = int(cases_raw) if cases_raw.isdigit() else 0
 
         reasons: List[str] = []
         if stage == "Stage 4" and days_in_stage > 14:
