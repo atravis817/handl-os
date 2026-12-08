@@ -1,6 +1,5 @@
 """Subscription entitlement and backend kill switch with SQLite persistence."""
 
-import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,8 +32,6 @@ class EntitlementKillSwitch:
         self._tenants: Dict[str, SubscriptionStatus] = {}
         for row in self._conn.execute("SELECT tenant_id, active, plan, reason FROM tenants"):
             self._tenants[row[0]] = SubscriptionStatus(row[0], bool(row[1]), row[2], row[3])
-        if os.environ.get("HANDL_SEED_DEMO") == "1" and "demo-active" not in self._tenants:
-            self.set_status("demo-active", True, "pro", "active")
 
     def set_status(self, tenant_id: str, active: bool, plan: str = "pro", reason: str = "active") -> None:
         self._tenants[tenant_id] = SubscriptionStatus(tenant_id, active, plan, reason)

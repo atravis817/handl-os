@@ -39,7 +39,6 @@ class TempDirMixin:
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.mkdtemp(prefix="handl-test-")
         os.environ["HANDL_DATA_DIR"] = cls._tmp
-        os.environ.pop("HANDL_SEED_DEMO", None)
 
     @classmethod
     def tearDownClass(cls) -> None:
