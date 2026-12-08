@@ -1,0 +1,123 @@
+"""Human-in-the-loop approval queue with SQLite persistence and compliance guardrails."""
+
+import sqlite3
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List
+
+
+REQUIRED_DISCLAIMER_MARKERS = (
+    "subject to site survey",
+    "sujetos a inspección del sitio",
+)
+
+
+@dataclass
+class QueueItem:
+    id: str
+    tenant_id: str
+    opportunity_id: str
+    task_type: str
+    draft_text: str
+    status: str = "PENDING_APPROVAL"
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class ApprovalQueue:
+    """Manages approval-gated drafts with SQLite persistence and compliance guardrails."""
+
+    def __init__(self, db_path: str = "") -> None:
+        default_db = Path.home() / ".handl" / "handl.db"
+        self.db_path = Path(db_path) if db_path else default_db
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS queue (id TEXT PRIMARY KEY, tenant_id TEXT, opportunity_id TEXT, task_type TEXT, draft_text TEXT, status TEXT, created_at TEXT)"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, tenant_id TEXT, item_id TEXT, action TEXT)"
+        )
+        self._conn.commit()
+        self._items: Dict[str, QueueItem] = {}
+        self.audit_log: List[Dict[str, str]] = []
+        self._load()
+
+    def _load(self) -> None:
+        for row in self._conn.execute("SELECT id, tenant_id, opportunity_id, task_type, draft_text, status, created_at FROM queue"):
+            item = QueueItem(*row)
+            self._items[item.id] = item
+        for row in self._conn.execute("SELECT timestamp, tenant_id, item_id, action FROM audit_log ORDER BY id DESC LIMIT 100"):
+            self.audit_log.append({"timestamp": row[0], "tenant_id": row[1], "item_id": row[2], "action": row[3]})
+
+    def enqueue(self, tenant_id: str, opportunity_id: str, task_type: str, draft_text: str) -> QueueItem:
+        item = QueueItem(
+            id=str(uuid.uuid4())[:8],
+            tenant_id=tenant_id,
+            opportunity_id=opportunity_id,
+            task_type=task_type,
+            draft_text=draft_text,
+        )
+        self._items[item.id] = item
+        self._conn.execute(
+            "INSERT INTO queue (id, tenant_id, opportunity_id, task_type, draft_text, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (item.id, item.tenant_id, item.opportunity_id, item.task_type, item.draft_text, item.status, item.created_at),
+        )
+        self._conn.commit()
+        self._log(tenant_id, item.id, "ENQUEUED")
+        return item
+
+    def list_items(self, tenant_id: str) -> List[Dict[str, str]]:
+        return [
+            {
+                "id": i.id,
+                "opportunity_id": i.opportunity_id,
+                "task_type": i.task_type,
+                "draft_text": i.draft_text,
+                "status": i.status,
+                "created_at": i.created_at,
+            }
+            for i in self._items.values()
+            if i.tenant_id == tenant_id
+        ]
+
+    def approve(self, tenant_id: str, item_id: str) -> QueueItem:
+        item = self._get(tenant_id, item_id)
+        lowered = item.draft_text.lower()
+        if not any(marker in lowered for marker in REQUIRED_DISCLAIMER_MARKERS):
+            self._log(tenant_id, item_id, "BLOCKED_MISSING_DISCLAIMER")
+            raise ValueError("COMPLIANCE_BLOCK: Mandatory proposal/estimate disclaimer is missing.")
+        item.status = "APPROVED"
+        self._conn.execute("UPDATE queue SET status = ? WHERE id = ?", (item.status, item.id))
+        self._conn.commit()
+        self._log(tenant_id, item_id, "APPROVED")
+        return item
+
+    def reject(self, tenant_id: str, item_id: str) -> QueueItem:
+        item = self._get(tenant_id, item_id)
+        item.status = "REJECTED"
+        self._conn.execute("UPDATE queue SET status = ? WHERE id = ?", (item.status, item.id))
+        self._conn.commit()
+        self._log(tenant_id, item_id, "REJECTED")
+        return item
+
+    def _get(self, tenant_id: str, item_id: str) -> QueueItem:
+        item = self._items.get(item_id)
+        if not item or item.tenant_id != tenant_id:
+            raise KeyError(f"Queue item '{item_id}' not found.")
+        return item
+
+    def _log(self, tenant_id: str, item_id: str, action: str) -> None:
+        ts = datetime.now(timezone.utc).isoformat()
+        self.audit_log.insert(0, {
+            "timestamp": ts,
+            "tenant_id": tenant_id,
+            "item_id": item_id,
+            "action": action,
+        })
+        self._conn.execute(
+            "INSERT INTO audit_log (timestamp, tenant_id, item_id, action) VALUES (?, ?, ?, ?)",
+            (ts, tenant_id, item_id, action),
+        )
+        self._conn.commit()

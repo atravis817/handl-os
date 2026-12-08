@@ -1,0 +1,31 @@
+"""Model-agnostic agentic adapter for Handl."""
+
+from abc import ABC, abstractmethod
+from typing import Any, Dict
+
+
+class AgenticModelAdapter(ABC):
+    """Interface allowing Handl to run alongside any agentic model."""
+
+    @abstractmethod
+    def generate_draft(self, task_type: str, context: Dict[str, Any], language: str = "en") -> str:
+        """Generate a draft message or summary from structured context."""
+
+
+class DefaultTemplateAdapter(AgenticModelAdapter):
+    """Deterministic fallback adapter for offline/test execution."""
+
+    DISCLAIMER_EN = " Estimates are preliminary and subject to site survey, utility, and AHJ approval."
+    DISCLAIMER_ES = " Los estimados son preliminares y están sujetos a inspección del sitio y aprobación."
+
+    def generate_draft(self, task_type: str, context: Dict[str, Any], language: str = "en") -> str:
+        name = context.get("customer_name", "Homeowner")
+        if task_type == "track_c_bill":
+            if language == "es":
+                return f"Hola {name}, para avanzar con su proyecto solar necesitamos una copia de su factura eléctrica más reciente.{self.DISCLAIMER_ES}"
+            return f"Hi {name}, to keep your solar project moving forward, please send a copy of your most recent electric bill.{self.DISCLAIMER_EN}"
+        if task_type == "proposal_recap":
+            if language == "es":
+                return f"Hola {name}, aquí tiene el resumen de su propuesta solar.{self.DISCLAIMER_ES}"
+            return f"Hi {name}, here is the recap of your solar proposal.{self.DISCLAIMER_EN}"
+        return f"Hi {name}, following up on your solar project.{self.DISCLAIMER_EN}"
