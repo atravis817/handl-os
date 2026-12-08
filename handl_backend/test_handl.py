@@ -179,6 +179,7 @@ class TestAuthFlows(HttpTestBase):
         code, res, _ = self.request("/auth/verify", {"email": "rep-one@example.com", "code": res["dev_code"]})
         self.assertEqual(code, 200)
         self.assertTrue(res["verified"])
+        self.assertIn("prefilled_email=rep-one%40example.com", res["checkout_url"])
 
         code, res = self.request_error("/auth/login", {"email": "rep-one@example.com", "password": "supersecret1"})
         self.assertEqual(code, 402)
@@ -352,6 +353,31 @@ class TestBillingWebhook(HttpTestBase):
             res = json.loads(resp.read().decode())
         self.assertEqual(res["received"], True)
         self.assertTrue(res["active"])
+
+    def test_webhook_resolves_tenant_from_customer_details(self) -> None:
+        body = {
+            "type": "customer.subscription.created",
+            "data": {"object": {"customer_details": {"email": "payer@example.com"}}},
+        }
+        payload = json.dumps(body).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        req = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload,
+            headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            res = json.loads(resp.read().decode())
+        self.assertTrue(res["active"])
+        empty_body = {"type": "invoice.paid", "data": {"object": {}}}
+        empty_payload = json.dumps(empty_body).encode("utf-8")
+        empty_sig = _stripe_sig(STRIPE_SECRET, empty_payload, ts)
+        code, body = self.request_error(
+            "/billing/webhook", empty_body,
+            headers={"Stripe-Signature": f"t={ts},v1={empty_sig}"},
+        )
+        self.assertEqual(code, 400)
 
     def test_webhook_delete_suspends_tenant(self) -> None:
         body = {"type": "customer.subscription.deleted", "data": {"object": {"metadata": {"tenant_id": "stripe-cust@example.com"}}}}

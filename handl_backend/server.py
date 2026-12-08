@@ -11,6 +11,7 @@ import time
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from approval_queue import ApprovalQueue
 from auth_store import AuthStore, data_dir
@@ -21,6 +22,12 @@ from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
 CHECKOUT_URL = "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01"
+
+
+def checkout_url_for(email: str) -> str:
+    """Payment Link with the payer's email prefilled so the webhook can resolve the tenant."""
+    sep = "&" if "?" in CHECKOUT_URL else "?"
+    return f"{CHECKOUT_URL}{sep}prefilled_email={quote(email)}"
 
 
 class HandlConfig:
@@ -1273,7 +1280,7 @@ loadTenants();
                 self._send_json(200, {
                     "verified": True,
                     "email": email,
-                    "checkout_url": CHECKOUT_URL,
+                    "checkout_url": checkout_url_for(email),
                     "message": "Email verified. Complete checkout to activate your subscription, then sign in.",
                 })
                 return
@@ -1347,16 +1354,25 @@ loadTenants();
                 event_type = data.get("type", "")
                 event_obj = (data.get("data") or {}).get("object") or {}
                 metadata = event_obj.get("metadata") or {}
+                customer_details = event_obj.get("customer_details") or {}
                 target_tenant = (
                     metadata.get("tenant_id")
                     or event_obj.get("client_reference_id")
                     or event_obj.get("customer_email")
+                    or customer_details.get("email")
+                    or (event_obj.get("customer") or {}).get("email")
                     or ""
                 )
                 if not target_tenant:
                     self._send_json(400, {"error": "tenant_unresolved", "message": "Billing event did not identify a tenant."})
                     return
-                if event_type in ("invoice.paid", "customer.subscription.active", "checkout.session.completed"):
+                if event_type in (
+                    "invoice.paid",
+                    "customer.subscription.active",
+                    "customer.subscription.created",
+                    "customer.subscription.updated",
+                    "checkout.session.completed",
+                ):
                     runtime.kill_switch.set_status(target_tenant, True, "pro", "active")
                 elif event_type == "invoice.payment_failed":
                     runtime.kill_switch.set_status(target_tenant, True, "pro", "past_due")
