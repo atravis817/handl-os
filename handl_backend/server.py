@@ -764,17 +764,29 @@ async function inAppSetEnt(tenant_id, active, reason) {
   }
   loadInAppTenants();
 }
+const DEFAULT_PLUGIN_LIST = [
+  {id:'salesforce',name:'Salesforce (Trinity Org)',category:'CRM',auth_mode:'User SSO (Read-Only)',retention_days:7,connected:false},
+  {id:'outlook',name:'Microsoft Outlook',category:'Email',auth_mode:'OAuth / Draft Handoff',retention_days:7,connected:false},
+  {id:'sms_whatsapp',name:'SMS / iMessage / WhatsApp',category:'Messaging',auth_mode:'Device / Sanctioned Gateway',retention_days:30,connected:false},
+  {id:'onedraw',name:'OneDRAW & Proposal Gen',category:'Design',auth_mode:'Portal Session',retention_days:14,connected:false},
+  {id:'finance',name:'LightReach / Sunnova / Enfin',category:'Financing',auth_mode:'Portal Session',retention_days:14,connected:false},
+  {id:'utilities',name:'Utilities & NYSERDA / Tesla',category:'Utility',auth_mode:'Portal / Public',retention_days:30,connected:false},
+  {id:'agentic_model',name:'Agentic Model Adapter',category:'AI Runtime',auth_mode:'Pluggable (Any Model)',retention_days:1,connected:false}
+];
 async function loadPlugins() {
-  const res = await fetch('/integrations');
-  const data = await readJson(res);
-  const plugins = res.ok ? (data.plugins || []) : [];
-  document.getElementById('pluginTable').innerHTML = plugins.length ? plugins.map(p => `
+  let plugins = DEFAULT_PLUGIN_LIST;
+  try {
+    const res = await fetch('/integrations');
+    const data = await readJson(res);
+    if (res.ok && data.plugins && data.plugins.length) plugins = data.plugins;
+  } catch (e) {}
+  document.getElementById('pluginTable').innerHTML = plugins.map(p => `
     <tr>
       <td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td style="color:var(--muted);">${esc(p.auth_mode)}</td>
       <td><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
       <td><span class="tag ${p.connected?'ok':''}">${p.connected?'Connected':'Disconnected'}</span></td>
       <td><button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button></td>
-    </tr>`).join('') : '<tr><td colspan="6" class="empty-state">No integrations loaded. Connect your tech stack to begin.</td></tr>';
+    </tr>`).join('');
 }
 const AI_MODELS = {
   openai: 'gpt-4o-mini',
