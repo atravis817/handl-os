@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.2.0"
+HANDL_VERSION = "1.2.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -370,6 +370,27 @@ def create_handler(runtime: HandlRuntime):
   <div id="tab-plugins" class="hidden">
     <div class="top">
       <div><h1>Tech Stack &amp; Retention Vault</h1><p>Manage logins, SSO sessions, and zero-retention policies</p></div>
+    </div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+      <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." oninput="renderPlugins()" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
+      <select id="pluginCatFilter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="ALL">All Categories</option>
+        <option value="CRM">CRM</option>
+        <option value="Home Services FSM">Home Services FSM</option>
+        <option value="Roofing CRM">Roofing CRM</option>
+        <option value="Roofing Proposals">Roofing Proposals</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Email">Email</option>
+        <option value="Messaging">Messaging</option>
+        <option value="Financing">Financing</option>
+        <option value="Utility">Utility</option>
+        <option value="AI Runtime">AI Runtime</option>
+      </select>
+      <select id="pluginStatusFilter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="ALL">All Statuses</option>
+        <option value="CONNECTED">Connected</option>
+        <option value="DISCONNECTED">Disconnected</option>
+      </select>
     </div>
     <div class="card">
       <table>
@@ -777,20 +798,33 @@ const DEFAULT_PLUGIN_LIST = [
   {id:'utilities',name:'Utilities & State Incentives',category:'Utility',auth_mode:'Portal / Public',retention_days:365,connected:false},
   {id:'agentic_model',name:'Agentic Model Adapter',category:'AI Runtime',auth_mode:'Pluggable (Any Model)',retention_days:365,connected:false}
 ];
+let __loadedPlugins = DEFAULT_PLUGIN_LIST;
 async function loadPlugins() {
-  let plugins = DEFAULT_PLUGIN_LIST;
+  __loadedPlugins = DEFAULT_PLUGIN_LIST;
   try {
     const res = await fetch('/integrations');
     const data = await readJson(res);
-    if (res.ok && data.plugins && data.plugins.length) plugins = data.plugins;
+    if (res.ok && data.plugins && data.plugins.length) __loadedPlugins = data.plugins;
   } catch (e) {}
-  document.getElementById('pluginTable').innerHTML = plugins.map(p => `
+  renderPlugins();
+}
+function renderPlugins() {
+  const q = (document.getElementById('pluginSearch')?.value || '').trim().toLowerCase();
+  const cat = document.getElementById('pluginCatFilter')?.value || 'ALL';
+  const st = document.getElementById('pluginStatusFilter')?.value || 'ALL';
+  const filtered = __loadedPlugins.filter(p => {
+    const matchQ = !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+    const matchC = cat === 'ALL' || p.category === cat;
+    const matchS = st === 'ALL' || (st === 'CONNECTED' && p.connected) || (st === 'DISCONNECTED' && !p.connected);
+    return matchQ && matchC && matchS;
+  });
+  document.getElementById('pluginTable').innerHTML = filtered.length ? filtered.map(p => `
     <tr>
       <td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td style="color:var(--muted);">${esc(p.auth_mode)}</td>
       <td><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
       <td><span class="tag ${p.connected?'ok':''}">${p.connected?'Connected':'Disconnected'}</span></td>
       <td><button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button></td>
-    </tr>`).join('');
+    </tr>`).join('') : '<tr><td colspan="6" class="empty-state">No matching apps found.</td></tr>';
 }
 const AI_MODELS = {
   openai: 'gpt-4o-mini',
