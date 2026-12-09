@@ -23,10 +23,19 @@ from entitlement import EntitlementKillSwitch
 from integrations import IntegrationManager
 from mail_intake import fetch_local_inbox
 from ai_client import HttpModelAdapter, adapter_for
+from oauth_client import (
+    OAUTH_PROVIDERS,
+    PROVIDER_BY_ID,
+    OAuthStore,
+    OAuthToken,
+    build_authorize_url,
+    exchange_code,
+    new_pkce,
+)
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.7.0"
+HANDL_VERSION = "1.8.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -134,6 +143,7 @@ class HandlRuntime:
         import sqlite3
         self._conn = sqlite3.connect(str(db_path) if db_path else str(data_dir() / "handl.db"), check_same_thread=False)
         self._conn.execute("PRAGMA busy_timeout=5000")
+        self.oauth = OAuthStore(str(db_path) if db_path else "")
 
     def default_model_config(self) -> Dict[str, str]:
         return {"provider": "any-agentic-model", "model_id": "auto-router", "ai_connected": False}
@@ -444,6 +454,10 @@ def create_handler(runtime: HandlRuntime):
         <option value="Email">Email</option>
       </select>
       <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-head"><h2>One-click OAuth (no API keys)</h2><span style="font-size:11px;color:var(--muted);">Salesforce, HubSpot, Google, Outlook, Zoho, and 20+ more</span></div>
+      <div id="oauthGrid" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
     </div>
     <div class="card">
       <table>
@@ -1056,6 +1070,28 @@ async function loadPlugins() {
     }
   } catch (e) {}
   renderPlugins();
+  loadOAuthProviders();
+}
+async function loadOAuthProviders() {
+  const res = await fetch('/oauth/providers');
+  const data = await readJson(res);
+  const grid = document.getElementById('oauthGrid');
+  if (!grid) return;
+  const providers = data.providers || [];
+  grid.innerHTML = providers.map(p => `
+    <button class="btn btn-sm ${p.needs_reauth ? 'btn-red' : (p.connected ? 'btn-green' : 'btn-ghost')}" onclick="startOAuth('${esc(p.id)}')" title="${esc(p.category)}">
+      ${p.needs_reauth ? 'Re-auth ' : (p.connected ? '✓ ' : '')} ${esc(p.name)}
+    </button>`).join('');
+}
+async function startOAuth(id) {
+  if (requirePaywall()) return;
+  const res = await fetch('/oauth/start/' + encodeURIComponent(id));
+  const d = await readJson(res);
+  if (!res.ok) {
+    toast(friendlyError(d, 'OAuth is not ready for this app yet. Admin can add the client ID.'), true);
+    return;
+  }
+  if (d.authorize_url) window.open(d.authorize_url, '_blank', 'noopener');
 }
 function renderPlugins() {
   const q = (document.getElementById('pluginSearch')?.value || '').trim().toLowerCase();
@@ -1963,6 +1999,110 @@ loadTenants();
                 self._send_json(200, {"answer": ans})
                 return
 
+            if self.path == "/oauth/providers":
+                items = []
+                for prov in OAUTH_PROVIDERS:
+                    creds = runtime.oauth.get_app_credentials(prov.id)
+                    tok = runtime.oauth.get_token(prov.id, tenant) if tenant else None
+                    items.append({
+                        "id": prov.id,
+                        "name": prov.name,
+                        "category": prov.category,
+                        "auth_mode": "OAuth2 · 1-click · no API key",
+                        "configured": bool(creds.get("client_id")),
+                        "connected": bool(tok and tok.status != "needs_reauth"),
+                        "needs_reauth": bool(tok and tok.status == "needs_reauth"),
+                    })
+                self._send_json(200, {"providers": items, "total": len(items)})
+                return
+
+            if self.path.startswith("/oauth/start/"):
+                pid = self.path.rsplit("/", 1)[-1]
+                prov = PROVIDER_BY_ID.get(pid)
+                if not prov:
+                    self._send_json(404, {"error": "unknown_provider"})
+                    return
+                if not tenant:
+                    self._send_json(401, {"error": "unauthenticated", "message": "Sign in first."})
+                    return
+                creds = runtime.oauth.get_app_credentials(pid)
+                if not creds.get("client_id"):
+                    self._send_json(400, {
+                        "error": "oauth_app_not_configured",
+                        "message": "Admin must add the OAuth app client ID first.",
+                    })
+                    return
+                host = os.environ.get("HANDL_PUBLIC_ORIGIN", "")
+                if not host or host == "*":
+                    host = "https://handl-os-production.up.railway.app"
+                redirect = host + "/oauth/callback"
+                state = secrets.token_urlsafe(24)
+                pkce = new_pkce()
+                runtime.oauth.save_pending(state, {
+                    "provider": pid,
+                    "tenant": tenant,
+                    "verifier": pkce["verifier"],
+                    "redirect": redirect,
+                })
+                url = build_authorize_url(prov, creds["client_id"], redirect, state, pkce)
+                self._send_json(200, {"authorize_url": url, "state": state})
+                return
+
+            if self.path.startswith("/oauth/callback"):
+                from urllib.parse import parse_qs, urlparse
+                qs = parse_qs(urlparse(self.path).query)
+                code = (qs.get("code") or [""])[0]
+                state = (qs.get("state") or [""])[0]
+                pending = runtime.oauth.pop_pending(state) if state else None
+                fail_body = b"<html><body style=\"font-family:sans-serif;padding:24px;\">OAuth did not complete. Close this tab and try again.</body></html>"
+                if not code or not pending:
+                    self.send_response(400)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(fail_body)))
+                    self.end_headers()
+                    self.wfile.write(fail_body)
+                    return
+                prov = PROVIDER_BY_ID[pending["provider"]]
+                creds = runtime.oauth.get_app_credentials(prov.id)
+                try:
+                    tok = exchange_code(prov, creds["client_id"], creds.get("client_secret", ""), code, pending["redirect"], pending["verifier"])
+                except Exception:
+                    self.send_response(400)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(fail_body)))
+                    self.end_headers()
+                    self.wfile.write(fail_body)
+                    return
+                runtime.oauth.upsert_token(OAuthToken(
+                    provider=prov.id,
+                    tenant_id=pending["tenant"],
+                    access_token=tok.get("access_token", ""),
+                    refresh_token=tok.get("refresh_token", ""),
+                    expires_at=time.time() + float(tok.get("expires_in", 3600)),
+                    scope=tok.get("scope", prov.scopes),
+                    status="connected",
+                    raw={k: v for k, v in tok.items() if k not in ("access_token", "refresh_token")},
+                ))
+                runtime.queue._log(pending["tenant"], prov.id, "OAUTH_CONNECTED")
+                ok_body = b"<html><body style=\"font-family:sans-serif;padding:24px;\">Connected. Close this tab and return to Handl.</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(ok_body)))
+                self.end_headers()
+                self.wfile.write(ok_body)
+                return
+
+            if self.path == "/oauth/disconnect":
+                data = self._read_json()
+                pid = (data.get("id") or "").strip()
+                if not pid:
+                    self._send_json(400, {"error": "invalid_request", "message": "id is required."})
+                    return
+                runtime.oauth.disconnect(pid, tenant)
+                runtime.queue._log(tenant, pid, "OAUTH_DISCONNECTED")
+                self._send_json(200, {"disconnected": pid})
+                return
+
             if self.path == "/integrations":
                 self._send_json(200, {
                     "plugins": runtime.integrations.list_plugins(),
@@ -2497,6 +2637,20 @@ loadTenants();
                     runtime.queue._log(tenant, "ai", f"AI_KEY_SAVED:{provider}")
                 saved = runtime.save_model_config(tenant, provider, model_id, api_key)
                 self._send_json(200, saved)
+                return
+
+            if self.path == "/oauth/apps":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                data = self._read_json()
+                pid = (data.get("id") or "").strip()
+                if not pid or pid not in PROVIDER_BY_ID:
+                    self._send_json(400, {"error": "invalid_request", "message": "valid id is required."})
+                    return
+                runtime.oauth.set_app_credentials(pid, (data.get("client_id") or "").strip(), (data.get("client_secret") or "").strip())
+                runtime.queue._log("admin", pid, "OAUTH_APP_CONFIGURED")
+                self._send_json(200, {"id": pid, "configured": True})
                 return
 
             if self.path == "/integrations/reauth":
