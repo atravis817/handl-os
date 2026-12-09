@@ -707,6 +707,8 @@ class TestStaticRoutes(HttpTestBase):
         self.assertIn("/sw.js", text)
         self.assertIn('id="installBtn"', text)
         self.assertIn("/apple-touch-icon.png", text)
+        self.assertIn("function maskEmail", text)
+        self.assertIn("maskEmail(t.tenant_id)", text)
 
 
 if __name__ == "__main__":
