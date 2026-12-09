@@ -1083,6 +1083,7 @@ refreshSessionState().then(() => {
                         headers={
                             "Authorization": f"Bearer {smtp_password}",
                             "Content-Type": "application/json",
+                            "User-Agent": "HandlOS/1.0",
                         },
                         method="POST",
                     )
