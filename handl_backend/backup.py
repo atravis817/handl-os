@@ -1,5 +1,6 @@
 """SQLite backup with retention (stdlib only)."""
 
+import os
 import sqlite3
 import threading
 import time
@@ -19,7 +20,7 @@ def run_backup(db_path: str = "", backup_dir: str = "") -> str:
         return ""
     bdir = Path(backup_dir) if backup_dir else db.parent / "backups"
     bdir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     dest = bdir / f"handl-{stamp}.db"
     src = sqlite3.connect(str(db))
     try:
@@ -30,6 +31,10 @@ def run_backup(db_path: str = "", backup_dir: str = "") -> str:
             dst.close()
     finally:
         src.close()
+    try:
+        os.chmod(dest, 0o600)
+    except OSError:
+        pass
     backups = sorted(bdir.glob("handl-*.db"))
     for old in backups[:-KEEP_BACKUPS]:
         try:
@@ -46,8 +51,8 @@ def schedule_daily_backup(db_path: str = "", interval_seconds: int = DAILY_INTER
         while True:
             try:
                 run_backup(db_path=db_path)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[handl-backup] failed: {exc}", flush=True)
             time.sleep(interval_seconds)
 
     thread = threading.Thread(target=_loop, daemon=True, name="handl-backup")

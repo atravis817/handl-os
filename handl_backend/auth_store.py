@@ -74,9 +74,16 @@ class AuthStore:
         row = self._conn.execute("SELECT password_hash FROM users WHERE email = ?", (email,)).fetchone()
         return row[0] if row else None
 
+    _TIMING_DUMMY = None
+
     def verify_login(self, email: str, password: str) -> bool:
         stored = self.get_user(email)
-        return bool(stored) and verify_secret(password, stored)
+        if stored is None:
+            if AuthStore._TIMING_DUMMY is None:
+                AuthStore._TIMING_DUMMY = hash_secret("timing-equalizer")
+            verify_secret(password, AuthStore._TIMING_DUMMY)
+            return False
+        return verify_secret(password, stored)
 
     def set_password(self, email: str, password: str) -> None:
         """Create or replace a user's password (owner reset path)."""

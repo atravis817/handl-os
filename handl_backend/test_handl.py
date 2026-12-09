@@ -352,6 +352,32 @@ class TestAuthFlows(HttpTestBase):
         self.assertIn(429, codes)
 
 
+    def test_triage_summary_endpoint(self) -> None:
+        cookie = self._login_fresh("summary@example.com")
+        code, res, _ = self.request("/triage/summary", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["total_opportunities"], 0)
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, res, _ = self.request("/triage/summary", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(res["total_opportunities"], 3)
+        self.assertEqual(res["do_first_count"], 2)
+
+    def test_integrations_register_requires_admin(self) -> None:
+        cookie = self._login_fresh("plugin@example.com")
+        code, _ = self.request_error(
+            "/integrations/register",
+            {"id": "evil", "name": "Evil"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 401)
+
+    def test_backup_file_permissions(self) -> None:
+        import backup
+        dest = backup.run_backup(db_path=os.path.join(self._tmp, "http.db"), backup_dir=os.path.join(self._tmp, "backups-perm"))
+        mode = os.stat(dest).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+
 class TestAdminAuthz(HttpTestBase):
     def test_admin_endpoints_require_token(self) -> None:
         for path in ("/admin/tenants", "/admin/pending_signups"):
