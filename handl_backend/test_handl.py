@@ -602,6 +602,47 @@ class TestStaticRoutes(HttpTestBase):
         with urllib.request.urlopen(req) as resp:
             self.assertEqual(resp.headers.get("Server"), "Handl")
 
+    def _raw_get(self, path: str):
+        req = urllib.request.Request(self.url(path), method="GET")
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, resp.read(), resp.headers
+
+    def test_manifest_meets_install_criteria(self) -> None:
+        code, man, _ = self.request("/manifest.json", method="GET")
+        self.assertEqual(code, 200)
+        self.assertEqual(man["display"], "standalone")
+        self.assertEqual(man["start_url"], "/")
+        sizes = {icon["sizes"] for icon in man["icons"]}
+        self.assertIn("192x192", sizes)
+        self.assertIn("512x512", sizes)
+
+    def test_service_worker_caches_shell_but_never_api(self) -> None:
+        code, body, hdrs = self._raw_get("/sw.js")
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertIn("addEventListener('fetch'", text)
+        self.assertIn("SHELL.indexOf(url.pathname) === -1", text)
+        self.assertNotIn("/auth/", text)
+        self.assertNotIn("/queue", text)
+        self.assertIn("no-cache", hdrs.get("Cache-Control", ""))
+
+    def test_pwa_icons_are_real_pngs(self) -> None:
+        png_magic = b"\x89PNG\r\n\x1a\n"
+        for path in ("/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/logo.png"):
+            code, body, hdrs = self._raw_get(path)
+            self.assertEqual(code, 200, path)
+            self.assertTrue(body.startswith(png_magic), path)
+            self.assertEqual(hdrs.get("Content-Type"), "image/png", path)
+
+    def test_index_registers_sw_and_install_button(self) -> None:
+        code, body, _ = self._raw_get("/")
+        text = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn("serviceWorker", text)
+        self.assertIn("/sw.js", text)
+        self.assertIn('id="installBtn"', text)
+        self.assertIn("/apple-touch-icon.png", text)
+
 
 if __name__ == "__main__":
     unittest.main()

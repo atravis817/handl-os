@@ -141,11 +141,11 @@ def create_handler(runtime: HandlRuntime):
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black" />
 <meta name="apple-mobile-web-app-title" content="Handl OS" />
 <link rel="manifest" href="/manifest.json" />
-<link rel="apple-touch-icon" href="/logo.png" />
-<link rel="icon" type="image/png" href="/logo.png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="icon" type="image/png" href="/icon-192.png" />
 <title>Handl — Autonomous Sales OS</title>
 <style>
   :root {
@@ -229,6 +229,7 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
     <button class="nav-btn" onclick="showTab('owner', this)">🛡️ Command Center</button>
   </div>
+  <button id="installBtn" class="nav-btn hidden" onclick="installPwa()" style="margin-bottom:8px;">⬇️ Install App</button>
   <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
     <span style="display:flex;align-items:center;gap:6px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="subPillText">Not signed in</span></span>
     <div style="display:flex;gap:4px;">
@@ -889,6 +890,39 @@ function setupNavToggle() {
 if (!localStorage.getItem('handl_user')) {
   document.getElementById('authModal').classList.remove('hidden');
 }
+let deferredInstall = null;
+const isIosPwa = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isStandalonePwa = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  if (!isStandalonePwa) document.getElementById('installBtn').classList.remove('hidden');
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstall = null;
+  document.getElementById('installBtn').classList.add('hidden');
+  toast('Handl installed', false);
+});
+async function installPwa() {
+  if (deferredInstall) {
+    deferredInstall.prompt();
+    await deferredInstall.userChoice;
+    deferredInstall = null;
+    document.getElementById('installBtn').classList.add('hidden');
+    return;
+  }
+  if (isIosPwa) {
+    toast('On iPhone/iPad: tap Share, then "Add to Home Screen".', false);
+    return;
+  }
+  toast('Open your browser menu and choose "Install app" to install Handl.', false);
+}
+if (isIosPwa && !isStandalonePwa) {
+  document.getElementById('installBtn').classList.remove('hidden');
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 setupNavToggle();
 refreshSessionState().then(() => {
   if (localStorage.getItem('handl_user') && !localStorage.getItem('handl_tour_done')) startTour();
@@ -924,6 +958,16 @@ refreshSessionState().then(() => {
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_static(self, filename: str, content_type: str) -> None:
+            path = os.path.join(os.path.dirname(__file__), filename)
+            with open(path, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
@@ -1050,24 +1094,66 @@ refreshSessionState().then(() => {
                 return
             if self.path == "/manifest.json":
                 self._send_json(200, {
+                    "id": "/",
                     "name": "Handl — Autonomous Sales OS",
                     "short_name": "Handl OS",
+                    "description": "Autonomous sales operations: pipeline triage, sign-off queue, voice coaching.",
                     "start_url": "/",
+                    "scope": "/",
                     "display": "standalone",
                     "background_color": "#09090b",
                     "theme_color": "#6366f1",
-                    "icons": [{"src": "/logo.png", "sizes": "256x256", "type": "image/png"}],
+                    "lang": "en",
+                    "icons": [
+                        {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                        {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                        {"src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any"},
+                    ],
                 })
                 return
-            if self.path == "/logo.png":
-                logo_path = os.path.join(os.path.dirname(__file__), "handl_logo.png")
-                with open(logo_path, "rb") as f:
-                    png = f.read()
+            if self.path == "/sw.js":
+                sw = (
+                    "const CACHE = 'handl-shell-v1';\n"
+                    "const SHELL = ['/', '/manifest.json', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/logo.png'];\n"
+                    "self.addEventListener('install', (e) => {\n"
+                    "  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));\n"
+                    "});\n"
+                    "self.addEventListener('activate', (e) => {\n"
+                    "  e.waitUntil(caches.keys()\n"
+                    "    .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))\n"
+                    "    .then(() => self.clients.claim()));\n"
+                    "});\n"
+                    "self.addEventListener('fetch', (e) => {\n"
+                    "  const url = new URL(e.request.url);\n"
+                    "  if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;\n"
+                    "  if (url.pathname !== '/' && SHELL.indexOf(url.pathname) === -1) return;\n"
+                    "  e.respondWith(\n"
+                    "    fetch(e.request).then((res) => {\n"
+                    "      const copy = res.clone();\n"
+                    "      caches.open(CACHE).then((c) => c.put(e.request, copy));\n"
+                    "      return res;\n"
+                    "    }).catch(() => caches.match(e.request))\n"
+                    "  );\n"
+                    "});\n"
+                ).encode("utf-8")
                 self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(png)))
+                self.send_header("Content-Type", "text/javascript; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(sw)))
                 self.end_headers()
-                self.wfile.write(png)
+                self.wfile.write(sw)
+                return
+            if self.path == "/logo.png":
+                self._send_static("handl_logo.png", "image/png")
+                return
+            if self.path == "/icon-192.png":
+                self._send_static("handl_icon_192.png", "image/png")
+                return
+            if self.path == "/icon-512.png":
+                self._send_static("handl_icon_512.png", "image/png")
+                return
+            if self.path == "/apple-touch-icon.png":
+                self._send_static("handl_apple_touch.png", "image/png")
                 return
             if self.path == "/icon.svg":
                 svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="hg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs><rect width="128" height="128" rx="28" fill="url(#hg)"/><path d="M34 30v68h16V70h28v28h16V30H78v26H50V30H34z" fill="#ffffff"/><circle cx="94" cy="34" r="8" fill="#09090b"/></svg>'
