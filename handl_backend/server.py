@@ -476,6 +476,12 @@ function esc(value) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
+function maskEmail(value) {
+  const s = String(value === undefined || value === null ? '' : value);
+  const at = s.indexOf('@');
+  if (at <= 0) return s;
+  return s.slice(0, 1) + '•••••' + s.slice(at);
+}
 function toast(message, isError) {
   const el = document.getElementById('toast');
   el.textContent = message;
@@ -635,7 +641,7 @@ async function loadInAppTenants() {
   const tenants = d.tenants || [];
   document.getElementById('inAppTenants').innerHTML = tenants.length ? tenants.map(t => `
     <div class="row">
-      <div><strong>${esc(t.tenant_id)}</strong> <span style="font-size:11px;color:var(--muted);">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
+      <div><strong>${esc(maskEmail(t.tenant_id))}</strong> <span style="font-size:11px;color:var(--muted);">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
       <div style="display:flex;gap:6px;">
         <button class="btn btn-sm btn-green ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="active">Active</button>
         <button class="btn btn-sm ent-act" style="background:var(--accent);box-shadow:none;" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="owner_override">Override</button>
@@ -652,9 +658,9 @@ async function inAppSetEnt(tenant_id, active, reason) {
   const d = await readJson(r);
   if (!r.ok) { toast(friendlyError(d, 'Could not update entitlement.'), true); return; }
   if (d.override_code) {
-    toast(`Override Code for ${tenant_id}: ${d.override_code}`, false);
+    toast(`Override Code for ${maskEmail(tenant_id)}: ${d.override_code}`, false);
   } else {
-    toast(`Updated ${tenant_id} to ${reason}.`, false);
+    toast(`Updated ${maskEmail(tenant_id)} to ${reason}.`, false);
   }
   loadInAppTenants();
 }
@@ -803,7 +809,7 @@ async function signUp() {
   if (d.dev_code) {
     toast('Dev mode: your verification code is ' + d.dev_code, false);
   } else if (d.delivery === 'email') {
-    toast('6-digit verification code sent to ' + email + '. Enter it to continue.', false);
+    toast('6-digit verification code sent to ' + maskEmail(email) + '. Enter it to continue.', false);
   } else {
     toast('Account created. Your verification code will be provided by the workspace owner.', false);
   }
@@ -1227,6 +1233,7 @@ refreshSessionState().then(() => {
   <div class="card"><h2 style="margin:0 0 12px;font-size:15px;">Tenants &amp; Kill Switch</h2><div id="msg" style="display:none;font-size:12px;padding:8px;border-radius:6px;margin-bottom:10px;"></div><div id="tList"></div></div>
 </div><script>
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function maskEmail(v){const s=String(v==null?'':v);const at=s.indexOf('@');if(at<=0)return s;return s.slice(0,1)+'•••••'+s.slice(at);}
 function showMsg(text, isErr){const m=document.getElementById('msg');m.style.display='block';m.style.background=isErr?'rgba(239,68,68,0.12)':'rgba(16,185,129,0.12)';m.style.color=isErr?'#ef4444':'#10b981';m.textContent=text;}
 let adminTok = localStorage.getItem('handl_admin_tok') || '';
 function hdrs(){ return adminTok?{'Content-Type':'application/json','Authorization':'Bearer '+adminTok}:{'Content-Type':'application/json'}; }
@@ -1247,7 +1254,7 @@ async function loadTenants(){
   const d=await r.json();
   const tenants=d.tenants||[];
   document.getElementById('tList').innerHTML=tenants.length?tenants.map(t=>`<div class="row">
-    <div><strong>${esc(t.tenant_id)}</strong> <span style="font-size:12px;color:#a1a1aa;">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
+    <div><strong>${esc(maskEmail(t.tenant_id))}</strong> <span style="font-size:12px;color:#a1a1aa;">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
     <div style="display:flex;gap:6px;">
       <button class="btn btn-green ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="active">Active</button>
       <button class="btn ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="owner_override">Override</button>
@@ -1261,7 +1268,7 @@ async function setEnt(tenant_id, active, reason){
   const r=await fetch('/admin/entitlement',{method:'POST',headers:hdrs(),body:JSON.stringify({tenant_id,active,reason})});
   const d=await r.json().catch(()=>({}));
   if(!r.ok){showMsg(d.message||'Update failed.',true);return;}
-  showMsg(d.override_code?('Override Code for '+tenant_id+': '+d.override_code):('Updated '+tenant_id+' to '+reason+'.'),false);
+  showMsg(d.override_code?('Override Code for '+maskEmail(tenant_id)+': '+d.override_code):('Updated '+maskEmail(tenant_id)+' to '+reason+'.'),false);
   loadTenants();
 }
 loadTenants();
