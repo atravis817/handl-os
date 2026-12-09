@@ -1,9 +1,10 @@
 """Subscription entitlement and backend kill switch with SQLite persistence."""
 
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from auth_store import data_dir
 
@@ -14,6 +15,8 @@ class SubscriptionStatus:
     active: bool
     plan: str
     reason: str = "active"
+    created_at: float = 0.0
+    expires_at: Optional[float] = None
 
 
 class EntitlementKillSwitch:
@@ -26,28 +29,49 @@ class EntitlementKillSwitch:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS tenants (tenant_id TEXT PRIMARY KEY, active INTEGER, plan TEXT, reason TEXT)"
+            "CREATE TABLE IF NOT EXISTS tenants (tenant_id TEXT PRIMARY KEY, active INTEGER, plan TEXT, reason TEXT, created_at REAL DEFAULT 0, expires_at REAL)"
         )
+        self._ensure_cols()
         self._conn.commit()
         self._tenants: Dict[str, SubscriptionStatus] = {}
-        for row in self._conn.execute("SELECT tenant_id, active, plan, reason FROM tenants"):
-            self._tenants[row[0]] = SubscriptionStatus(row[0], bool(row[1]), row[2], row[3])
+        for row in self._conn.execute("SELECT tenant_id, active, plan, reason, created_at, expires_at FROM tenants"):
+            self._tenants[row[0]] = SubscriptionStatus(row[0], bool(row[1]), row[2], row[3], row[4] or 0.0, row[5])
 
-    def set_status(self, tenant_id: str, active: bool, plan: str = "pro", reason: str = "active") -> None:
+    def _ensure_cols(self) -> None:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(tenants)")}
+        if "created_at" not in cols:
+            self._conn.execute("ALTER TABLE tenants ADD COLUMN created_at REAL DEFAULT 0")
+        if "expires_at" not in cols:
+            self._conn.execute("ALTER TABLE tenants ADD COLUMN expires_at REAL")
+
+    def set_status(
+        self,
+        tenant_id: str,
+        active: bool,
+        plan: str = "pro",
+        reason: str = "active",
+        expires_at: Optional[float] = None,
+    ) -> None:
         tid = tenant_id.strip().lower()
         if not tid:
             return
-        self._tenants[tid] = SubscriptionStatus(tid, active, plan, reason)
+        existing = self._tenants.get(tid)
+        created_at = existing.created_at if existing and existing.created_at else time.time()
+        self._tenants[tid] = SubscriptionStatus(tid, active, plan, reason, created_at, expires_at)
         self._conn.execute(
-            "INSERT OR REPLACE INTO tenants (tenant_id, active, plan, reason) VALUES (?, ?, ?, ?)",
-            (tid, int(active), plan, reason),
+            "INSERT OR REPLACE INTO tenants (tenant_id, active, plan, reason, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (tid, int(active), plan, reason, created_at, expires_at),
         )
         self._conn.commit()
 
     def check(self, tenant_id: str) -> SubscriptionStatus:
-        status = self._tenants.get(tenant_id)
+        tid = (tenant_id or "").strip().lower()
+        status = self._tenants.get(tid) or self._tenants.get(tenant_id)
         if not status:
             return SubscriptionStatus(tenant_id, False, "none", "subscription_not_found")
+        if status.active and status.expires_at and status.expires_at < time.time():
+            status = SubscriptionStatus(status.tenant_id, False, status.plan, "expired", status.created_at, status.expires_at)
+            self.set_status(status.tenant_id, False, status.plan, "expired", status.expires_at)
         return status
 
     def assert_active(self, tenant_id: str) -> None:
@@ -68,7 +92,18 @@ class EntitlementKillSwitch:
         return bool(existed)
 
     def list_all(self) -> list:
-        return [
-            {"tenant_id": s.tenant_id, "active": s.active, "plan": s.plan, "reason": s.reason}
-            for s in self._tenants.values()
-        ]
+        now = time.time()
+        out = []
+        for s in self._tenants.values():
+            days = int((now - s.created_at) // 86400) if s.created_at else 0
+            out.append({
+                "tenant_id": s.tenant_id,
+                "active": s.active,
+                "plan": s.plan,
+                "reason": s.reason,
+                "member_days": days,
+                "created_at": s.created_at,
+                "expires_at": s.expires_at,
+            })
+        out.sort(key=lambda r: r.get("member_days", 0), reverse=True)
+        return out
