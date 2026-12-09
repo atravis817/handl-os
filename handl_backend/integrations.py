@@ -12,13 +12,17 @@ from auth_store import data_dir
 
 
 DEFAULT_PLUGINS = [
-    {"id": "salesforce", "name": "Salesforce (Trinity Org)", "category": "CRM", "auth_mode": "User SSO (Read-Only)", "retention_days": 7, "connected": False},
-    {"id": "outlook", "name": "Microsoft Outlook", "category": "Email", "auth_mode": "OAuth / Draft Handoff", "retention_days": 7, "connected": False},
-    {"id": "sms_whatsapp", "name": "SMS / iMessage / WhatsApp", "category": "Messaging", "auth_mode": "Device / Sanctioned Gateway", "retention_days": 30, "connected": False},
-    {"id": "onedraw", "name": "OneDRAW & Proposal Gen", "category": "Design", "auth_mode": "Portal Session", "retention_days": 14, "connected": False},
-    {"id": "finance", "name": "LightReach / Sunnova / Enfin", "category": "Financing", "auth_mode": "Portal Session", "retention_days": 14, "connected": False},
-    {"id": "utilities", "name": "Utilities & NYSERDA / Tesla", "category": "Utility", "auth_mode": "Portal / Public", "retention_days": 30, "connected": True},
-    {"id": "agentic_model", "name": "Agentic Model Adapter", "category": "AI Runtime", "auth_mode": "Pluggable (Any Model)", "retention_days": 1, "connected": True},
+    {"id": "salesforce", "name": "Salesforce", "category": "CRM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "hubspot", "name": "HubSpot", "category": "CRM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "servicetitan", "name": "ServiceTitan", "category": "Home Services FSM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "jobnimbus", "name": "JobNimbus / AccuLynx", "category": "Roofing CRM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "roofr", "name": "Roofr", "category": "Roofing Proposals", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "aurora_onedraw", "name": "Aurora / OneDRAW", "category": "Design & Proposals", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "outlook", "name": "Microsoft Outlook / Gmail", "category": "Email", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "sms_whatsapp", "name": "SMS / iMessage / WhatsApp", "category": "Messaging", "auth_mode": "Device / Sanctioned Gateway", "retention_days": 365, "connected": False},
+    {"id": "finance", "name": "LightReach / GoodLeap / Sunnova", "category": "Financing", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
+    {"id": "utilities", "name": "Utilities & State Incentives", "category": "Utility", "auth_mode": "Portal / Public", "retention_days": 365, "connected": True},
+    {"id": "agentic_model", "name": "Agentic Model Adapter", "category": "AI Runtime", "auth_mode": "Pluggable (Any Model)", "retention_days": 365, "connected": True},
 ]
 
 

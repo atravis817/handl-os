@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.1.1"
+HANDL_VERSION = "1.2.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -494,7 +494,7 @@ def create_handler(runtime: HandlRuntime):
   <div class="card" style="width:360px;">
     <h2 style="margin:0 0 6px;" id="authTitle">Sign in to Handl OS</h2>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
-    <input id="loginEmail" type="email" placeholder="Work email (e.g. rep@trinity-solar.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
+    <input id="loginEmail" type="email" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
     <input id="loginPass" type="password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
     <input id="overrideCode" type="password" placeholder="Owner Override Code (optional)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
     <input id="verifyCode" type="text" maxlength="6" placeholder="6-Digit Email Verification Code" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
@@ -604,7 +604,7 @@ async function runTriage() {
   const plugins = plugData.plugins || [];
   const sf = plugins.find(p => p.id === 'salesforce');
   if (!sf || !sf.connected) {
-    toast('Connect Salesforce (Trinity Org) in Tech Stack & Vault first before syncing your live pipeline.', true);
+    toast('Connect your CRM (Salesforce, HubSpot, ServiceTitan, JobNimbus) in Tech Stack & Vault first.', true);
     showTab('plugins', document.querySelectorAll('.nav-btn')[6]);
     return;
   }
@@ -765,13 +765,17 @@ async function inAppSetEnt(tenant_id, active, reason) {
   loadInAppTenants();
 }
 const DEFAULT_PLUGIN_LIST = [
-  {id:'salesforce',name:'Salesforce (Trinity Org)',category:'CRM',auth_mode:'User SSO (Read-Only)',retention_days:7,connected:false},
-  {id:'outlook',name:'Microsoft Outlook',category:'Email',auth_mode:'OAuth / Draft Handoff',retention_days:7,connected:false},
-  {id:'sms_whatsapp',name:'SMS / iMessage / WhatsApp',category:'Messaging',auth_mode:'Device / Sanctioned Gateway',retention_days:30,connected:false},
-  {id:'onedraw',name:'OneDRAW & Proposal Gen',category:'Design',auth_mode:'Portal Session',retention_days:14,connected:false},
-  {id:'finance',name:'LightReach / Sunnova / Enfin',category:'Financing',auth_mode:'Portal Session',retention_days:14,connected:false},
-  {id:'utilities',name:'Utilities & NYSERDA / Tesla',category:'Utility',auth_mode:'Portal / Public',retention_days:30,connected:false},
-  {id:'agentic_model',name:'Agentic Model Adapter',category:'AI Runtime',auth_mode:'Pluggable (Any Model)',retention_days:1,connected:false}
+  {id:'salesforce',name:'Salesforce',category:'CRM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'hubspot',name:'HubSpot',category:'CRM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'servicetitan',name:'ServiceTitan',category:'Home Services FSM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'jobnimbus',name:'JobNimbus / AccuLynx',category:'Roofing CRM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'roofr',name:'Roofr',category:'Roofing Proposals',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'aurora_onedraw',name:'Aurora / OneDRAW',category:'Design & Proposals',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'outlook',name:'Microsoft Outlook / Gmail',category:'Email',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'sms_whatsapp',name:'SMS / iMessage / WhatsApp',category:'Messaging',auth_mode:'Device / Sanctioned Gateway',retention_days:365,connected:false},
+  {id:'finance',name:'LightReach / GoodLeap / Sunnova',category:'Financing',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
+  {id:'utilities',name:'Utilities & State Incentives',category:'Utility',auth_mode:'Portal / Public',retention_days:365,connected:false},
+  {id:'agentic_model',name:'Agentic Model Adapter',category:'AI Runtime',auth_mode:'Pluggable (Any Model)',retention_days:365,connected:false}
 ];
 async function loadPlugins() {
   let plugins = DEFAULT_PLUGIN_LIST;
@@ -1074,7 +1078,7 @@ async function refreshSessionState() {
   loadPlugins();
 }
 const TOUR_STEPS = [
-  { tab: 'plugins', idx: 6, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on Salesforce (Trinity Org) and Outlook using the 2-step Guided Portal Connect.' },
+  { tab: 'plugins', idx: 6, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on your CRM, Roofr, Outlook, and portals using the 2-step Guided Portal Connect.' },
   { tab: 'mission', idx: 0, title: '2. Select & Sign Into Your AI', body: 'Pick your AI provider (OpenAI, Anthropic, Gemini, Grok) in the top bar of Pipeline Command to power Relay, drafting, and coaching.' },
   { tab: 'mission', idx: 0, title: '3. Sync & Run Pipeline', body: 'Click ⚡ Sync & Run Pipeline to ingest your live Salesforce data and surface Stage-4 >14d stalls, Track C gaps, and Open Cases.' },
   { tab: 'queue', idx: 1, title: '4. Review & Approve Outreach', body: 'Triage drafts are handled autonomously (Disclaimer Lock ON). Open the Sign-Off Queue to review anything held back or to open approved drafts in Mail.' },
@@ -2108,9 +2112,14 @@ loadTenants();
                 pid = data.get("id", "")
                 portals = {
                     "salesforce": "https://login.salesforce.com",
+                    "hubspot": "https://app.hubspot.com/login",
+                    "servicetitan": "https://go.servicetitan.com",
+                    "jobnimbus": "https://app.jobnimbus.com",
+                    "roofr": "https://app.roofr.com/login",
+                    "aurora_onedraw": "https://v2.aurorasolar.com/login",
                     "outlook": "https://outlook.office.com",
                     "finance": "https://palmetto.com",
-                    "utilities": "https://www.nyserda.ny.gov",
+                    "utilities": "https://www.energy.gov",
                 }
                 self._send_json(200, {"id": pid, "portal_url": portals.get(pid, "https://app.handl.local/login"), "session_retained": True})
                 return
