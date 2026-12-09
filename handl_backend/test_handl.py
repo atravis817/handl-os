@@ -362,6 +362,28 @@ class TestAuthFlows(HttpTestBase):
             codes.append(c)
         self.assertIn(429, codes)
 
+    def test_feedback_tickets_for_agent_reconciliation(self) -> None:
+        code, res, _ = self.request(
+            "/feedback",
+            {"message": "Stage 4 stall email tone is off", "user": "rep"},
+            headers={"X-Forwarded-For": "203.0.113.50"},
+        )
+        self.assertEqual(code, 200)
+        tid = res["ticket_id"]
+        code, listing, _ = self.request("/admin/feedback", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.assertEqual(code, 200)
+        open_tickets = [t for t in listing["tickets"] if t["id"] == tid]
+        self.assertEqual(len(open_tickets), 1)
+        self.assertEqual(open_tickets[0]["status"], "open")
+        code, resolved, _ = self.request(
+            "/admin/feedback/resolve", {"id": tid}, headers={"Authorization": f"Bearer {ADMIN_TOKEN}"}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(resolved["status"], "resolved")
+        code, listing, _ = self.request("/admin/feedback?status=open", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.assertEqual(code, 200)
+        self.assertFalse(any(t["id"] == tid for t in listing["tickets"]))
+
 
     def test_triage_summary_endpoint(self) -> None:
         cookie = self._login_fresh("summary@example.com")

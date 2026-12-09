@@ -1294,6 +1294,16 @@ loadTenants();
                     "pending": [t for t in pending if t["reason"] in ("pending_verification", "pending_payment")]
                 })
                 return
+            if self.path.split("?")[0] == "/admin/feedback":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                status = ""
+                if "?" in self.path:
+                    from urllib.parse import parse_qs, urlparse
+                    status = (parse_qs(urlparse(self.path).query).get("status") or [""])[0]
+                self._send_json(200, {"tickets": runtime.queue.list_feedback_tickets(status)})
+                return
             if self.path == "/billing/status":
                 tenant = self._tenant()
                 st = runtime.kill_switch.check(tenant)
@@ -1422,8 +1432,8 @@ loadTenants();
                 if not msg:
                     self._send_json(400, {"error": "invalid_request", "message": "message is required."})
                     return
-                runtime.queue._log(tenant, user, f"FEEDBACK: {msg}")
-                self._send_json(200, {"received": True})
+                ticket = runtime.queue.create_feedback_ticket(tenant, user, msg)
+                self._send_json(200, {"received": True, "ticket_id": ticket["id"]})
                 return
 
             if self.path == "/auth/signup":
@@ -1691,6 +1701,23 @@ loadTenants();
                 runtime.auth.set_password(email, password)
                 runtime.queue._log("admin", email, "PASSWORD_RESET")
                 self._send_json(200, {"email": email, "password_set": True})
+                return
+
+            if self.path == "/admin/feedback/resolve":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                data = self._read_json()
+                ticket_id = (data.get("id") or "").strip()
+                if not ticket_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "id is required."})
+                    return
+                try:
+                    ticket = runtime.queue.resolve_feedback_ticket(ticket_id)
+                except KeyError as exc:
+                    self._send_json(404, {"error": "not_found", "message": str(exc)})
+                    return
+                self._send_json(200, ticket)
                 return
 
             if self.path == "/admin/backup":
