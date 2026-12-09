@@ -26,6 +26,7 @@ from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
+_LAST_DELIVERY_ERROR = ""
 
 
 def ct_eq(a: str, b: str) -> bool:
@@ -1068,6 +1069,8 @@ refreshSessionState().then(() => {
             smtp_host = os.environ.get("HANDL_SMTP_HOST", "")
             smtp_password = os.environ.get("HANDL_SMTP_PASSWORD", "")
             body_text = f"Your Handl OS verification code is: {code}\n\nIt expires in 15 minutes."
+            global _LAST_DELIVERY_ERROR
+            _LAST_DELIVERY_ERROR = ""
             # Railway and many PaaS hosts block outbound SMTP; Resend's HTTP API works over 443.
             if smtp_host.endswith("resend.com") and smtp_password.startswith("re_"):
                 try:
@@ -1090,8 +1093,9 @@ refreshSessionState().then(() => {
                     with urlrequest.urlopen(req, timeout=15) as resp:
                         if resp.status in (200, 201):
                             return "email"
-                except (OSError, URLError, ValueError):
-                    pass
+                        _LAST_DELIVERY_ERROR = f"http_status:{resp.status}"
+                except (OSError, URLError, ValueError) as exc:
+                    _LAST_DELIVERY_ERROR = f"http:{type(exc).__name__}:{exc}"
             if smtp_host:
                 try:
                     msg = EmailMessage()
@@ -1100,14 +1104,15 @@ refreshSessionState().then(() => {
                     msg["To"] = email
                     msg.set_content(body_text)
                     port = int(os.environ.get("HANDL_SMTP_PORT", "587"))
-                    with smtplib.SMTP(smtp_host, port, timeout=15) as smtp:
+                    with smtplib.SMTP(smtp_host, port, timeout=5) as smtp:
                         smtp.starttls(context=ssl.create_default_context())
                         user = os.environ.get("HANDL_SMTP_USER", "")
                         if user:
                             smtp.login(user, smtp_password)
                         smtp.send_message(msg)
                     return "email"
-                except (OSError, smtplib.SMTPException):
+                except (OSError, smtplib.SMTPException) as exc:
+                    _LAST_DELIVERY_ERROR = (_LAST_DELIVERY_ERROR + " | " if _LAST_DELIVERY_ERROR else "") + f"smtp:{type(exc).__name__}"
                     return "admin"
             return "dev" if runtime.config.dev_mode else "admin"
 
@@ -1321,6 +1326,7 @@ loadTenants();
                 except Exception as exc:
                     result["resend_api"] = f"fail:{type(exc).__name__}"
                 result["resend_api_ms"] = int((time.time() - t0) * 1000)
+                result["last_delivery_error"] = _LAST_DELIVERY_ERROR
                 self._send_json(200, result)
                 return
             tenant = self._tenant()
