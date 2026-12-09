@@ -239,7 +239,8 @@ def create_handler(runtime: HandlRuntime):
   .step-title { font-size: 14px; font-weight: 600; margin: 4px 0; }
   .step-val { font-size: 22px; font-weight: 700; }
   .grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 4px 24px rgba(0,0,0,0.28); transition: border-color 0.2s ease; }
+  .card:hover { border-color: rgba(255,255,255,0.14); }
   .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
   .card-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
   .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 0 16px var(--accent-glow); }
@@ -535,7 +536,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
-<div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:246px;width:380px;background:#121217;border:1px solid var(--accent);border-radius:12px;padding:16px;box-shadow:0 12px 36px rgba(0,0,0,0.6);z-index:220;">
+<div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:16px;right:16px;max-width:380px;background:#121217;border:1px solid var(--accent);border-radius:12px;padding:16px;box-shadow:0 12px 36px rgba(0,0,0,0.65);z-index:220;">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
     <span id="tourStepLabel" style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Step 1 of 5</span>
     <button class="btn btn-ghost btn-sm" onclick="endTour()">Skip</button>
