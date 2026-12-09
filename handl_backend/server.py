@@ -1225,7 +1225,11 @@ loadTenants();
                 if not runtime.rate.allow(f"feedback:{self._client_key()}", 10, 3600):
                     self._send_json(429, {"error": "rate_limited", "message": "Too many feedback submissions."})
                     return
-                data = self._read_json()
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_request", "message": "Invalid or oversized body."})
+                    return
                 msg = " ".join((data.get("message") or "").split())[:1000]
                 user = " ".join(str(data.get("user") or "anonymous").split())[:80]
                 if not msg:
@@ -1551,7 +1555,14 @@ loadTenants();
                 return
 
             if self.path == "/integrations/register":
-                data = self._read_json()
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                if not data.get("id") or not data.get("name"):
+                    self._send_json(400, {"error": "invalid_request", "message": "id and name are required."})
+                    return
                 created = runtime.integrations.register_plugin(
                     data["id"],
                     data["name"],
