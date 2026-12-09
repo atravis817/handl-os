@@ -34,10 +34,13 @@ class EntitlementKillSwitch:
             self._tenants[row[0]] = SubscriptionStatus(row[0], bool(row[1]), row[2], row[3])
 
     def set_status(self, tenant_id: str, active: bool, plan: str = "pro", reason: str = "active") -> None:
-        self._tenants[tenant_id] = SubscriptionStatus(tenant_id, active, plan, reason)
+        tid = tenant_id.strip().lower()
+        if not tid:
+            return
+        self._tenants[tid] = SubscriptionStatus(tid, active, plan, reason)
         self._conn.execute(
             "INSERT OR REPLACE INTO tenants (tenant_id, active, plan, reason) VALUES (?, ?, ?, ?)",
-            (tenant_id, int(active), plan, reason),
+            (tid, int(active), plan, reason),
         )
         self._conn.commit()
 
