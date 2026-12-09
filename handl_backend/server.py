@@ -135,7 +135,8 @@ def create_handler(runtime: HandlRuntime):
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Handl OS" />
 <link rel="manifest" href="/manifest.json" />
-<link rel="apple-touch-icon" href="/icon.svg" />
+<link rel="apple-touch-icon" href="/logo.png" />
+<link rel="icon" type="image/png" href="/logo.png" />
 <title>Handl — Autonomous Sales OS</title>
 <style>
   :root {
@@ -205,12 +206,7 @@ def create_handler(runtime: HandlRuntime):
 <aside>
   <div>
     <div class="logo">
-    <svg width="24" height="24" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
-      <defs><linearGradient id="hg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs>
-      <rect width="128" height="128" rx="28" fill="url(#hg)"/>
-      <path d="M34 30v68h16V70h28v28h16V30H78v26H50V30H34z" fill="#ffffff"/>
-      <circle cx="94" cy="34" r="8" fill="#09090b"/>
-    </svg>
+    <img src="/logo.png" width="26" height="26" style="border-radius:6px;" alt="Handl OS" />
     Handl OS
   </div>
     <button class="nav-btn active" onclick="showTab('mission', this)">⚡ Mission Control</button>
@@ -1027,8 +1023,18 @@ refreshSessionState().then(() => {
                     "display": "standalone",
                     "background_color": "#09090b",
                     "theme_color": "#6366f1",
-                    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+                    "icons": [{"src": "/logo.png", "sizes": "256x256", "type": "image/png"}],
                 })
+                return
+            if self.path == "/logo.png":
+                logo_path = os.path.join(os.path.dirname(__file__), "handl_logo.png")
+                with open(logo_path, "rb") as f:
+                    png = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(png)))
+                self.end_headers()
+                self.wfile.write(png)
                 return
             if self.path == "/icon.svg":
                 svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="hg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs><rect width="128" height="128" rx="28" fill="url(#hg)"/><path d="M34 30v68h16V70h28v28h16V30H78v26H50V30H34z" fill="#ffffff"/><circle cx="94" cy="34" r="8" fill="#09090b"/></svg>'
