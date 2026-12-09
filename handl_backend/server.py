@@ -288,7 +288,7 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-queue" class="hidden">
     <div class="top">
-      <div><h1>Human Sign-Off Queue</h1><p>Select individual, multiple, or all drafts—or ask Relay to refine</p></div>
+      <div><h1>Sign-Off Queue</h1><p>Agent drafts land here. Open in Mail or ask Relay to refine.</p></div>
       <div style="display:flex;gap:8px;">
         <button class="btn btn-ghost" onclick="approveSelected()">Approve Selected</button>
         <button id="approveAllBtn" class="btn btn-green" onclick="approveAll()">Select All · Approve</button>
@@ -357,7 +357,13 @@ def create_handler(runtime: HandlRuntime):
       </div>
       <div id="minerRelayReply" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
     </div>
-    <div class="card"><div id="minerResults"><p style="color:var(--muted);font-size:13px;">Set parameters and click Mine &amp; Prompt Outreach.</p></div></div>
+    <div class="card"><div id="minerResults"><div class="empty-state" style="text-align:left;padding:14px 8px;">
+      <div class="row" style="opacity:0.45;pointer-events:none;border-style:dashed;margin-bottom:8px;">
+        <div><strong>Alex Rivera</strong> (SAMPLE-001)</div>
+        <div><span class="tag stall">Stage 4 · 45d dormant</span> <span class="tag ok">Outreach Queued</span></div>
+      </div>
+      <p style="margin:0;">Set parameters and click Mine &amp; Prompt Outreach.</p>
+    </div></div></div>
   </div>
 
   <div id="tab-voice" class="hidden">
@@ -369,6 +375,7 @@ def create_handler(runtime: HandlRuntime):
         </select>
         <label class="file-label">🎙️ Choose audio<input id="voiceFile" type="file" accept="audio/*" onchange="this.parentNode.childNodes[0].textContent = (this.files[0] ? '🎙️ ' + this.files[0].name : '🎙️ Choose audio'); updateVoiceCta()" /></label>
         <button class="btn" id="voiceUploadBtn" onclick="analyzeVoice()" disabled>🎙️ Upload &amp; Rate Appointment</button>
+        <p id="voiceHelper" style="flex-basis:100%;margin:6px 0 0;font-size:11px;color:var(--muted);">Pick an opportunity and an audio file to enable rating.</p>
       </div>
     </div>
     <div class="card" id="voiceResults"><p style="color:var(--muted);font-size:13px;">Upload an appointment clip to generate skill ratings and tactical tweaks.</p></div>
@@ -581,7 +588,13 @@ async function loadQueue() {
       </div>
       <div style="font-size:12px;line-height:1.45;">${esc(i.draft_text)}</div>
       ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button> <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button></div>` : `<div style="display:flex;gap:6px;"><a class="btn btn-sm" style="text-decoration:none;" href="mailto:?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
-    </div>`).join('') : '<p class="empty-state">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>';
+    </div>`).join('') : `<div class="empty-state" style="text-align:left;padding:14px 8px;">
+        <div class="row" style="opacity:0.45;pointer-events:none;border-style:dashed;margin-bottom:8px;">
+          <label><input type="checkbox" disabled /> SAMPLE-001 · stage4_followup</label>
+          <span class="tag">APPROVED</span>
+        </div>
+        <p style="margin:0;">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>
+      </div>`;
 }
 async function act(id, action) {
   if (requirePaywall()) return;
@@ -746,6 +759,8 @@ function updateVoiceCta() {
   const hasFile = (document.getElementById('voiceFile').files || []).length > 0;
   const hasOpp = !!document.getElementById('voiceOpp').value;
   btn.disabled = !(hasFile && hasOpp);
+  const helper = document.getElementById('voiceHelper');
+  if (helper) helper.textContent = btn.disabled ? 'Pick an opportunity and an audio file to enable rating.' : 'Ready to rate this appointment clip.';
 }
 async function analyzeVoice() {
   if (requirePaywall()) return;
