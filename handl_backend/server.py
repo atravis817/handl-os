@@ -288,7 +288,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
   <button id="installBtn" class="nav-btn hidden" onclick="installPwa()" style="margin-bottom:8px;">⬇️ Install App</button>
   <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
-    <span style="display:flex;align-items:center;gap:6px;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="subPillText">Not signed in</span></span>
+    <span onclick="document.getElementById('authModal').classList.remove('hidden')" title="Click to Sign In / Sign Up" style="display:flex;align-items:center;gap:6px;cursor:pointer;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="subPillText">Not signed in</span></span>
     <div style="display:flex;gap:4px;">
       <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
       <button class="btn btn-ghost btn-sm" title="Send Feedback to Antigravity" onclick="sendFeedback()">💬</button>
