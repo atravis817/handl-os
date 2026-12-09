@@ -305,6 +305,53 @@ class TestAuthFlows(HttpTestBase):
         self.assertIn(429, codes, f"per-email signup limit never fired: {codes}")
 
 
+    def test_override_code_is_bound_consumed_and_expiring(self) -> None:
+        code, res, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "bound-user@example.com", "active": False, "reason": "owner_override"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        ocode = res["override_code"]
+        code, _ = self.request_error(
+            "/auth/signup",
+            {"email": "wrong-user@example.com", "password": "password123", "override_code": ocode},
+        )
+        self.assertEqual(code, 403)
+        code, res, _ = self.request(
+            "/auth/signup",
+            {"email": "bound-user@example.com", "password": "password123", "override_code": ocode},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res.get("authenticated"))
+        code, _ = self.request_error(
+            "/auth/signup",
+            {"email": "bound-user2@example.com", "password": "password123", "override_code": ocode},
+        )
+        self.assertEqual(code, 403, "used or foreign code must be rejected")
+
+    def test_webhook_rejects_stale_timestamp(self) -> None:
+        body = {"type": "invoice.paid", "data": {"object": {"metadata": {"tenant_id": "old@example.com"}}}}
+        payload = json.dumps(body).encode("utf-8")
+        old_ts = str(int(time.time()) - 3600)
+        sig = _stripe_sig(STRIPE_SECRET, payload, old_ts)
+        code, res = self.request_error(
+            "/billing/webhook", body,
+            headers={"Stripe-Signature": f"t={old_ts},v1={sig}"},
+        )
+        self.assertEqual(code, 401)
+        self.assertEqual(res.get("error"), "stale_stripe_timestamp")
+
+    def test_feedback_rate_limit_and_sanitizing(self) -> None:
+        code, res, _ = self.request("/feedback", {"message": "line one\nline two", "user": "qa\nfake"})
+        self.assertEqual(code, 200)
+        codes = []
+        for i in range(12):
+            c, _ = self.request_error("/feedback", {"message": f"spam {i}"})
+            codes.append(c)
+        self.assertIn(429, codes)
+
+
 class TestAdminAuthz(HttpTestBase):
     def test_admin_endpoints_require_token(self) -> None:
         for path in ("/admin/tenants", "/admin/pending_signups"):
@@ -479,7 +526,7 @@ class TestBillingWebhook(HttpTestBase):
                 return self
             def __exit__(self, *a):
                 return False
-            def starttls(self):
+            def starttls(self, context=None):
                 sent["tls"] = True
             def login(self, user, password):
                 sent["login"] = user
