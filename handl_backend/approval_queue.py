@@ -42,6 +42,9 @@ class ApprovalQueue:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, tenant_id TEXT, item_id TEXT, action TEXT)"
         )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS feedback_tickets (id TEXT PRIMARY KEY, tenant_id TEXT, user TEXT, message TEXT, status TEXT, created_at TEXT, resolved_at TEXT)"
+        )
         self._conn.commit()
         self._items: Dict[str, QueueItem] = {}
         self.audit_log: List[Dict[str, str]] = []
@@ -100,6 +103,47 @@ class ApprovalQueue:
         return [
             entry for entry in self.audit_log if entry.get("tenant_id") == tenant_id
         ][:limit]
+
+    def create_feedback_ticket(self, tenant_id: str, user: str, message: str) -> Dict[str, str]:
+        ticket_id = str(uuid.uuid4())[:8]
+        created_at = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            "INSERT INTO feedback_tickets (id, tenant_id, user, message, status, created_at, resolved_at) VALUES (?, ?, ?, ?, 'open', ?, '')",
+            (ticket_id, tenant_id, user, message, created_at),
+        )
+        self._conn.commit()
+        self._log(tenant_id, ticket_id, f"FEEDBACK: {message}")
+        return {"id": ticket_id, "status": "open", "created_at": created_at}
+
+    def list_feedback_tickets(self, status: str = "") -> List[Dict[str, str]]:
+        if status:
+            rows = self._conn.execute(
+                "SELECT id, tenant_id, user, message, status, created_at, resolved_at FROM feedback_tickets WHERE status = ? ORDER BY created_at DESC LIMIT 200",
+                (status,),
+            )
+        else:
+            rows = self._conn.execute(
+                "SELECT id, tenant_id, user, message, status, created_at, resolved_at FROM feedback_tickets ORDER BY created_at DESC LIMIT 200"
+            )
+        return [
+            {
+                "id": r[0], "tenant_id": r[1], "user": r[2], "message": r[3],
+                "status": r[4], "created_at": r[5], "resolved_at": r[6],
+            }
+            for r in rows
+        ]
+
+    def resolve_feedback_ticket(self, ticket_id: str) -> Dict[str, str]:
+        resolved_at = datetime.now(timezone.utc).isoformat()
+        cur = self._conn.execute(
+            "UPDATE feedback_tickets SET status = 'resolved', resolved_at = ? WHERE id = ?",
+            (resolved_at, ticket_id),
+        )
+        self._conn.commit()
+        if cur.rowcount != 1:
+            raise KeyError(f"Feedback ticket '{ticket_id}' not found.")
+        self._log("", ticket_id, "FEEDBACK_RESOLVED")
+        return {"id": ticket_id, "status": "resolved", "resolved_at": resolved_at}
 
     def approve(self, tenant_id: str, item_id: str, autonomous: bool = False) -> QueueItem:
         item = self._get(tenant_id, item_id)
