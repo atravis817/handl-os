@@ -137,6 +137,22 @@ class ApprovalQueue:
         self._log(tenant_id, item.id, f"FOLLOWUP_SCHEDULED_TOUCH{touch}")
         return item
 
+    def purge_tenant(self, tenant_id: str) -> int:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return 0
+        # match either original or normalized forms
+        cur = self._conn.execute(
+            "DELETE FROM queue WHERE lower(trim(tenant_id)) = ?", (tid,)
+        )
+        self._conn.execute("DELETE FROM feedback_tickets WHERE lower(trim(tenant_id)) = ?", (tid,))
+        self._conn.commit()
+        for key in list(self._items.keys()):
+            item = self._items[key]
+            if (item.tenant_id or "").strip().lower() == tid:
+                del self._items[key]
+        return cur.rowcount
+
     def create_feedback_ticket(self, tenant_id: str, user: str, message: str) -> Dict[str, str]:
         ticket_id = str(uuid.uuid4())[:8]
         created_at = datetime.now(timezone.utc).isoformat()

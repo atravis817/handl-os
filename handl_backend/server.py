@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.2.2"
+HANDL_VERSION = "1.3.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -614,7 +614,16 @@ def create_handler(runtime: HandlRuntime):
       </select>
       <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
     </div>
-    <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2></div><div id="inAppTenants"><p class="empty-state">Sign in as Admin to view subscribers.</p></div></div>
+    <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2>
+      <div id="tenantBulkBar" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-sm btn-ghost" onclick="tenantBulk('info')">View info</button>
+        <button class="btn btn-sm btn-ghost" onclick="tenantBulk('suspend')">Suspend</button>
+        <button class="btn btn-sm btn-red" onclick="tenantBulk('delete')">Delete</button>
+        <span id="tenantSelCount" style="font-size:11px;color:var(--muted);">0 selected</span>
+      </div>
+    </div>
+    <div id="tenantInfoPanel" class="hidden" style="margin:0 0 10px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font-size:12px;color:var(--muted);"></div>
+    <div id="inAppTenants"><p class="empty-state">Sign in as Admin to view subscribers.</p></div></div>
   </div>
 </main>
 <img src="/logo.png" alt="" aria-hidden="true" style="position:fixed;bottom:16px;left:246px;width:28px;height:28px;border-radius:7px;opacity:0.18;pointer-events:none;z-index:5;" />
@@ -866,17 +875,63 @@ async function loadInAppTenants() {
     return;
   }
   const d = await readJson(r);
-  const tenants = d.tenants || [];
+  window.__tenants = d.tenants || [];
+  const tenants = window.__tenants;
   document.getElementById('inAppTenants').innerHTML = tenants.length ? tenants.map(t => `
-    <div class="row">
-      <div><strong>${esc(maskEmail(t.tenant_id))}</strong> <span style="font-size:11px;color:var(--muted);">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
-      <div style="display:flex;gap:6px;">
-        <button class="btn btn-sm btn-green ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="active">Active</button>
-        <button class="btn btn-sm ent-act" style="background:var(--accent);box-shadow:none;" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="owner_override">Override</button>
-        <button class="btn btn-sm ent-act" style="background:var(--amber);box-shadow:none;" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="past_due">Past Due</button>
-        <button class="btn btn-sm btn-red ent-act" data-tenant="${esc(t.tenant_id)}" data-active="false" data-reason="unpaid_subscription">Kill Switch</button>
-      </div>
+    <div class="row" style="align-items:center;">
+      <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;min-width:0;">
+        <input type="checkbox" class="tenant-check" value="${esc(t.tenant_id)}" onchange="updateTenantSelCount()" />
+        <span style="min-width:0;">
+          <strong>${esc(maskEmail(t.tenant_id))}</strong>
+          <span style="font-size:11px;color:var(--muted);"> (${esc(t.plan)} · ${esc(t.reason)}${t.has_login ? ' · login' : ''})</span>
+        </span>
+      </label>
+      <span class="tag ${t.active ? 'ok' : ''}">${t.active ? 'Active' : 'Off'}</span>
     </div>`).join('') : '<p class="empty-state">No subscribers yet.</p>';
+  updateTenantSelCount();
+}
+function selectedTenants() {
+  return Array.from(document.querySelectorAll('.tenant-check:checked')).map(el => el.value);
+}
+function updateTenantSelCount() {
+  const n = selectedTenants().length;
+  const el = document.getElementById('tenantSelCount');
+  if (el) el.textContent = n + ' selected';
+}
+async function tenantBulk(action) {
+  if (requirePaywall()) return;
+  const ids = selectedTenants();
+  if (!ids.length) { toast('Select at least one subscriber.', true); return; }
+  if (!inAppAdmTok) { toast('Sign in as Admin first.', true); return; }
+  const hdrs = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok};
+  if (action === 'info') {
+    const panel = document.getElementById('tenantInfoPanel');
+    const rows = (window.__tenants || []).filter(t => ids.includes(t.tenant_id));
+    panel.classList.remove('hidden');
+    panel.innerHTML = rows.map(t =>
+      `<div><strong>${esc(maskEmail(t.tenant_id))}</strong> · plan ${esc(t.plan)} · ${esc(t.reason)} · ${t.active ? 'active' : 'suspended'} · ${t.has_login ? 'has login' : 'no login'}</div>`
+    ).join('');
+    return;
+  }
+  if (action === 'suspend') {
+    await Promise.all(ids.map(tenant_id => fetch('/admin/entitlement', {
+      method: 'POST', headers: hdrs,
+      body: JSON.stringify({tenant_id, active: false, reason: 'unpaid_subscription'}),
+    })));
+    toast('Suspended ' + ids.length + ' subscriber(s).', false);
+    loadInAppTenants();
+    return;
+  }
+  if (action === 'delete') {
+    if (!confirm('Delete ' + ids.length + ' subscriber(s)? This removes login, queue, and entitlement. Cannot be undone.')) return;
+    const r = await fetch('/admin/tenant/delete', { method: 'POST', headers: hdrs, body: JSON.stringify({tenant_ids: ids}) });
+    const d = await readJson(r);
+    if (!r.ok) { toast(friendlyError(d, 'Delete failed.'), true); return; }
+    toast('Deleted ' + (d.deleted_count || 0) + ' subscriber(s).', false);
+    const panel = document.getElementById('tenantInfoPanel');
+    if (panel) panel.classList.add('hidden');
+    loadInAppTenants();
+  }
 }
 async function inAppSetEnt(tenant_id, active, reason) {
   if (requirePaywall()) return;
@@ -1658,7 +1713,10 @@ loadTenants();
                 if not self._require_admin():
                     self._send_unauthorized()
                     return
-                self._send_json(200, {"tenants": runtime.kill_switch.list_all()})
+                tenants = runtime.kill_switch.list_all()
+                for t in tenants:
+                    t["has_login"] = runtime.auth.get_user(t.get("tenant_id", "")) is not None
+                self._send_json(200, {"tenants": tenants})
                 return
             if self.path == "/admin/pending_signups":
                 if not self._require_admin():
@@ -2079,6 +2137,25 @@ loadTenants();
                     self._send_json(200, {"authenticated": True, "token": admin_token, "expires_in": 3600})
                 else:
                     self._send_json(401, {"error": "invalid_admin_credentials", "message": "Invalid admin credentials."})
+                return
+
+            if self.path == "/admin/tenant/delete":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                data = self._read_json()
+                ids = data.get("tenant_ids") or ([data.get("tenant_id")] if data.get("tenant_id") else [])
+                deleted = []
+                for raw in ids:
+                    tid = (raw or "").strip().lower()
+                    if not tid:
+                        continue
+                    runtime.auth.delete_user(tid)
+                    runtime.queue.purge_tenant(tid)
+                    if runtime.kill_switch.delete_tenant(tid):
+                        deleted.append(tid)
+                    runtime.queue._log("admin", tid, "TENANT_DELETED")
+                self._send_json(200, {"deleted": deleted, "deleted_count": len(deleted)})
                 return
 
             if self.path == "/admin/entitlement":

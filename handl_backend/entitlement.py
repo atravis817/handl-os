@@ -55,6 +55,18 @@ class EntitlementKillSwitch:
         if not status.active:
             raise PermissionError(f"KILL_SWITCH_ACTIVE: Tenant '{tenant_id}' blocked ({status.reason}).")
 
+    def delete_tenant(self, tenant_id: str) -> bool:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return False
+        existed = tid in self._tenants or self._conn.execute(
+            "SELECT 1 FROM tenants WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        self._tenants.pop(tid, None)
+        self._conn.execute("DELETE FROM tenants WHERE tenant_id = ?", (tid,))
+        self._conn.commit()
+        return bool(existed)
+
     def list_all(self) -> list:
         return [
             {"tenant_id": s.tenant_id, "active": s.active, "plan": s.plan, "reason": s.reason}

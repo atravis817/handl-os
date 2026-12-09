@@ -487,6 +487,19 @@ class TestAuthFlows(HttpTestBase):
 
 
 class TestAdminAuthz(HttpTestBase):
+    def test_admin_can_delete_tenant_end_to_end(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "doomed@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request(
+            "/admin/tenant/delete",
+            {"tenant_ids": ["doomed@example.com"]},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["deleted_count"], 1)
+        code, listing, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.assertFalse(any(t["tenant_id"] == "doomed@example.com" for t in listing["tenants"]))
+
     def test_admin_endpoints_require_token(self) -> None:
         for path in ("/admin/tenants", "/admin/pending_signups"):
             code, body = self.request_error(path, method="GET")
@@ -757,7 +770,7 @@ class TestStaticRoutes(HttpTestBase):
         code, raw, _ = self._raw_get("/")
         text = raw.decode("utf-8")
         self.assertIn("versionBar", text)
-        self.assertIn("v1.2.2", text)
+        self.assertIn("v" + body.get("version", ""), text)
 
     def test_server_header_is_generic(self) -> None:
         req = urllib.request.Request(self.url("/health"), method="GET")
