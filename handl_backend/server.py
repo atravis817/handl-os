@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.4.0"
+HANDL_VERSION = "1.5.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -321,6 +321,11 @@ def create_handler(runtime: HandlRuntime):
     </div>
     <div id="csvInput" class="hidden">
       <textarea id="csvInputBox" placeholder="Paste your Salesforce CSV export here (Opportunity ID, Opportunity Name, Stage, Days in Stage, Track C, Open Cases), then click Sync &amp; Run Pipeline again." oninput="document.getElementById('csvInput').dataset.filled='1'"></textarea>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+        <label class="file-label">📄 Choose CSV<input type="file" accept=".csv,text/csv" onchange="readCsvFile(this.files[0])" /></label>
+        <button class="btn btn-sm btn-ghost" onclick="exportPipelineCsv()">Export pipeline CSV</button>
+        <button class="btn btn-sm btn-ghost" onclick="exportQueueCsv()">Export queue CSV</button>
+      </div>
     </div>
 
     <div class="flow">
@@ -531,7 +536,12 @@ def create_handler(runtime: HandlRuntime):
   </div>
 
   <div id="tab-audit" class="hidden">
-    <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div></div>
+    <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span style="font-size:11px;color:var(--muted);">Retention: local SQLite + daily backup (14)</span>
+        <button class="btn btn-sm btn-ghost" onclick="exportAuditCsv()">Export audit CSV</button>
+      </div>
+    </div>
     <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
       <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
@@ -768,6 +778,7 @@ async function runTriage() {
     return;
   }
   const doFirst = data.do_first || [];
+  window.__doFirst = doFirst;
   document.getElementById('kTotal').textContent = data.total_opportunities;
   document.getElementById('kDoFirst').textContent = data.do_first_count;
   document.getElementById('oppList').innerHTML = doFirst.length ? doFirst.map(o => `
@@ -781,10 +792,53 @@ async function runTriage() {
   toast(`Triaged ${data.total_opportunities} rows. ${data.do_first_count} need attention today.`, false);
   loadQueue();
 }
+function downloadCsv(filename, rows) {
+  const csv = rows.map(r => r.map(v => {
+    const t = String(v == null ? '' : v).replace(/"/g, '""');
+    return /[",\n]/.test(t) ? '"' + t + '"' : t;
+  }).join(',')).join('\n');
+  const blob = new Blob([csv], {type: 'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function readCsvFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const box = document.getElementById('csvInputBox');
+    box.value = reader.result;
+    document.getElementById('csvInput').dataset.filled = '1';
+    toast('Loaded ' + file.name + '. Click Sync & Run Pipeline.', false);
+  };
+  reader.readAsText(file);
+}
+function exportPipelineCsv() {
+  const rows = [['Opportunity ID', 'Name', 'Stage', 'Reasons', 'Health Score', 'Health Band']];
+  (window.__doFirst || []).forEach(o => rows.push([
+    o.opportunity_id, o.name, o.stage, (o.reasons || []).join(' | '), o.health_score || '', o.health_band || '',
+  ]));
+  downloadCsv('handl-pipeline.csv', rows);
+}
+function exportQueueCsv() {
+  const rows = [['ID', 'Opportunity', 'Task Type', 'Status', 'Draft']];
+  (window.__queueItems || []).forEach(i => rows.push([
+    i.id, i.opportunity_id, i.task_type, i.status, i.draft_text,
+  ]));
+  downloadCsv('handl-queue.csv', rows);
+}
+function exportAuditCsv() {
+  const rows = [['Timestamp', 'Item ID', 'Action']];
+  (window.__auditLog || []).forEach(l => rows.push([l.timestamp, l.item_id, l.action]));
+  downloadCsv('handl-audit.csv', rows);
+}
 async function loadAudit() {
   const res = await fetch('/audit');
   const data = await readJson(res);
   const log = res.ok ? (data.log || []) : [];
+  window.__auditLog = log;
   document.getElementById('auditTable').innerHTML = log.length ? log.map(l => `
     <tr><td style="color:var(--muted);">${esc(l.timestamp)}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No audit events yet. Actions will appear here as they happen.</td></tr>';
 }
@@ -792,6 +846,7 @@ async function loadQueue() {
   const res = await fetch('/queue');
   const data = await readJson(res);
   const items = res.ok ? (data.items || []) : [];
+  window.__queueItems = items;
   const pending = items.filter(i => i.status === 'PENDING_APPROVAL');
   document.getElementById('kPending').textContent = pending.length;
   document.getElementById('kApproved').textContent = items.filter(i => i.status === 'APPROVED').length;

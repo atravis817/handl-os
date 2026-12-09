@@ -786,6 +786,8 @@ class TestStaticRoutes(HttpTestBase):
         code, raw, _ = self._raw_get("/")
         text = raw.decode("utf-8")
         self.assertIn("versionBar", text)
+        self.assertIn("exportAuditCsv", text)
+        self.assertIn("readCsvFile", text)
         self.assertIn("v" + body.get("version", ""), text)
 
     def test_server_header_is_generic(self) -> None:
