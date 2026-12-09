@@ -26,6 +26,11 @@ from triage import mine_opportunities, triage_pipeline_csv
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 
 
+def ct_eq(a: str, b: str) -> bool:
+    """Constant-time string compare that does not crash on non-ASCII input."""
+    return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
+
+
 def checkout_url_for(email: str) -> str:
     """Payment Link with the payer's email prefilled so the webhook can resolve the tenant."""
     sep = "&" if "?" in CHECKOUT_URL else "?"
@@ -117,6 +122,7 @@ class HandlRuntime:
         self.integrations = IntegrationManager()
         self.override_codes: Dict[str, str] = {}
         self.pipelines: Dict[str, str] = {}
+        self.last_brief: Dict[str, Dict[str, int]] = {}
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
         self.admin_sessions: Dict[str, float] = {}
         self.rate = RateLimiter()
@@ -272,7 +278,7 @@ def create_handler(runtime: HandlRuntime):
         </div>
         <span style="font-size:11px;color:var(--muted);">Deterministic Rules</span>
       </div>
-      <div id="oppList"></div>
+      <div id="oppList"><p class="empty-state">Run Sync &amp; Run Pipeline to surface Stage-4 stalls, Track C gaps, and open cases.</p></div>
     </div>
   </div>
 
@@ -318,7 +324,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="card">
       <table>
         <thead><tr><th>Opportunity</th><th>Stage</th><th>Flags / Status</th></tr></thead>
-        <tbody id="fullPipelineTable"></tbody>
+        <tbody id="fullPipelineTable"><tr><td colspan="3" class="empty-state">No pipeline loaded yet. Run Sync &amp; Run Pipeline to populate stages.</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -354,11 +360,11 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Voice Coaching &amp; Appointment Review</h1><p>Upload sales appointment audio, tie it to an opportunity, and get AI tactic ratings</p></div></div>
     <div class="card" style="margin-bottom:18px;">
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-        <select id="voiceOpp" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
+        <select id="voiceOpp" onchange="updateVoiceCta()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
           <option value="">Connect CRM &amp; Sync Pipeline to load appointments</option>
         </select>
-        <label class="file-label">🎙️ Choose audio<input id="voiceFile" type="file" accept="audio/*" onchange="this.parentNode.childNodes[0].textContent = (this.files[0] ? '🎙️ ' + this.files[0].name : '🎙️ Choose audio')" /></label>
-        <button class="btn" onclick="analyzeVoice()">🎙️ Upload &amp; Rate Appointment</button>
+        <label class="file-label">🎙️ Choose audio<input id="voiceFile" type="file" accept="audio/*" onchange="this.parentNode.childNodes[0].textContent = (this.files[0] ? '🎙️ ' + this.files[0].name : '🎙️ Choose audio'); updateVoiceCta()" /></label>
+        <button class="btn" id="voiceUploadBtn" onclick="analyzeVoice()" disabled>🎙️ Upload &amp; Rate Appointment</button>
       </div>
     </div>
     <div class="card" id="voiceResults"><p style="color:var(--muted);font-size:13px;">Upload an appointment clip to generate skill ratings and tactical tweaks.</p></div>
@@ -709,6 +715,12 @@ async function askMinerRelay() {
   const data = await readJson(res);
   document.getElementById('minerRelayReply').innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
 }
+function updateVoiceCta() {
+  const btn = document.getElementById('voiceUploadBtn');
+  const hasFile = (document.getElementById('voiceFile').files || []).length > 0;
+  const hasOpp = !!document.getElementById('voiceOpp').value;
+  btn.disabled = !(hasFile && hasOpp);
+}
 async function analyzeVoice() {
   const opp = document.getElementById('voiceOpp').value;
   const fileEl = document.getElementById('voiceFile');
@@ -834,6 +846,14 @@ async function refreshSessionState() {
   }
   signOutBtn.classList.toggle('hidden', !signedIn);
   updateAdminPanels();
+  try {
+    const sumRes = await fetch('/triage/summary');
+    const sum = await readJson(sumRes);
+    if (sumRes.ok) {
+      document.getElementById('kTotal').textContent = sum.total_opportunities || 0;
+      document.getElementById('kDoFirst').textContent = sum.do_first_count || 0;
+    }
+  } catch (e) {}
   loadQueue();
   loadPlugins();
 }
@@ -951,13 +971,16 @@ refreshSessionState().then(() => {
             if not raw or "." not in raw:
                 return ""
             session_id, sig = raw.rsplit(".", 1)
-            if not hmac.compare_digest(sig, self._sign(session_id)):
+            if not ct_eq(sig, self._sign(session_id)):
                 return ""
             return runtime.auth.get_session_email(session_id)
 
         def _session_id(self) -> str:
             raw = self._cookie_value("handl_session")
-            return raw.split(".", 1)[0] if raw and "." in raw else ""
+            if not raw or "." not in raw:
+                return ""
+            session_id, sig = raw.rsplit(".", 1)
+            return session_id if ct_eq(sig, self._sign(session_id)) else ""
 
         def _tenant(self) -> str:
             return self._session_user()
@@ -981,7 +1004,7 @@ refreshSessionState().then(() => {
             token = header[len("Bearer "):]
             if not runtime.config.admin_token:
                 return False
-            if hmac.compare_digest(token, runtime.config.admin_token):
+            if ct_eq(token, runtime.config.admin_token):
                 return True
             expiry = runtime.admin_sessions.get(token)
             if expiry and expiry > time.time():
@@ -1208,6 +1231,10 @@ loadTenants();
             if self.path == "/audit":
                 self._send_json(200, {"log": runtime.queue.list_audit(tenant)})
                 return
+            if self.path == "/triage/summary":
+                brief = runtime.last_brief.get(tenant, {"total_opportunities": 0, "do_first_count": 0})
+                self._send_json(200, brief)
+                return
             if self.path == "/mail/intake":
                 if not runtime.config.allow_mail_intake:
                     self._send_json(404, {"error": "not_found"})
@@ -1264,7 +1291,7 @@ loadTenants();
                     return
                 entry = runtime.override_codes.get(override_code)
                 bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == email
-                is_override = bool(override_code and hmac.compare_digest(override_code, runtime.config.admin_token)) or bound_ok
+                is_override = bool(override_code and ct_eq(override_code, runtime.config.admin_token)) or bound_ok
                 if override_code and not is_override:
                     self._send_json(403, {"error": "invalid_override_code", "message": "That override code is not valid."})
                     return
@@ -1442,8 +1469,8 @@ loadTenants();
                 if not runtime.config.admin_token or not runtime.config.admin_password:
                     self._send_json(401, {"error": "admin_not_configured"})
                     return
-                email_ok = hmac.compare_digest(email, runtime.config.admin_email.lower())
-                pass_ok = hmac.compare_digest(pw, runtime.config.admin_password)
+                email_ok = ct_eq(email, runtime.config.admin_email.lower())
+                pass_ok = ct_eq(pw, runtime.config.admin_password)
                 if email_ok and pass_ok:
                     admin_token = secrets.token_urlsafe(32)
                     runtime.admin_sessions[admin_token] = time.time() + 3600
@@ -1555,6 +1582,9 @@ loadTenants();
                 return
 
             if self.path == "/integrations/register":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
                 try:
                     data = self._read_json()
                 except ValueError:
@@ -1658,6 +1688,10 @@ loadTenants();
                 runtime.pipelines[tenant] = csv_str
                 brief = triage_pipeline_csv(csv_str)
                 runtime.synced_opps[tenant] = brief["do_first"]
+                runtime.last_brief[tenant] = {
+                    "total_opportunities": brief["total_opportunities"],
+                    "do_first_count": brief["do_first_count"],
+                }
                 lang = data.get("language", "en")
                 # Autonomously route diverse pipeline flags to appropriate agentic workflows
                 for opp in brief["do_first"]:
