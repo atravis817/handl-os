@@ -470,6 +470,19 @@ class TestAuthFlows(HttpTestBase):
         draft = adapter.generate_draft("track_c_bill", {"customer_name": "Sam"}, "en")
         self.assertIn("subject to site survey", draft.lower())
 
+    def test_oauth_catalog_and_start_flow(self) -> None:
+        cookie = self._login_fresh("oauth@example.com")
+        code, res, _ = self.request("/oauth/providers", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(res["total"], 20)
+        ids = {p["id"] for p in res["providers"]}
+        self.assertIn("salesforce", ids)
+        self.assertIn("hubspot", ids)
+        self.assertIn("google", ids)
+        self.assertIn("microsoft", ids)
+        code, body = self.request_error("/oauth/start/salesforce", method="GET", headers={"Cookie": cookie})
+        self.assertIn(code, (400, 401))
+
     def test_connection_health_flags_stale_sessions(self) -> None:
         cookie = self._login_fresh("health@example.com")
         code, res, _ = self.request(
