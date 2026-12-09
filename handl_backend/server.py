@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import smtplib
+import ssl
 import sys
 import time
 from email.message import EmailMessage
@@ -78,6 +79,8 @@ class HandlConfig:
             raise SystemExit(
                 "Refusing to start: missing or default secret(s): " + ", ".join(missing)
             )
+        if self.dev_mode:
+            print("WARNING: HANDL_DEV_MODE=1 - verification codes are returned to clients. Never run this in production.")
 
     @property
     def secure_cookies(self) -> bool:
@@ -909,8 +912,12 @@ refreshSessionState().then(() => {
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.end_headers()
 
+        MAX_BODY_BYTES = 2 * 1024 * 1024
+
         def _read_json(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
+            if length > self.MAX_BODY_BYTES:
+                raise ValueError("body_too_large")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 data = json.loads(raw.decode("utf-8"))
@@ -999,7 +1006,7 @@ refreshSessionState().then(() => {
                     msg.set_content(f"Your Handl OS verification code is: {code}\n\nIt expires in 15 minutes.")
                     port = int(os.environ.get("HANDL_SMTP_PORT", "587"))
                     with smtplib.SMTP(smtp_host, port, timeout=15) as smtp:
-                        smtp.starttls()
+                        smtp.starttls(context=ssl.create_default_context())
                         user = os.environ.get("HANDL_SMTP_USER", "")
                         if user:
                             smtp.login(user, os.environ.get("HANDL_SMTP_PASSWORD", ""))
@@ -1215,11 +1222,16 @@ loadTenants();
                 return
             tenant = self._tenant()
             if self.path == "/feedback":
+                if not runtime.rate.allow(f"feedback:{self._client_key()}", 10, 3600):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many feedback submissions."})
+                    return
                 data = self._read_json()
-                msg = (data.get("message") or "").strip()
-                user = data.get("user", "anonymous")
+                msg = " ".join((data.get("message") or "").split())[:1000]
+                user = " ".join(str(data.get("user") or "anonymous").split())[:80]
+                if not msg:
+                    self._send_json(400, {"error": "invalid_request", "message": "message is required."})
+                    return
                 runtime.queue._log(tenant, user, f"FEEDBACK: {msg}")
-                print(f"[ANTIGRAVITY_FEEDBACK] from={user} msg={msg}")
                 self._send_json(200, {"received": True})
                 return
 
@@ -1246,12 +1258,14 @@ loadTenants();
                 if runtime.auth.get_user(email) is not None:
                     self._send_json(409, {"error": "email_already_registered", "message": "That email already has an account. Sign in instead."})
                     return
-                is_override = bool(override_code and hmac.compare_digest(override_code, runtime.config.admin_token)) or (
-                    override_code in runtime.override_codes
-                )
+                entry = runtime.override_codes.get(override_code)
+                bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == email
+                is_override = bool(override_code and hmac.compare_digest(override_code, runtime.config.admin_token)) or bound_ok
                 if override_code and not is_override:
                     self._send_json(403, {"error": "invalid_override_code", "message": "That override code is not valid."})
                     return
+                if bound_ok:
+                    del runtime.override_codes[override_code]
                 runtime.auth.create_user(email, password)
                 if is_override:
                     runtime.kill_switch.set_status(email, True, "pro", "owner_override")
@@ -1356,7 +1370,16 @@ loadTenants();
                     if "=" in chunk:
                         k, v = chunk.split("=", 1)
                         parts[k.strip()] = v.strip()
-                signed_payload = f"{parts.get('t', '')}.".encode("utf-8") + raw_bytes
+                ts_raw = parts.get("t", "")
+                try:
+                    ts_val = int(ts_raw)
+                except ValueError:
+                    self._send_json(401, {"error": "invalid_stripe_signature"})
+                    return
+                if abs(time.time() - ts_val) > 300:
+                    self._send_json(401, {"error": "stale_stripe_timestamp"})
+                    return
+                signed_payload = f"{ts_raw}.".encode("utf-8") + raw_bytes
                 expected = hmac.new(runtime.config.stripe_webhook_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
                 if not expected or not hmac.compare_digest(expected, parts.get("v1", "")):
                     self._send_json(401, {"error": "invalid_stripe_signature"})
@@ -1443,8 +1466,8 @@ loadTenants();
                 )
                 resp = {"status": "updated"}
                 if reason == "owner_override":
-                    code = "HNDL-" + secrets.token_urlsafe(6).upper()[:8]
-                    runtime.override_codes[code] = tid
+                    code = "HNDL-" + secrets.token_urlsafe(8).upper()[:12]
+                    runtime.override_codes[code] = {"email": tid.lower(), "expires_at": time.time() + 86400}
                     resp["override_code"] = code
                 runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}")
                 self._send_json(200, resp)
@@ -1554,7 +1577,7 @@ loadTenants();
 
             if self.path == "/ai/context":
                 self._send_json(200, {
-                    "model": runtime.model_config,
+                    "model": runtime.tenant_model_config(tenant),
                     "connected_plugins": [p for p in runtime.integrations.list_plugins() if p["connected"]],
                 })
                 return
