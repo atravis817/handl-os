@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.2.1"
+HANDL_VERSION = "1.2.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -330,6 +330,18 @@ def create_handler(runtime: HandlRuntime):
       <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
 
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card">
       <div class="card-head">
         <div>
@@ -350,6 +362,18 @@ def create_handler(runtime: HandlRuntime):
         <button id="approveAllBtn" class="btn btn-green" onclick="approveAll()">Select All · Approve</button>
       </div>
     </div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card">
       <div class="card-head"><h2>Pending &amp; Approved Drafts</h2><span style="font-size:11px;color:var(--muted);">Agent-autonomous · Disclaimer Lock ON</span></div>
       <div id="queueBox"></div>
@@ -358,6 +382,18 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-relay" class="hidden">
     <div class="top"><div><h1>Relay · Authoritative Helper</h1><p>Grounded in live pipeline, compliance rules &amp; local email context</p></div></div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card">
       <div style="display:flex;gap:8px;">
         <input id="helperInput" type="text" placeholder="Ask Relay or search email context (e.g. 'email: Alex Rivera', 'What is stuck in Stage 4?')" style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;" />
@@ -392,6 +428,18 @@ def create_handler(runtime: HandlRuntime):
         <option value="DISCONNECTED">Disconnected</option>
       </select>
     </div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card">
       <table>
         <thead><tr><th>System</th><th>Category</th><th>Auth Mode</th><th>Retention</th><th>Status</th><th>Action</th></tr></thead>
@@ -402,6 +450,18 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-pipeline" class="hidden">
     <div class="top"><div><h1>Pipeline &amp; All Stages</h1><p>Full lifecycle visibility from Appointment Set through PTO</p></div></div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card">
       <table>
         <thead><tr><th>Opportunity</th><th>Stage</th><th>Flags / Status</th></tr></thead>
@@ -434,6 +494,18 @@ def create_handler(runtime: HandlRuntime):
       </div>
       <div id="minerRelayReply" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
     </div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card"><div id="minerResults"><div class="empty-state" style="text-align:left;padding:14px 8px;">
       <div class="row" style="opacity:0.45;pointer-events:none;border-style:dashed;margin-bottom:8px;">
         <div><strong>Alex Rivera</strong> (SAMPLE-001)</div>
@@ -460,6 +532,18 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-audit" class="hidden">
     <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div></div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card">
       <table>
         <thead><tr><th>Timestamp</th><th>Item ID</th><th>Action</th></tr></thead>
@@ -470,6 +554,18 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-account" class="hidden">
     <div class="top"><div><h1>Account, Logins &amp; Subscription</h1><p>Manage workspace access and backend kill switch</p></div></div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
     <div class="card">
       <div class="row">
         <div><strong>Handl Pro — Single Paid Plan</strong><br><span style="font-size:12px;color:var(--muted);">$49/month · Full Autonomous Pipeline, Relay, Voice Coaching &amp; Vault</span></div>
@@ -505,6 +601,18 @@ def create_handler(runtime: HandlRuntime):
     <div class="card admin-only hidden" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="inAppNewTenant" type="text" placeholder="New Subscriber ID" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
       <button class="btn btn-sm" onclick="inAppSetEnt(document.getElementById('inAppNewTenant').value, true, 'active')">+ Add Subscriber</button>
+    </div>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
+      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+        <option value="Custom">Custom</option>
+        <option value="CRM">CRM</option>
+        <option value="Design & Proposals">Design &amp; Proposals</option>
+        <option value="Financing">Financing</option>
+        <option value="Email">Email</option>
+      </select>
+      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
     </div>
     <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2></div><div id="inAppTenants"><p class="empty-state">Sign in as Admin to view subscribers.</p></div></div>
   </div>
@@ -873,6 +981,27 @@ function skipAiKey() {
   toast('Using built-in templates until you connect an AI.', false);
 }
 let pendingPluginId = null;
+async function addCustomPlugin() {
+  const name = document.getElementById('customAppName').value.trim();
+  const portal_url = document.getElementById('customAppUrl').value.trim();
+  const category = document.getElementById('customAppCat').value;
+  if (!name || !portal_url) { toast('Enter both App Name and Portal URL.', true); return; }
+  const id = 'custom_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 24);
+  const res = await fetch('/integrations/connect_custom', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id, name, portal_url, category})
+  });
+  if (!res.ok) { toast('Sign in first to add a custom app.', true); return; }
+  document.getElementById('customAppName').value = '';
+  document.getElementById('customAppUrl').value = '';
+  await loadPlugins();
+  pendingPluginId = id;
+  document.getElementById('subBrowserTitle').textContent = `Connect ${name} · Retain Session`;
+  document.getElementById('subBrowserUrl').value = portal_url;
+  document.getElementById('subBrowserLink').href = portal_url;
+  document.getElementById('subBrowserModal').classList.remove('hidden');
+}
 async function togglePlugin(id, connected) {
   if (connected) {
     const res = await fetch('/integrations/browser_login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id}) });
@@ -2087,6 +2216,20 @@ loadTenants();
                 else:
                     ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
                 self._send_json(200, {"answer": ans})
+                return
+
+            if self.path == "/integrations/connect_custom":
+                data = self._read_json()
+                pid = (data.get("id") or "").strip()
+                name = (data.get("name") or "").strip()
+                category = (data.get("category") or "Custom").strip()
+                if not pid or not name:
+                    self._send_json(400, {"error": "name_required"})
+                    return
+                created = runtime.integrations.register_plugin(
+                    pid, name, category, "In-Browser SSO (Always Connected)", 365, tenant
+                )
+                self._send_json(200, created)
                 return
 
             if self.path == "/integrations/register":
