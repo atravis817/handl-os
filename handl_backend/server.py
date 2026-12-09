@@ -292,7 +292,7 @@ def create_handler(runtime: HandlRuntime):
       </div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>Pending &amp; Approved Drafts</h2><span style="font-size:11px;color:var(--muted);">Disclaimer Lock ON</span></div>
+      <div class="card-head"><h2>Pending &amp; Approved Drafts</h2><span style="font-size:11px;color:var(--muted);">Agent-autonomous · Disclaimer Lock ON</span></div>
       <div id="queueBox"></div>
     </div>
   </div>
@@ -862,7 +862,7 @@ const TOUR_STEPS = [
   { tab: 'plugins', idx: 6, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on Salesforce (Trinity Org) and Outlook using the 2-step Guided Portal Connect.' },
   { tab: 'mission', idx: 0, title: '2. Select & Sign Into Your AI', body: 'Pick your AI provider (OpenAI, Anthropic, Gemini, Grok) in the top bar of Pipeline Command to power Relay, drafting, and coaching.' },
   { tab: 'mission', idx: 0, title: '3. Sync & Run Pipeline', body: 'Click ⚡ Sync & Run Pipeline to ingest your live Salesforce data and surface Stage-4 >14d stalls, Track C gaps, and Open Cases.' },
-  { tab: 'queue', idx: 1, title: '4. Review & Approve Outreach', body: 'In Sign-Off Queue, review AI-drafted messages (Disclaimer Lock ON), select individual or all items, and click Open in Mail.' },
+  { tab: 'queue', idx: 1, title: '4. Review & Approve Outreach', body: 'Triage drafts are handled autonomously (Disclaimer Lock ON). Open the Sign-Off Queue to review anything held back or to open approved drafts in Mail.' },
   { tab: 'voice', idx: 5, title: '5. Mine Leads & Coach Calls', body: 'Use Opportunity Miner for dormant leads, and Voice Coaching to upload appointment clips for AI ratings and tactical tweaks.' }
 ];
 let tourIdx = 0;
@@ -1764,7 +1764,7 @@ loadTenants();
                 lang = data.get("language", "en")
                 for opp in res["mined"]:
                     draft = runtime.model.generate_draft("proposal_recap", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue(tenant, opp["opportunity_id"], "miner_reengagement", draft)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "miner_reengagement", draft)
                 self._send_json(200, res)
                 return
 
@@ -1795,7 +1795,7 @@ loadTenants();
                         {"customer_name": opp["name"]},
                         language=lang,
                     )
-                    runtime.queue.enqueue(tenant, opp["opportunity_id"], task_type, draft)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
                 self._send_json(200, brief)
                 return
 
