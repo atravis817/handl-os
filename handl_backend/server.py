@@ -396,7 +396,7 @@ def create_handler(runtime: HandlRuntime):
         <span class="tag ok">Armed &amp; Verified</span>
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn" onclick="window.open('https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
+        <button class="btn" onclick="window.open(window.__checkoutUrl || 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
         <button class="btn btn-ghost" onclick="showTab('owner', document.querySelectorAll('.nav-btn')[9])">Manage Subscription (Command Center)</button>
       </div>
     </div>
@@ -510,6 +510,7 @@ function showTab(tab, el) {
   if (tab === 'owner') loadInAppTenants();
 }
 async function runTriage() {
+  if (requirePaywall()) return;
   const plugRes = await fetch('/integrations');
   const plugData = await readJson(plugRes);
   const plugins = plugData.plugins || [];
@@ -574,12 +575,14 @@ async function loadQueue() {
     </div>`).join('') : '<p class="empty-state">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>';
 }
 async function act(id, action) {
+  if (requirePaywall()) return;
   const res = await fetch(`/queue/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
   const data = await readJson(res);
   if (!res.ok) toast(friendlyError(data, 'Could not update that draft.'), true);
   loadQueue();
 }
 async function approveAll() {
+  if (requirePaywall()) return;
   const count = parseInt(document.getElementById('kPending').textContent || '0', 10);
   if (!count) { toast('There are no pending drafts to approve.', true); return; }
   if (!confirm(`Approve all ${count} pending draft(s)? Each keeps its mandatory disclaimer.`)) return;
@@ -590,6 +593,7 @@ async function approveAll() {
   loadQueue();
 }
 async function approveSelected() {
+  if (requirePaywall()) return;
   const ids = Array.from(document.querySelectorAll('.q-check:checked')).map(el => el.value);
   if (!ids.length) { toast('Select at least one draft first.', true); return; }
   if (!confirm(`Approve ${ids.length} selected draft(s)?`)) return;
@@ -620,6 +624,7 @@ function updateAdminPanels() {
   document.querySelectorAll('.admin-gate').forEach(el => el.classList.toggle('hidden', !!inAppAdmTok));
 }
 async function inAppAdminLogin() {
+  if (requirePaywall()) return;
   const email = document.getElementById('inAppAdmEmail').value.trim();
   const password = document.getElementById('inAppAdmPass').value;
   const r = await fetch('/admin/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password}) });
@@ -651,6 +656,7 @@ async function loadInAppTenants() {
     </div>`).join('') : '<p class="empty-state">No subscribers yet.</p>';
 }
 async function inAppSetEnt(tenant_id, active, reason) {
+  if (requirePaywall()) return;
   if (!tenant_id) return;
   if (!inAppAdmTok) { toast('Sign in as Admin first.', true); return; }
   const hdrs = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok};
@@ -719,6 +725,7 @@ async function confirmSubBrowser() {
   loadPlugins();
 }
 async function askMinerRelay() {
+  if (requirePaywall()) return;
   const q = document.getElementById('minerRelayInput').value.trim();
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: 'email ' + q}) });
@@ -732,6 +739,7 @@ function updateVoiceCta() {
   btn.disabled = !(hasFile && hasOpp);
 }
 async function analyzeVoice() {
+  if (requirePaywall()) return;
   const opp = document.getElementById('voiceOpp').value;
   const fileEl = document.getElementById('voiceFile');
   const file = fileEl.files.length ? fileEl.files[0] : null;
@@ -748,6 +756,7 @@ async function analyzeVoice() {
     <div style="font-size:13px;line-height:1.5;margin-top:8px;"><strong>Development Notes:</strong> ${esc(data.notes)}<br><strong>Next Tactic:</strong> ${esc(data.tweak)}</div>`;
 }
 async function askHelper() {
+  if (requirePaywall()) return;
   const q = document.getElementById('helperInput').value.trim();
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
@@ -755,6 +764,7 @@ async function askHelper() {
   document.getElementById('helperReply').innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
 }
 async function runMiner() {
+  if (requirePaywall()) return;
   const csvBox = document.getElementById('minerCsvInput');
   const csv = (csvBox ? csvBox.value.trim() : '');
   const min_days = parseInt(document.getElementById('mineDays').value || '14', 10);
@@ -781,8 +791,21 @@ async function signIn() {
   if (!r.ok) { toast(friendlyError(d, 'Could not sign in.'), true); return; }
   localStorage.setItem('handl_user', email);
   document.getElementById('authModal').classList.add('hidden');
+  if (d.checkout_url) window.__checkoutUrl = d.checkout_url;
   await refreshSessionState();
-  if (!localStorage.getItem('handl_tour_done')) startTour();
+  if (d.active) {
+    if (!localStorage.getItem('handl_tour_done')) startTour();
+  } else {
+    toast(d.message || 'Browse mode. Complete checkout to unlock Pro actions.', false);
+    if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
+  }
+}
+function requirePaywall() {
+  if (window.__handlActive !== false) return false;
+  toast('Complete checkout to unlock Handl Pro.', false);
+  if (window.__checkoutUrl) window.open(window.__checkoutUrl, '_blank', 'noopener');
+  else showTab('account', document.querySelectorAll('.nav-btn')[8]);
+  return true;
 }
 async function signUp() {
   const email = document.getElementById('loginEmail').value.trim();
@@ -796,23 +819,16 @@ async function signUp() {
     toast(friendlyError(d, 'Sign up failed.'), true);
     return;
   }
-  if (d.authenticated) {
-    localStorage.setItem('handl_user', email);
-    document.getElementById('authModal').classList.add('hidden');
-    await refreshSessionState();
+  localStorage.setItem('handl_user', email);
+  document.getElementById('authModal').classList.add('hidden');
+  if (d.checkout_url) window.__checkoutUrl = d.checkout_url;
+  await refreshSessionState();
+  if (d.active) {
     toast('Account activated with your override code.', false);
     return;
   }
-  document.getElementById('verifyCode').classList.remove('hidden');
-  document.getElementById('verifyBtn').classList.remove('hidden');
-  document.getElementById('signUpBtn').classList.add('hidden');
-  if (d.dev_code) {
-    toast('Dev mode: your verification code is ' + d.dev_code, false);
-  } else if (d.delivery === 'email') {
-    toast('6-digit verification code sent to ' + maskEmail(email) + '. Enter it to continue.', false);
-  } else {
-    toast('Account created. Your verification code will be provided by the workspace owner.', false);
-  }
+  toast(d.message || 'You are in. Complete checkout to unlock Pro actions.', false);
+  if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
 }
 async function verifyEmail() {
   const email = document.getElementById('loginEmail').value.trim();
@@ -822,7 +838,7 @@ async function verifyEmail() {
   if (!r.ok) { toast(friendlyError(d, 'That code is not valid.'), true); return; }
   document.getElementById('verifyBtn').textContent = 'Verified ✓';
   document.getElementById('verifyBtn').disabled = true;
-  toast('Email verified. Complete checkout to activate, then sign in.', false);
+  toast('Email verified. Complete checkout to unlock Pro.', false);
   if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
 }
 async function signOut() {
@@ -841,6 +857,7 @@ async function refreshSessionState() {
   const res = await fetch('/billing/status');
   const st = await readJson(res);
   const signedIn = !!localStorage.getItem('handl_user') && res.ok && !!st.tenant_id;
+  window.__handlActive = !!(signedIn && st.active);
   const pill = document.getElementById('subPill');
   const pillText = document.getElementById('subPillText');
   const signOutBtn = document.getElementById('signOutBtn');
@@ -896,6 +913,8 @@ function setupNavToggle() {
   if (!toggle || !aside) return;
   toggle.addEventListener('click', () => aside.classList.toggle('open'));
 }
+window.__checkoutUrl = 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00';
+window.__handlActive = null;
 if (!localStorage.getItem('handl_user')) {
   document.getElementById('authModal').classList.remove('hidden');
 }
@@ -1472,16 +1491,26 @@ loadTenants();
                     runtime.kill_switch.set_status(email, True, "pro", "owner_override")
                     runtime.queue._log(email, email, "USER_SIGNUP_OVERRIDE")
                     session_id = runtime.auth.create_session(email)
-                    self._send_json(200, {"authenticated": True, "email": email, "override": True}, {"Set-Cookie": self._set_session_cookie(session_id)})
+                    self._send_json(200, {"authenticated": True, "email": email, "override": True, "active": True}, {"Set-Cookie": self._set_session_cookie(session_id)})
                     return
-                runtime.kill_switch.set_status(email, False, "pro", "pending_verification")
+                runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
+                session_id = runtime.auth.create_session(email)
                 code6 = runtime.auth.issue_verify_code(email)
                 delivered = self._deliver_verify_code(email, code6)
-                runtime.queue._log(email, email, "VERIFY_CODE_SENT")
-                resp: Dict[str, Any] = {"verification_required": True, "email": email, "override": False, "delivery": delivered}
+                runtime.queue._log(email, email, "USER_SIGNUP")
+                resp = {
+                    "authenticated": True,
+                    "email": email,
+                    "override": False,
+                    "active": False,
+                    "verification_required": False,
+                    "checkout_url": checkout_url_for(email),
+                    "delivery": delivered,
+                    "message": "You're in. Browse Handl, then complete checkout to unlock Pro actions.",
+                }
                 if runtime.config.dev_mode:
                     resp["dev_code"] = code6
-                self._send_json(200, resp)
+                self._send_json(200, resp, {"Set-Cookie": self._set_session_cookie(session_id)})
                 return
 
             if self.path == "/auth/verify":
@@ -1495,11 +1524,11 @@ loadTenants();
                 if not email or not code:
                     self._send_json(400, {"error": "invalid_request", "message": "Email and code are required."})
                     return
-                if not runtime.rate.allow(f"verify:{email}", 10, 900):
-                    self._send_json(429, {"error": "rate_limited", "message": "Too many verification attempts. Try again later."})
+                if not runtime.rate.allow(f"verify:{email}", 20, 900):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many verification attempts. You can skip the code and complete checkout instead."})
                     return
                 if not runtime.auth.check_verify_code(email, code):
-                    self._send_json(401, {"error": "invalid_verification_code", "message": "That code is not valid or has expired."})
+                    self._send_json(401, {"error": "invalid_verification_code", "message": "That code is not valid or has expired. You can skip the code and complete checkout instead."})
                     return
                 st = runtime.kill_switch.check(email)
                 if st.reason in ("pending_verification", "subscription_not_found"):
@@ -1533,22 +1562,18 @@ loadTenants();
                     self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
                     return
                 st = runtime.kill_switch.check(email)
-                if not st.active:
-                    messages = {
-                        "pending_verification": "Verify your email first: enter the 6-digit code to continue.",
-                        "pending_payment": "Your subscription is not active yet. Complete checkout, then sign in.",
-                        "past_due": "Your subscription is past due. Update payment in Account & Billing.",
-                        "unpaid_subscription": "Your subscription is unpaid. Update payment in Account & Billing.",
-                        "subscription_not_found": "No active subscription found for this account.",
-                    }
-                    self._send_json(402, {
-                        "error": "subscription_required_booted",
-                        "message": messages.get(st.reason, "An active subscription is required to sign in."),
-                    })
-                    return
                 runtime.queue._log(email, email, "USER_LOGIN")
                 session_id = runtime.auth.create_session(email)
-                self._send_json(200, {"authenticated": True, "email": email}, {"Set-Cookie": self._set_session_cookie(session_id)})
+                payload = {
+                    "authenticated": True,
+                    "email": email,
+                    "active": bool(st.active),
+                    "reason": st.reason,
+                }
+                if not st.active:
+                    payload["checkout_url"] = checkout_url_for(email)
+                    payload["message"] = "You're signed in. Browse Handl, then complete checkout to unlock Pro actions."
+                self._send_json(200, payload, {"Set-Cookie": self._set_session_cookie(session_id)})
                 return
 
             if self.path == "/auth/logout":

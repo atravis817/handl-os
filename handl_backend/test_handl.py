@@ -182,19 +182,31 @@ class HttpTestBase(TempDirMixin, unittest.TestCase):
 
 class TestAuthFlows(HttpTestBase):
     def test_full_signup_verify_activate_login_flow(self) -> None:
-        code, res, _ = self.request("/auth/signup", {"email": "rep-one@example.com", "password": "supersecret1"})
+        code, res, hdrs = self.request("/auth/signup", {"email": "rep-one@example.com", "password": "supersecret1"})
         self.assertEqual(code, 200)
-        self.assertTrue(res["verification_required"])
-        self.assertIn("dev_code", res)
-
-        code, res, _ = self.request("/auth/verify", {"email": "rep-one@example.com", "code": res["dev_code"]})
-        self.assertEqual(code, 200)
-        self.assertTrue(res["verified"])
+        self.assertTrue(res["authenticated"])
+        self.assertFalse(res["active"])
+        self.assertIn("checkout_url", res)
         self.assertIn("prefilled_email=rep-one%40example.com", res["checkout_url"])
+        self.assertIn("handl_session=", hdrs.get("Set-Cookie", ""))
 
-        code, res = self.request_error("/auth/login", {"email": "rep-one@example.com", "password": "supersecret1"})
+        # Browse-mode session exists but Pro actions stay gated
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, _ = self.request_error("/queue", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 402)
-        self.assertIn("message", res)
+
+        code, res = self.request_error("/auth/login", {"email": "rep-one@example.com", "password": "wrong-password"})
+        self.assertEqual(code, 401)
+
+        code, res, hdrs = self.request("/auth/login", {"email": "rep-one@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["authenticated"])
+        self.assertFalse(res["active"])
+        self.assertIn("checkout_url", res)
+        set_cookie = hdrs.get("Set-Cookie", "")
+        self.assertIn("handl_session=", set_cookie)
+        self.assertIn("HttpOnly", set_cookie)
+        cookie = set_cookie.split(";")[0]
 
         code, _, _ = self.request(
             "/admin/entitlement",
@@ -206,13 +218,21 @@ class TestAuthFlows(HttpTestBase):
         code, res, hdrs = self.request("/auth/login", {"email": "rep-one@example.com", "password": "supersecret1"})
         self.assertEqual(code, 200)
         self.assertTrue(res["authenticated"])
-        cookie = hdrs.get("Set-Cookie", "")
-        self.assertIn("handl_session=", cookie)
-        self.assertIn("HttpOnly", cookie)
+        self.assertTrue(res["active"])
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
 
         code, res, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         self.assertIn("items", res)
+
+    def test_signup_can_still_verify_with_issued_code(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "rep-verified@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertIn("dev_code", res)
+        code, vres, _ = self.request("/auth/verify", {"email": "rep-verified@example.com", "code": res["dev_code"]})
+        self.assertEqual(code, 200)
+        self.assertTrue(vres["verified"])
+        self.assertIn("prefilled_email=rep-verified%40example.com", vres["checkout_url"])
 
     def test_login_requires_correct_password(self) -> None:
         self.request("/auth/signup", {"email": "rep-two@example.com", "password": "supersecret1"})
