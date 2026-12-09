@@ -281,6 +281,30 @@ class TestAuthFlows(HttpTestBase):
         return hdrs.get("Set-Cookie", "")
 
 
+    def test_login_rate_limit_survives_rotating_proxy_ips(self) -> None:
+        codes = []
+        for i in range(12):
+            code, _ = self.request_error(
+                "/auth/login",
+                {"email": "brute@example.com", "password": "wrong-password"},
+                headers={"X-Forwarded-For": f"203.0.113.{i}"},
+            )
+            codes.append(code)
+        self.assertIn(429, codes, f"rate limit never fired under rotating proxy IPs: {codes}")
+        self.assertEqual(codes.count(429), 2)
+
+    def test_signup_rate_limit_per_email(self) -> None:
+        codes = []
+        for i in range(8):
+            code, _ = self.request_error(
+                "/auth/signup",
+                {"email": "spray@example.com", "password": "password123"},
+                headers={"X-Forwarded-For": "198.51.100.7"},
+            )
+            codes.append(code)
+        self.assertIn(429, codes, f"per-email signup limit never fired: {codes}")
+
+
 class TestAdminAuthz(HttpTestBase):
     def test_admin_endpoints_require_token(self) -> None:
         for path in ("/admin/tenants", "/admin/pending_signups"):
