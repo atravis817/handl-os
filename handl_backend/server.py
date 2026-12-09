@@ -778,6 +778,12 @@ const AI_MODELS = {
   gemini: 'gemini-2.0-flash',
   grok: 'grok-2-latest',
 };
+const AI_KEY_URLS = {
+  openai: 'https://platform.openai.com/api-keys',
+  anthropic: 'https://console.anthropic.com/settings/keys',
+  gemini: 'https://aistudio.google.com/app/apikey',
+  grok: 'https://console.x.ai/',
+};
 async function setModel() {
   const provider = document.getElementById('modelSelect').value;
   await fetch('/model/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, model_id: AI_MODELS[provider] || provider}) });
@@ -787,10 +793,12 @@ async function setModel() {
     toast('AI connected · ' + (cfg.model_id || provider), false);
     return;
   }
+  if (AI_KEY_URLS[provider]) window.open(AI_KEY_URLS[provider], '_blank', 'noopener');
   document.getElementById('aiKeyTitle').textContent = 'Connect ' + provider.toUpperCase();
   document.getElementById('aiApiKey').value = '';
-  document.getElementById('aiKeyStatus').textContent = 'Get a key from the provider dashboard (OpenAI / Anthropic / Google AI / xAI).';
+  document.getElementById('aiKeyStatus').textContent = 'Your key page is open in the next tab. Copy the key and paste it here.';
   document.getElementById('aiKeyModal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('aiApiKey').focus(), 50);
 }
 async function saveAiKey() {
   const provider = document.getElementById('modelSelect').value;
