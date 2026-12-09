@@ -22,6 +22,7 @@ from backup import run_backup, schedule_daily_backup
 from entitlement import EntitlementKillSwitch
 from integrations import IntegrationManager
 from mail_intake import fetch_local_inbox
+from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
@@ -129,12 +130,64 @@ class HandlRuntime:
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
         self.admin_sessions: Dict[str, float] = {}
         self.rate = RateLimiter()
+        import sqlite3
+        self._conn = sqlite3.connect(str(db_path) if db_path else str(data_dir() / "handl.db"), check_same_thread=False)
+        self._conn.execute("PRAGMA busy_timeout=5000")
 
     def default_model_config(self) -> Dict[str, str]:
-        return {"provider": "any-agentic-model", "model_id": "auto-router"}
+        return {"provider": "any-agentic-model", "model_id": "auto-router", "ai_connected": False}
 
     def tenant_model_config(self, tenant: str) -> Dict[str, str]:
-        return self.model_config.get(tenant, self.default_model_config())
+        cfg = dict(self.model_config.get(tenant, self.default_model_config()))
+        cfg["ai_connected"] = bool(cfg.get("api_key"))
+        cfg.pop("api_key", None)
+        return cfg
+
+    def save_model_config(self, tenant: str, provider: str, model_id: str, api_key: str = "") -> Dict[str, str]:
+        existing = self.model_config.get(tenant, {})
+        key = api_key.strip() if api_key else existing.get("api_key", "")
+        self.model_config[tenant] = {
+            "provider": provider,
+            "model_id": model_id,
+            "api_key": key,
+        }
+        try:
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS ai_credentials (tenant_id TEXT PRIMARY KEY, provider TEXT, model_id TEXT, api_key TEXT)"
+            )
+            self._conn.execute(
+                "INSERT OR REPLACE INTO ai_credentials (tenant_id, provider, model_id, api_key) VALUES (?, ?, ?, ?)",
+                (tenant, provider, model_id, key),
+            )
+            self._conn.commit()
+        except Exception:
+            pass
+        return self.tenant_model_config(tenant)
+
+    def load_model_config(self, tenant: str) -> None:
+        if tenant in self.model_config:
+            return
+        try:
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS ai_credentials (tenant_id TEXT PRIMARY KEY, provider TEXT, model_id TEXT, api_key TEXT)"
+            )
+            row = self._conn.execute(
+                "SELECT provider, model_id, api_key FROM ai_credentials WHERE tenant_id = ?", (tenant,)
+            ).fetchone()
+            if row:
+                self.model_config[tenant] = {"provider": row[0], "model_id": row[1], "api_key": row[2] or ""}
+        except Exception:
+            pass
+
+    def model_for(self, tenant: str):
+        self.load_model_config(tenant)
+        cfg = self.model_config.get(tenant) or {}
+        if cfg.get("api_key") and cfg.get("provider"):
+            return adapter_for(cfg.get("provider", ""), cfg.get("api_key", ""), cfg.get("model_id", ""))
+        return self.model
+
+    def generate_draft(self, tenant: str, task_type: str, context: Dict[str, Any], language: str = "en") -> str:
+        return self.model_for(tenant).generate_draft(task_type, context, language)
 
 
 def create_handler(runtime: HandlRuntime):
@@ -449,6 +502,21 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
+<div id="aiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:215;">
+  <div class="card" style="width:380px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <strong id="aiKeyTitle" style="font-size:15px;">Connect your AI</strong>
+      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('aiKeyModal').classList.add('hidden')">✕</button>
+    </div>
+    <p id="aiKeyHelp" style="font-size:12px;color:var(--muted);margin:0 0 12px;">Paste your API key. It stays on your workspace and powers Relay + drafts.</p>
+    <input id="aiApiKey" type="password" placeholder="API key" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
+    <div style="display:flex;gap:8px;">
+      <button class="btn" style="flex:1;" onclick="saveAiKey()">Connect</button>
+      <button class="btn btn-ghost" style="flex:1;" onclick="skipAiKey()">Use templates for now</button>
+    </div>
+    <p id="aiKeyStatus" style="font-size:11px;color:var(--muted);margin:10px 0 0;"></p>
+  </div>
+</div>
 <div id="subBrowserModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:210;">
   <div class="card" style="width:460px;max-width:92vw;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
@@ -704,22 +772,43 @@ async function loadPlugins() {
       <td><button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button></td>
     </tr>`).join('') : '<tr><td colspan="6" class="empty-state">No integrations loaded. Connect your tech stack to begin.</td></tr>';
 }
+const AI_MODELS = {
+  openai: 'gpt-4o-mini',
+  anthropic: 'claude-3-5-haiku-latest',
+  gemini: 'gemini-2.0-flash',
+  grok: 'grok-2-latest',
+};
 async function setModel() {
   const provider = document.getElementById('modelSelect').value;
-  await fetch('/model/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, model_id: provider}) });
-  const aiUrls = {
-    openai: 'https://chatgpt.com',
-    anthropic: 'https://claude.ai',
-    gemini: 'https://gemini.google.com',
-    grok: 'https://grok.com',
-  };
-  if (aiUrls[provider]) {
-    pendingPluginId = 'agentic_model';
-    document.getElementById('subBrowserTitle').textContent = `Sign in to ${provider.toUpperCase()} · Retain Session`;
-    document.getElementById('subBrowserUrl').value = aiUrls[provider];
-    document.getElementById('subBrowserLink').href = aiUrls[provider];
-    document.getElementById('subBrowserModal').classList.remove('hidden');
+  await fetch('/model/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, model_id: AI_MODELS[provider] || provider}) });
+  if (!AI_MODELS[provider]) { toast('Templates selected — no API key needed.', false); return; }
+  const cfg = await readJson(await fetch('/model/config'));
+  if (cfg.ai_connected) {
+    toast('AI connected · ' + (cfg.model_id || provider), false);
+    return;
   }
+  document.getElementById('aiKeyTitle').textContent = 'Connect ' + provider.toUpperCase();
+  document.getElementById('aiApiKey').value = '';
+  document.getElementById('aiKeyStatus').textContent = 'Get a key from the provider dashboard (OpenAI / Anthropic / Google AI / xAI).';
+  document.getElementById('aiKeyModal').classList.remove('hidden');
+}
+async function saveAiKey() {
+  const provider = document.getElementById('modelSelect').value;
+  const key = (document.getElementById('aiApiKey').value || '').trim();
+  if (!key) { toast('Paste an API key to connect.', true); return; }
+  const r = await fetch('/model/config', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({provider, model_id: AI_MODELS[provider] || provider, api_key: key}),
+  });
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Could not save that key.'), true); return; }
+  document.getElementById('aiKeyModal').classList.add('hidden');
+  toast('AI connected · ' + (d.model_id || provider) + '. Relay and drafts will use it.', false);
+}
+function skipAiKey() {
+  document.getElementById('aiKeyModal').classList.add('hidden');
+  toast('Using built-in templates until you connect an AI.', false);
 }
 let pendingPluginId = null;
 async function togglePlugin(id, connected) {
@@ -1457,6 +1546,24 @@ loadTenants();
                 plugins = runtime.integrations.list_plugins()
                 connected = [p["name"] for p in plugins if p["connected"]]
                 pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
+                live = runtime.model_for(tenant)
+                if isinstance(live, HttpModelAdapter) and getattr(live, "ready", False):
+                    opps = runtime.synced_opps.get(tenant, [])
+                    context = (
+                        f"Plugins connected: {', '.join(connected) or 'none'}. "
+                        f"Pending drafts: {len(pending)}. "
+                        f"Opportunities: {', '.join(o.get('name','') for o in opps[:8]) or 'none'}. "
+                        "Compliance: retain site-survey and AHJ disclaimers on estimates."
+                    )
+                    try:
+                        ans = live.complete(
+                            f"Question: {data.get('question','')}\nContext: {context}",
+                            "You are Relay, Handl OS's sales-ops helper. Be brief and practical.",
+                        ).strip()[:800]
+                        self._send_json(200, {"answer": ans, "model": getattr(live, "model_id", "")})
+                        return
+                    except Exception:
+                        pass
                 if "email" in q or "inbox" in q or "mail" in q:
                     inbox = fetch_local_inbox()
                     msgs = inbox.get("messages", [])
@@ -1491,6 +1598,7 @@ loadTenants();
                 })
                 return
             if self.path == "/model/config":
+                runtime.load_model_config(tenant)
                 self._send_json(200, runtime.tenant_model_config(tenant))
                 return
             if self.path == "/audit":
@@ -1877,6 +1985,24 @@ loadTenants();
                 plugins = runtime.integrations.list_plugins()
                 connected = [p["name"] for p in plugins if p["connected"]]
                 pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
+                live = runtime.model_for(tenant)
+                if isinstance(live, HttpModelAdapter) and getattr(live, "ready", False):
+                    opps = runtime.synced_opps.get(tenant, [])
+                    context = (
+                        f"Plugins connected: {', '.join(connected) or 'none'}. "
+                        f"Pending drafts: {len(pending)}. "
+                        f"Opportunities: {', '.join(o.get('name','') for o in opps[:8]) or 'none'}. "
+                        "Compliance: retain site-survey and AHJ disclaimers on estimates."
+                    )
+                    try:
+                        ans = live.complete(
+                            f"Question: {data.get('question','')}\nContext: {context}",
+                            "You are Relay, Handl OS's sales-ops helper. Be brief and practical.",
+                        ).strip()[:800]
+                        self._send_json(200, {"answer": ans, "model": getattr(live, "model_id", "")})
+                        return
+                    except Exception:
+                        pass
                 if "email" in q or "inbox" in q or "mail" in q:
                     inbox = fetch_local_inbox()
                     msgs = inbox.get("messages", [])
@@ -1944,11 +2070,13 @@ loadTenants();
                 return
             if self.path == "/model/config":
                 data = self._read_json()
-                runtime.model_config[tenant] = {
-                    "provider": data.get("provider", "auto-router"),
-                    "model_id": data.get("model_id", "auto-router"),
-                }
-                self._send_json(200, runtime.tenant_model_config(tenant))
+                provider = (data.get("provider") or "auto-router").lower()
+                model_id = data.get("model_id") or provider
+                api_key = data.get("api_key") or ""
+                if api_key:
+                    runtime.queue._log(tenant, "ai", f"AI_KEY_SAVED:{provider}")
+                saved = runtime.save_model_config(tenant, provider, model_id, api_key)
+                self._send_json(200, saved)
                 return
 
             if self.path == "/integrations/browser_login":
@@ -2005,9 +2133,9 @@ loadTenants();
                 )
                 lang = data.get("language", "en")
                 for opp in res["mined"]:
-                    draft = runtime.model.generate_draft("proposal_recap", {"customer_name": opp["name"]}, language=lang)
+                    draft = runtime.generate_draft(tenant, "proposal_recap", {"customer_name": opp["name"]}, language=lang)
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "miner_reengagement", draft)
-                    follow = runtime.model.generate_draft("followup_touch", {"customer_name": opp["name"]}, language=lang)
+                    follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
                 self._send_json(200, res)
                 return
@@ -2034,13 +2162,13 @@ loadTenants();
                         task_type = "case_followup"
                     else:
                         continue
-                    draft = runtime.model.generate_draft(
+                    draft = runtime.generate_draft(tenant, 
                         task_type,
                         {"customer_name": opp["name"]},
                         language=lang,
                     )
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
-                    follow = runtime.model.generate_draft("followup_touch", {"customer_name": opp["name"]}, language=lang)
+                    follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
                 self._send_json(200, brief)
                 return

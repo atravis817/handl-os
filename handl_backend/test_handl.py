@@ -449,6 +449,27 @@ class TestAuthFlows(HttpTestBase):
         types = {i["task_type"] for i in res["items"]}
         self.assertIn("followup_touch", types)
 
+    def test_ai_model_connect_masks_key_and_drives_drafts(self) -> None:
+        cookie = self._login_fresh("ai-user@example.com")
+        code, cfg, _ = self.request("/model/config", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(cfg.get("ai_connected"))
+        code, cfg, _ = self.request(
+            "/model/config",
+            {"provider": "openai", "model_id": "gpt-4o-mini", "api_key": "sk-test-secret-123"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(cfg.get("ai_connected"))
+        self.assertNotIn("sk-test-secret-123", json.dumps(cfg))
+        self.assertNotIn("api_key", cfg)
+
+    def test_template_fallback_when_no_ai_key(self) -> None:
+        from ai_client import HttpModelAdapter
+        adapter = HttpModelAdapter("openai", "", "gpt-4o-mini")
+        draft = adapter.generate_draft("track_c_bill", {"customer_name": "Sam"}, "en")
+        self.assertIn("subject to site survey", draft.lower())
+
     def test_integrations_register_requires_admin(self) -> None:
         cookie = self._login_fresh("plugin@example.com")
         code, _ = self.request_error(
