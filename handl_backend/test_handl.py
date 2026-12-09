@@ -750,6 +750,15 @@ class TestStaticRoutes(HttpTestBase):
         code, body = self.request_error("/favicon.ico", method="GET")
         self.assertEqual(code, 200)
 
+    def test_health_reports_version_and_index_shows_it(self) -> None:
+        code, body, _ = self.request("/health", method="GET")
+        self.assertEqual(code, 200)
+        self.assertTrue(body.get("version", "").count(".") >= 1)
+        code, raw, _ = self._raw_get("/")
+        text = raw.decode("utf-8")
+        self.assertIn("versionBar", text)
+        self.assertIn("v1.0.0", text)
+
     def test_server_header_is_generic(self) -> None:
         req = urllib.request.Request(self.url("/health"), method="GET")
         with urllib.request.urlopen(req) as resp:
