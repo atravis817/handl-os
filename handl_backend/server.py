@@ -1290,6 +1290,26 @@ loadTenants();
             if self.path == "/health":
                 self._send_json(200, {"status": "ok", "service": "handl-backend"})
                 return
+            if self.path == "/health/egress":
+                result: Dict[str, Any] = {"smtp_host_configured": bool(os.environ.get("HANDL_SMTP_HOST"))}
+                try:
+                    import socket
+                    t0 = time.time()
+                    with socket.create_connection(("api.resend.com", 443), timeout=5):
+                        result["api_resend_com"] = "reachable"
+                    result["api_resend_com_ms"] = int((time.time() - t0) * 1000)
+                except OSError as exc:
+                    result["api_resend_com"] = f"fail:{type(exc).__name__}"
+                try:
+                    import socket
+                    t0 = time.time()
+                    with socket.create_connection(("smtp.resend.com", 587), timeout=5):
+                        result["smtp_resend_com"] = "reachable"
+                    result["smtp_resend_com_ms"] = int((time.time() - t0) * 1000)
+                except OSError as exc:
+                    result["smtp_resend_com"] = f"fail:{type(exc).__name__}"
+                self._send_json(200, result)
+                return
             tenant = self._tenant()
             try:
                 runtime.kill_switch.assert_active(tenant)
