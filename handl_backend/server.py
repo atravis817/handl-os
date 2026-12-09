@@ -1308,6 +1308,19 @@ loadTenants();
                     result["smtp_resend_com_ms"] = int((time.time() - t0) * 1000)
                 except OSError as exc:
                     result["smtp_resend_com"] = f"fail:{type(exc).__name__}"
+                try:
+                    t0 = time.time()
+                    probe = urlrequest.Request(
+                        "https://api.resend.com/emails",
+                        data=b"{}",
+                        headers={"Authorization": "Bearer re_invalid", "Content-Type": "application/json", "User-Agent": "HandlOS/1.0"},
+                        method="POST",
+                    )
+                    with urlrequest.urlopen(probe, timeout=8) as resp:
+                        result["resend_api"] = f"status:{resp.status}"
+                except Exception as exc:
+                    result["resend_api"] = f"fail:{type(exc).__name__}"
+                result["resend_api_ms"] = int((time.time() - t0) * 1000)
                 self._send_json(200, result)
                 return
             tenant = self._tenant()
