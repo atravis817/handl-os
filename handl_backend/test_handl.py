@@ -598,6 +598,51 @@ class TestBillingWebhook(HttpTestBase):
         self.assertEqual(sent.get("host"), "smtp.example.com")
         self.assertEqual(sent.get("to"), "someone@example.com")
 
+    def test_verify_code_uses_resend_http_api_over_smtp(self) -> None:
+        import types
+        from server import create_handler
+
+        sent = {}
+
+        class FakeResp:
+            status = 201
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        class FakeUrlReq:
+            def __init__(self, url, data=None, headers=None, method=None):
+                sent["url"] = url
+                sent["payload"] = json.loads(data.decode("utf-8"))
+                sent["auth"] = (headers or {}).get("Authorization", "")
+
+        os.environ["HANDL_SMTP_HOST"] = "smtp.resend.com"
+        os.environ["HANDL_SMTP_PORT"] = "587"
+        os.environ["HANDL_SMTP_USER"] = "resend"
+        os.environ["HANDL_SMTP_PASSWORD"] = "re_test_key_abc123"
+        os.environ["HANDL_SMTP_FROM"] = "Handl OS <onboarding@resend.dev>"
+
+        import server as server_mod
+
+        orig_req, orig_open = server_mod.urlrequest.Request, server_mod.urlrequest.urlopen
+        server_mod.urlrequest.Request = FakeUrlReq
+        server_mod.urlrequest.urlopen = lambda req, timeout=None: FakeResp()
+        try:
+            handler_cls = create_handler(self.runtime)
+            stub = types.SimpleNamespace(config=self.runtime.config)
+            result = handler_cls._deliver_verify_code(stub, "someone@example.com", "654321")
+        finally:
+            server_mod.urlrequest.Request = orig_req
+            server_mod.urlrequest.urlopen = orig_open
+            for k in ("HANDL_SMTP_HOST", "HANDL_SMTP_PORT", "HANDL_SMTP_USER", "HANDL_SMTP_PASSWORD", "HANDL_SMTP_FROM"):
+                os.environ.pop(k, None)
+        self.assertEqual(result, "email")
+        self.assertEqual(sent.get("url"), "https://api.resend.com/emails")
+        self.assertEqual(sent.get("payload", {}).get("to"), ["someone@example.com"])
+        self.assertIn("654321", sent.get("payload", {}).get("text", ""))
+        self.assertTrue(sent.get("auth", "").startswith("Bearer re_"))
+
 
 class TestConfigFailClosed(unittest.TestCase):
     def test_validate_rejects_missing_and_default_secrets(self) -> None:

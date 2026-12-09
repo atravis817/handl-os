@@ -13,6 +13,8 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
+from urllib import request as urlrequest
+from urllib.error import URLError
 
 from approval_queue import ApprovalQueue
 from auth_store import AuthStore, data_dir
@@ -1064,19 +1066,44 @@ refreshSessionState().then(() => {
         def _deliver_verify_code(self, email: str, code: str) -> str:
             """Send the code by SMTP when configured; otherwise leave it for the owner."""
             smtp_host = os.environ.get("HANDL_SMTP_HOST", "")
+            smtp_password = os.environ.get("HANDL_SMTP_PASSWORD", "")
+            body_text = f"Your Handl OS verification code is: {code}\n\nIt expires in 15 minutes."
+            # Railway and many PaaS hosts block outbound SMTP; Resend's HTTP API works over 443.
+            if smtp_host.endswith("resend.com") and smtp_password.startswith("re_"):
+                try:
+                    payload = json.dumps({
+                        "from": os.environ.get("HANDL_SMTP_FROM", "onboarding@resend.dev"),
+                        "to": [email],
+                        "subject": "Your Handl OS verification code",
+                        "text": body_text,
+                    }).encode("utf-8")
+                    req = urlrequest.Request(
+                        "https://api.resend.com/emails",
+                        data=payload,
+                        headers={
+                            "Authorization": f"Bearer {smtp_password}",
+                            "Content-Type": "application/json",
+                        },
+                        method="POST",
+                    )
+                    with urlrequest.urlopen(req, timeout=15) as resp:
+                        if resp.status in (200, 201):
+                            return "email"
+                except (OSError, URLError, ValueError):
+                    pass
             if smtp_host:
                 try:
                     msg = EmailMessage()
                     msg["Subject"] = "Your Handl OS verification code"
                     msg["From"] = os.environ.get("HANDL_SMTP_FROM", smtp_host)
                     msg["To"] = email
-                    msg.set_content(f"Your Handl OS verification code is: {code}\n\nIt expires in 15 minutes.")
+                    msg.set_content(body_text)
                     port = int(os.environ.get("HANDL_SMTP_PORT", "587"))
                     with smtplib.SMTP(smtp_host, port, timeout=15) as smtp:
                         smtp.starttls(context=ssl.create_default_context())
                         user = os.environ.get("HANDL_SMTP_USER", "")
                         if user:
-                            smtp.login(user, os.environ.get("HANDL_SMTP_PASSWORD", ""))
+                            smtp.login(user, smtp_password)
                         smtp.send_message(msg)
                     return "email"
                 except (OSError, smtplib.SMTPException):
