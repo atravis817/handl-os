@@ -45,6 +45,9 @@ class ApprovalQueue:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS feedback_tickets (id TEXT PRIMARY KEY, tenant_id TEXT, user TEXT, message TEXT, status TEXT, created_at TEXT, resolved_at TEXT)"
         )
+        self._conn.execute(
+            "ALTER TABLE queue ADD COLUMN touch INTEGER DEFAULT 1"
+        ) if not self._has_column("queue", "touch") else None
         self._conn.commit()
         self._items: Dict[str, QueueItem] = {}
         self.audit_log: List[Dict[str, str]] = []
@@ -103,6 +106,36 @@ class ApprovalQueue:
         return [
             entry for entry in self.audit_log if entry.get("tenant_id") == tenant_id
         ][:limit]
+
+    def _has_column(self, table: str, col: str) -> bool:
+        rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return any(r[1] == col for r in rows)
+
+    def enqueue_followup(self, tenant_id: str, opportunity_id: str, draft_text: str, touch: int = 2) -> QueueItem:
+        """Outreach-style multi-touch cadence: schedule the next touch on an opportunity."""
+        for existing in self._items.values():
+            if (
+                existing.tenant_id == tenant_id
+                and existing.opportunity_id == opportunity_id
+                and existing.task_type == "followup_touch"
+                and existing.status == "PENDING_APPROVAL"
+            ):
+                return existing
+        item = QueueItem(
+            id=str(uuid.uuid4())[:8],
+            tenant_id=tenant_id,
+            opportunity_id=opportunity_id,
+            task_type="followup_touch",
+            draft_text=draft_text,
+        )
+        self._items[item.id] = item
+        self._conn.execute(
+            "INSERT INTO queue (id, tenant_id, opportunity_id, task_type, draft_text, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (item.id, item.tenant_id, item.opportunity_id, item.task_type, item.draft_text, item.status, item.created_at),
+        )
+        self._conn.commit()
+        self._log(tenant_id, item.id, f"FOLLOWUP_SCHEDULED_TOUCH{touch}")
+        return item
 
     def create_feedback_ticket(self, tenant_id: str, user: str, message: str) -> Dict[str, str]:
         ticket_id = str(uuid.uuid4())[:8]

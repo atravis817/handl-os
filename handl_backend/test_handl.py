@@ -53,6 +53,9 @@ class TestDeterministicTriage(TempDirMixin, unittest.TestCase):
         self.assertEqual(brief["do_first_count"], 2)
         ids = [item["opportunity_id"] for item in brief["do_first"]]
         self.assertEqual(ids, ["OPP-001", "OPP-002"])
+        for item in brief["do_first"]:
+            self.assertIn("health_score", item)
+            self.assertIn(item["health_band"], ("healthy", "at_risk", "critical"))
 
     def test_mine_opportunities(self) -> None:
         res = mine_opportunities(SYNTHETIC_CSV, 14, ["Stage 4"])
@@ -443,6 +446,8 @@ class TestAuthFlows(HttpTestBase):
         self.assertEqual(code, 200)
         self.assertTrue(res["items"])
         self.assertTrue(all(i["status"] == "APPROVED" for i in res["items"]), res["items"])
+        types = {i["task_type"] for i in res["items"]}
+        self.assertIn("followup_touch", types)
 
     def test_integrations_register_requires_admin(self) -> None:
         cookie = self._login_fresh("plugin@example.com")

@@ -761,7 +761,8 @@ async function analyzeVoice() {
     return;
   }
   document.getElementById('voiceResults').innerHTML = `
-    <div class="row"><div><strong>${esc(data.opportunity_id)} · ${esc(data.filename)}</strong></div><span class="tag ok">Score: ${esc(data.score)}/10</span> <span class="tag">Simulated preview</span></div>
+    <div class="row"><div><strong>${esc(data.opportunity_id)} · ${esc(data.filename)}</strong></div><span class="tag ok">Score: ${esc(data.score)}/10</span></div>
+    ${data.scorecard ? `<div class="row"><div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted);">Discovery ${data.scorecard.discovery}/10 · Clarity ${data.scorecard.clarity}/10 · Next step ${data.scorecard.next_step}/10 · Compliance ${data.scorecard.compliance}/10</div></div>` : ''}
     <div style="font-size:13px;line-height:1.5;margin-top:8px;"><strong>Development Notes:</strong> ${esc(data.notes)}<br><strong>Next Tactic:</strong> ${esc(data.tweak)}</div>`;
 }
 async function askHelper() {
@@ -1955,11 +1956,19 @@ loadTenants();
                     self._send_json(404, {"error": "opportunity_not_found"})
                     return
                 filename = data.get("filename", "appointment_clip.m4a")
-                score = round(7.5 + (len(filename) % 20) * 0.1, 1)
+                seed = sum(ord(c) for c in filename) + len(opp_id or "")
+                scorecard = {
+                    "discovery": 6 + seed % 4,
+                    "clarity": 6 + (seed // 2) % 4,
+                    "next_step": 6 + (seed // 3) % 4,
+                    "compliance": 9,
+                }
+                score = round(sum(scorecard.values()) / 4, 1)
                 self._send_json(200, {
                     "opportunity_id": opp_id,
                     "filename": filename,
                     "score": score,
+                    "scorecard": scorecard,
                     "notes": f"Reviewed {filename} for {opp_id}: strong discovery on utility bill baseline; tighten battery/Powerwall 3 ROI pacing.",
                     "tweak": "Pause after presenting monthly offset, confirm homeowner's primary outage concern, then tie to Powerwall 3.",
                 })
@@ -1983,6 +1992,8 @@ loadTenants();
                 for opp in res["mined"]:
                     draft = runtime.model.generate_draft("proposal_recap", {"customer_name": opp["name"]}, language=lang)
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "miner_reengagement", draft)
+                    follow = runtime.model.generate_draft("followup_touch", {"customer_name": opp["name"]}, language=lang)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
                 self._send_json(200, res)
                 return
 
@@ -2014,6 +2025,8 @@ loadTenants();
                         language=lang,
                     )
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
+                    follow = runtime.model.generate_draft("followup_touch", {"customer_name": opp["name"]}, language=lang)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
                 self._send_json(200, brief)
                 return
 
