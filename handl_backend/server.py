@@ -26,6 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
+HANDL_VERSION = "1.0.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -294,6 +295,7 @@ def create_handler(runtime: HandlRuntime):
       <button id="signOutBtn" class="btn btn-ghost btn-sm hidden" onclick="signOut()">Sign Out</button>
     </div>
   </div>
+  <div id="versionBar" title="Handl OS build" style="margin-top:8px;padding:0 10px;font-size:10px;color:var(--muted);opacity:0.55;letter-spacing:0.3px;">v__HANDL_VERSION__</div>
 </aside>
 
 <main>
@@ -1316,7 +1318,7 @@ refreshSessionState().then(() => {
 
         def do_GET(self) -> None:
             if self.path == "/":
-                body = INDEX_HTML.encode("utf-8")
+                body = INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -1502,7 +1504,7 @@ loadTenants();
                 self._send_json(200, {"tenant_id": st.tenant_id, "active": st.active, "plan": st.plan, "reason": st.reason})
                 return
             if self.path == "/health":
-                self._send_json(200, {"status": "ok", "service": "handl-backend"})
+                self._send_json(200, {"status": "ok", "service": "handl-backend", "version": HANDL_VERSION})
                 return
             if self.path == "/health/egress":
                 result: Dict[str, Any] = {"smtp_host_configured": bool(os.environ.get("HANDL_SMTP_HOST"))}
