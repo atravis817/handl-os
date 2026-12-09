@@ -323,10 +323,10 @@ def create_handler(runtime: HandlRuntime):
     </div>
 
     <div class="flow">
-      <div class="step" title="Click to customize"><div class="step-num">01 · Ingest</div><div class="step-title">Pipeline Rows</div><div class="step-val" id="kTotal">0</div></div>
-      <div class="step" title="Click to customize"><div class="step-num">02 · Triage</div><div class="step-title">Do First Today</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div></div>
-      <div class="step" title="Click to customize"><div class="step-num">03 · Guardrail</div><div class="step-title">AI Drafts Ready</div><div class="step-val" id="kPending" style="color:var(--accent)">0</div></div>
-      <div class="step" title="Click to customize"><div class="step-num">04 · Sign-Off</div><div class="step-title">Approved</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">Step 1 · Synced Deals</div><div class="step-title">Total Deals Synced</div><div class="step-val" id="kTotal">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">Step 2 · Needs Action</div><div class="step-title">Stalled &amp; Missing Docs</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">Step 3 · Ready to Review</div><div class="step-title">Drafts Awaiting Approval</div><div class="step-val" id="kPending" style="color:var(--accent)">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
 
     <div class="card">
