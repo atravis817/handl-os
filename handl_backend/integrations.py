@@ -26,6 +26,9 @@ DEFAULT_PLUGINS = [
 ]
 
 
+SESSION_STALE_DAYS = 14
+
+
 @dataclass
 class PluginConnection:
     id: str
@@ -36,6 +39,7 @@ class PluginConnection:
     connected: bool
     updated_at: str = ""
     last_import: str = ""
+    needs_reauth: bool = False
 
 
 class IntegrationManager:
@@ -84,7 +88,44 @@ class IntegrationManager:
             raise
 
     def list_plugins(self) -> List[Dict]:
+        self._refresh_health()
         return [asdict(p) for p in self._plugins.values()]
+
+    def _refresh_health(self) -> None:
+        """Mark connected portals Needs re-auth when the retained session goes stale."""
+        now = datetime.now(timezone.utc)
+        changed = False
+        for p in self._plugins.values():
+            if not p.connected or p.needs_reauth:
+                continue
+            try:
+                seen = datetime.fromisoformat(p.updated_at.replace("Z", "+00:00")) if p.updated_at else None
+            except ValueError:
+                seen = None
+            if seen and (now - seen).days >= SESSION_STALE_DAYS:
+                p.needs_reauth = True
+                changed = True
+        if changed:
+            self._save()
+
+    def mark_reauth_needed(self, plugin_id: str) -> Dict:
+        if plugin_id not in self._plugins:
+            raise KeyError(f"Plugin '{plugin_id}' not found.")
+        p = self._plugins[plugin_id]
+        p.needs_reauth = True
+        p.updated_at = datetime.now(timezone.utc).isoformat()
+        self._save()
+        return asdict(p)
+
+    def health_summary(self) -> Dict:
+        self._refresh_health()
+        connected = [p for p in self._plugins.values() if p.connected and not p.needs_reauth]
+        reauth = [p for p in self._plugins.values() if p.needs_reauth]
+        return {
+            "connected": len(connected),
+            "needs_reauth": len(reauth),
+            "needs_reauth_ids": [p.id for p in reauth],
+        }
 
     def update_plugin(self, plugin_id: str, connected: bool, retention_days: int) -> Dict:
         if plugin_id not in self._plugins:
@@ -92,6 +133,7 @@ class IntegrationManager:
         p = self._plugins[plugin_id]
         p.connected = connected
         p.retention_days = max(0, int(retention_days))
+        p.needs_reauth = False if connected else p.needs_reauth
         p.updated_at = datetime.now(timezone.utc).isoformat()
         self._save()
         return asdict(p)

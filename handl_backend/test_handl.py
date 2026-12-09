@@ -470,6 +470,25 @@ class TestAuthFlows(HttpTestBase):
         draft = adapter.generate_draft("track_c_bill", {"customer_name": "Sam"}, "en")
         self.assertIn("subject to site survey", draft.lower())
 
+    def test_connection_health_flags_stale_sessions(self) -> None:
+        cookie = self._login_fresh("health@example.com")
+        code, res, _ = self.request(
+            "/integrations",
+            method="GET",
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("health", res)
+        self.assertIn("needs_reauth", res["health"])
+        code, res, _ = self.request(
+            "/integrations/reauth",
+            {"id": "salesforce"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["plugin"]["needs_reauth"])
+        self.assertIn("salesforce", res["health"]["needs_reauth_ids"])
+
     def test_integration_import_without_api_key(self) -> None:
         cookie = self._login_fresh("importer@example.com")
         code, plugins, _ = self.request("/integrations", method="GET", headers={"Cookie": cookie})
