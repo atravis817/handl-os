@@ -757,7 +757,7 @@ class TestStaticRoutes(HttpTestBase):
         code, raw, _ = self._raw_get("/")
         text = raw.decode("utf-8")
         self.assertIn("versionBar", text)
-        self.assertIn("v1.0.0", text)
+        self.assertIn("v1.2.0", text)
 
     def test_server_header_is_generic(self) -> None:
         req = urllib.request.Request(self.url("/health"), method="GET")
