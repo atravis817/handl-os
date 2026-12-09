@@ -487,6 +487,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2></div><div id="inAppTenants"><p class="empty-state">Sign in as Admin to view subscribers.</p></div></div>
   </div>
 </main>
+<img src="/logo.png" alt="" aria-hidden="true" style="position:fixed;bottom:16px;left:246px;width:28px;height:28px;border-radius:7px;opacity:0.18;pointer-events:none;z-index:5;" />
 
 <div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.92);display:flex;align-items:center;justify-content:center;z-index:200;">
   <div class="card" style="width:360px;">
@@ -1415,7 +1416,7 @@ refreshSessionState().then(() => {
   .btn-green{background:#10b981;}.btn-amber{background:#f59e0b;}.btn-red{background:#ef4444;}
   input{background:#09090b;color:#fff;border:1px solid rgba(255,255,255,0.12);border-radius:6px;padding:7px 10px;font-size:12px;}
 </style></head><body><div class="wrap">
-  <h1 style="margin:0 0 4px;">Owner Command Center</h1>
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;"><img src="/logo.png" width="28" height="28" style="border-radius:7px;" alt="Handl OS" /><h1 style="margin:0;">Owner Command Center</h1></div>
   <p style="margin:0 0 18px;color:#a1a1aa;font-size:13px;">Private control plane · Kill Switch &amp; Tenant Entitlements</p>
   <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
     <input id="admEmail" type="email" placeholder="Admin Email (admin@handl.os)" />
