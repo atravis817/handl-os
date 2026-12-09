@@ -400,6 +400,15 @@ def create_handler(runtime: HandlRuntime):
         <button class="btn btn-ghost" onclick="showTab('owner', document.querySelectorAll('.nav-btn')[9])">Manage Subscription (Command Center)</button>
       </div>
     </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Owner Override</h2><span style="font-size:11px;color:var(--muted);">Optional · skip checkout</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Have an owner-issued code? Enter it here to unlock Handl Pro without Stripe.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="accountOverrideCode" type="password" placeholder="Override code (e.g. HNDL-…)" style="flex:1;min-width:180px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;" />
+        <button class="btn" onclick="applyOverrideCode()">Apply Override</button>
+      </div>
+      <p id="overrideSectionMsg" class="empty-state" style="display:none;padding:10px 0 0;"></p>
+    </div>
   </div>
 
   <div id="tab-owner" class="hidden">
@@ -806,6 +815,27 @@ function requirePaywall() {
   if (window.__checkoutUrl) window.open(window.__checkoutUrl, '_blank', 'noopener');
   else showTab('account', document.querySelectorAll('.nav-btn')[8]);
   return true;
+}
+async function applyOverrideCode() {
+  const input = document.getElementById('accountOverrideCode');
+  const msg = document.getElementById('overrideSectionMsg');
+  const code = (input.value || '').trim();
+  if (!code) { toast('Enter your owner override code.', true); return; }
+  const r = await fetch('/auth/apply_override', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({override_code: code}) });
+  const d = await readJson(r);
+  msg.style.display = 'block';
+  if (!r.ok) {
+    msg.textContent = friendlyError(d, 'That override code is not valid.');
+    msg.style.color = 'var(--red)';
+    toast(friendlyError(d, 'Override failed.'), true);
+    return;
+  }
+  msg.textContent = 'Pro unlocked via owner override.';
+  msg.style.color = 'var(--green)';
+  input.value = '';
+  toast('Owner override applied — Handl Pro unlocked.', false);
+  window.__handlActive = true;
+  await refreshSessionState();
 }
 async function signUp() {
   const email = document.getElementById('loginEmail').value.trim();
@@ -1539,6 +1569,38 @@ loadTenants();
                     "email": email,
                     "checkout_url": checkout_url_for(email),
                     "message": "Email verified. Complete checkout to activate your subscription, then sign in.",
+                })
+                return
+
+            if self.path == "/auth/apply_override":
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                if not tenant:
+                    self._send_json(401, {"error": "unauthenticated", "message": "Sign in first, then apply the override code."})
+                    return
+                code = (data.get("override_code") or "").strip()
+                if not code:
+                    self._send_json(400, {"error": "invalid_request", "message": "override_code is required."})
+                    return
+                entry = runtime.override_codes.get(code)
+                bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == tenant.lower()
+                is_override = bool(ct_eq(code, runtime.config.admin_token)) or bound_ok
+                if not is_override:
+                    self._send_json(403, {"error": "invalid_override_code", "message": "That override code is not valid."})
+                    return
+                if bound_ok:
+                    del runtime.override_codes[code]
+                runtime.kill_switch.set_status(tenant, True, "pro", "owner_override")
+                runtime.queue._log(tenant, tenant, "OWNER_OVERRIDE_APPLIED")
+                self._send_json(200, {
+                    "authenticated": True,
+                    "email": tenant,
+                    "active": True,
+                    "override": True,
+                    "message": "Handl Pro unlocked via owner override.",
                 })
                 return
 

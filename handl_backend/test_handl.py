@@ -234,6 +234,26 @@ class TestAuthFlows(HttpTestBase):
         self.assertTrue(vres["verified"])
         self.assertIn("prefilled_email=rep-verified%40example.com", vres["checkout_url"])
 
+    def test_account_override_section_unlocks_pro(self) -> None:
+        code, res, hdrs = self.request("/auth/signup", {"email": "rep-ovr@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, body = self.request_error(
+            "/auth/apply_override",
+            {"override_code": "HNDL-NOPE"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 403)
+        code, body, _ = self.request(
+            "/auth/apply_override",
+            {"override_code": ADMIN_TOKEN},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(body["active"])
+        code, res, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+
     def test_login_requires_correct_password(self) -> None:
         self.request("/auth/signup", {"email": "rep-two@example.com", "password": "supersecret1"})
         code, res = self.request_error("/auth/login", {"email": "rep-two@example.com", "password": "wrong-password"})
