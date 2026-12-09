@@ -32,4 +32,12 @@ class DefaultTemplateAdapter(AgenticModelAdapter):
             if language == "es":
                 return f"Hola {name}, aquí tiene el resumen de su propuesta solar.{self.DISCLAIMER_ES}"
             return f"Hi {name}, here is the recap of your solar proposal.{self.DISCLAIMER_EN}"
+        if task_type == "followup_touch":
+            if language == "es":
+                return f"Hola {name}, queríamos dar seguimiento a su proyecto solar. ¿Tiene alguna duda que podamos aclarar?{self.DISCLAIMER_ES}"
+            return f"Hi {name}, following up on your solar project. Any questions we can clear up before the next step?{self.DISCLAIMER_EN}"
+        if task_type == "followup_touch":
+            if language == "es":
+                return f"Hola {name}, damos seguimiento a su proyecto solar. ¿Le gustaría agendar el siguiente paso?{self.DISCLAIMER_ES}"
+            return f"Hi {name}, circling back on your solar project. Ready to lock in the next step?{self.DISCLAIMER_EN}"
         return f"Hi {name}, following up on your solar project.{self.DISCLAIMER_EN}"

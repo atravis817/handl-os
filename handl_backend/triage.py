@@ -39,11 +39,14 @@ def triage_pipeline_csv(csv_text: str) -> Dict[str, Any]:
             reasons.append(f"Open Cases: {open_cases}")
 
         if reasons:
+            health_score, health_band = deal_health(days_in_stage, track_c, open_cases)
             do_first.append({
                 "opportunity_id": opp_id,
                 "name": name,
                 "stage": stage,
                 "reasons": reasons,
+                "health_score": health_score,
+                "health_band": health_band,
             })
 
     return {
@@ -51,6 +54,23 @@ def triage_pipeline_csv(csv_text: str) -> Dict[str, Any]:
         "do_first_count": len(do_first),
         "do_first": do_first,
     }
+
+
+def deal_health(days_in_stage: int, track_c: str, open_cases: int):
+    """HubSpot-style 0-100 health: stall + missing docs + open cases drive risk."""
+    score = 100
+    score -= min(days_in_stage * 2, 50)
+    if track_c:
+        score -= 20
+    score -= min(open_cases * 15, 30)
+    score = max(0, min(100, score))
+    if score >= 70:
+        band = "healthy"
+    elif score >= 40:
+        band = "at_risk"
+    else:
+        band = "critical"
+    return score, band
 
 
 def mine_opportunities(csv_text: str, min_days: int = 14, target_stages: List[str] = None) -> Dict[str, Any]:
