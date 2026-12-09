@@ -74,6 +74,14 @@ class ApprovalQueue:
         self._log(tenant_id, item.id, "ENQUEUED")
         return item
 
+    def enqueue_autonomous(self, tenant_id: str, opportunity_id: str, task_type: str, draft_text: str) -> QueueItem:
+        """Enqueue and let the agent handle it immediately (disclaimer still mandatory)."""
+        item = self.enqueue(tenant_id, opportunity_id, task_type, draft_text)
+        try:
+            return self.approve(tenant_id, item.id, autonomous=True)
+        except ValueError:
+            return item
+
     def list_items(self, tenant_id: str) -> List[Dict[str, str]]:
         return [
             {
@@ -93,7 +101,7 @@ class ApprovalQueue:
             entry for entry in self.audit_log if entry.get("tenant_id") == tenant_id
         ][:limit]
 
-    def approve(self, tenant_id: str, item_id: str) -> QueueItem:
+    def approve(self, tenant_id: str, item_id: str, autonomous: bool = False) -> QueueItem:
         item = self._get(tenant_id, item_id)
         lowered = item.draft_text.lower()
         if not any(marker in lowered for marker in REQUIRED_DISCLAIMER_MARKERS):
@@ -102,7 +110,7 @@ class ApprovalQueue:
         item.status = "APPROVED"
         self._conn.execute("UPDATE queue SET status = ? WHERE id = ?", (item.status, item.id))
         self._conn.commit()
-        self._log(tenant_id, item_id, "APPROVED")
+        self._log(tenant_id, item_id, "AUTONOMOUS_APPROVED" if autonomous else "APPROVED")
         return item
 
     def reject(self, tenant_id: str, item_id: str) -> QueueItem:

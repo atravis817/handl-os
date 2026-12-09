@@ -86,6 +86,17 @@ class TestKillSwitchAndQueue(TempDirMixin, unittest.TestCase):
         with self.assertRaises(ValueError):
             queue.approve("rep-a", bad_item.id)
 
+    def test_autonomous_handling_approves_with_disclaimer_and_holds_without(self) -> None:
+        model = DefaultTemplateAdapter()
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "q-auto.db"))
+
+        good = queue.enqueue_autonomous("rep-a", "OPP-001", "track_c_bill", model.generate_draft("track_c_bill", {"customer_name": "Alex"}, "en"))
+        self.assertEqual(good.status, "APPROVED")
+        self.assertTrue(any(e["action"] == "AUTONOMOUS_APPROVED" for e in queue.list_audit("rep-a")))
+
+        bad = queue.enqueue_autonomous("rep-a", "OPP-002", "stage4_followup", "No disclaimer here.")
+        self.assertEqual(bad.status, "PENDING_APPROVAL")
+
     def test_queue_dedup_and_tenant_isolation(self) -> None:
         model = DefaultTemplateAdapter()
         queue = ApprovalQueue(db_path=os.path.join(self._tmp, "q2.db"))
@@ -361,6 +372,15 @@ class TestAuthFlows(HttpTestBase):
         code, res, _ = self.request("/triage/summary", method="GET", headers={"Cookie": cookie})
         self.assertEqual(res["total_opportunities"], 3)
         self.assertEqual(res["do_first_count"], 2)
+
+    def test_triage_submissions_are_handled_autonomously(self) -> None:
+        cookie = self._login_fresh("autonomy@example.com")
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["items"])
+        self.assertTrue(all(i["status"] == "APPROVED" for i in res["items"]), res["items"])
 
     def test_integrations_register_requires_admin(self) -> None:
         cookie = self._login_fresh("plugin@example.com")
