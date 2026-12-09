@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.3.0"
+HANDL_VERSION = "1.4.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -617,8 +617,15 @@ def create_handler(runtime: HandlRuntime):
     <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2>
       <div id="tenantBulkBar" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-sm btn-ghost" onclick="tenantBulk('info')">View info</button>
+        <button class="btn btn-sm btn-green" onclick="tenantBulk('grant')">Grant Pro</button>
         <button class="btn btn-sm btn-ghost" onclick="tenantBulk('suspend')">Suspend</button>
         <button class="btn btn-sm btn-red" onclick="tenantBulk('delete')">Delete</button>
+        <select id="grantDays" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:11px;">
+          <option value="0">Open-ended</option>
+          <option value="30">30 days</option>
+          <option value="90" selected>90 days</option>
+          <option value="365">365 days</option>
+        </select>
         <span id="tenantSelCount" style="font-size:11px;color:var(--muted);">0 selected</span>
       </div>
     </div>
@@ -883,7 +890,7 @@ async function loadInAppTenants() {
         <input type="checkbox" class="tenant-check" value="${esc(t.tenant_id)}" onchange="updateTenantSelCount()" />
         <span style="min-width:0;">
           <strong>${esc(maskEmail(t.tenant_id))}</strong>
-          <span style="font-size:11px;color:var(--muted);"> (${esc(t.plan)} · ${esc(t.reason)}${t.has_login ? ' · login' : ''})</span>
+          <span style="font-size:11px;color:var(--muted);"> (${esc(t.plan)} · ${esc(t.reason)} · ${esc(String(t.member_days || 0))}d${t.has_login ? ' · login' : ''})</span>
         </span>
       </label>
       <span class="tag ${t.active ? 'ok' : ''}">${t.active ? 'Active' : 'Off'}</span>
@@ -909,8 +916,18 @@ async function tenantBulk(action) {
     const rows = (window.__tenants || []).filter(t => ids.includes(t.tenant_id));
     panel.classList.remove('hidden');
     panel.innerHTML = rows.map(t =>
-      `<div><strong>${esc(maskEmail(t.tenant_id))}</strong> · plan ${esc(t.plan)} · ${esc(t.reason)} · ${t.active ? 'active' : 'suspended'} · ${t.has_login ? 'has login' : 'no login'}</div>`
+      `<div><strong>${esc(maskEmail(t.tenant_id))}</strong> · plan ${esc(t.plan)} · ${esc(t.reason)} · ${t.active ? 'active' : 'suspended'} · member ${esc(String(t.member_days || 0))}d · ${t.expires_at ? 'until ' + new Date(t.expires_at * 1000).toLocaleDateString() : 'no expiry'} · ${t.has_login ? 'has login' : 'no login'}</div>`
     ).join('');
+    return;
+  }
+  if (action === 'grant') {
+    const days = parseInt((document.getElementById('grantDays') || {}).value || '0', 10) || 0;
+    await Promise.all(ids.map(tenant_id => fetch('/admin/entitlement', {
+      method: 'POST', headers: hdrs,
+      body: JSON.stringify({tenant_id, active: true, reason: 'owner_override', grant_days: days, mint_override: false}),
+    })));
+    toast('Granted Pro to ' + ids.length + ' subscriber(s)' + (days ? ' for ' + days + ' days' : ' (open-ended)') + '.', false);
+    loadInAppTenants();
     return;
   }
   if (action === 'suspend') {
@@ -2168,18 +2185,27 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_request", "message": "tenant_id is required."})
                     return
                 reason = data.get("reason", "updated")
+                expires_at = None
+                grant_days = data.get("grant_days")
+                if grant_days is not None:
+                    try:
+                        days = int(grant_days)
+                        expires_at = time.time() + days * 86400 if days > 0 else None
+                    except (TypeError, ValueError):
+                        expires_at = None
                 runtime.kill_switch.set_status(
                     tid,
                     bool(data.get("active")),
                     data.get("plan", "pro"),
                     reason,
+                    expires_at=expires_at,
                 )
-                resp = {"status": "updated"}
-                if reason == "owner_override":
+                resp = {"status": "updated", "tenant_id": tid, "active": bool(data.get("active")), "reason": reason, "expires_at": expires_at}
+                if reason == "owner_override" and data.get("mint_override", True):
                     code = "HNDL-" + secrets.token_urlsafe(8).upper()[:12]
                     runtime.override_codes[code] = {"email": tid.lower(), "expires_at": time.time() + 86400}
                     resp["override_code"] = code
-                runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}")
+                runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}:{('days=' + str(grant_days)) if grant_days else 'open'}")
                 self._send_json(200, resp)
                 return
 

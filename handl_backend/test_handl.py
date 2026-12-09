@@ -487,6 +487,22 @@ class TestAuthFlows(HttpTestBase):
 
 
 class TestAdminAuthz(HttpTestBase):
+    def test_grant_pro_tracks_tenure_and_expiry(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "blessed@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "blessed@example.com", "active": True, "reason": "owner_override", "grant_days": 90, "mint_override": False},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["expires_at"])
+        code, listing, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        row = next(t for t in listing["tenants"] if t["tenant_id"] == "blessed@example.com")
+        self.assertIn("member_days", row)
+        self.assertTrue(row["expires_at"])
+        self.assertTrue(row["active"])
+
     def test_admin_can_delete_tenant_end_to_end(self) -> None:
         code, res, _ = self.request("/auth/signup", {"email": "doomed@example.com", "password": "supersecret1"})
         self.assertEqual(code, 200)
