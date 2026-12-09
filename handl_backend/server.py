@@ -919,6 +919,9 @@ refreshSessionState().then(() => {
                 raise ValueError("invalid_json")
 
         def _client_key(self) -> str:
+            forwarded = self.headers.get("X-Forwarded-For", "")
+            if forwarded:
+                return forwarded.split(",")[0].strip()
             return self.client_address[0] if self.client_address else "unknown"
 
         def _cookie_value(self, name: str) -> str:
@@ -1235,7 +1238,9 @@ loadTenants();
                 if len(password) < 8:
                     self._send_json(400, {"error": "weak_password", "message": "Password must be at least 8 characters."})
                     return
-                if not runtime.rate.allow(f"signup:{self._client_key()}:{email}", 5, 3600):
+                if not runtime.rate.allow(f"signup:{email}", 5, 3600) or not runtime.rate.allow(
+                    f"signup-ip:{self._client_key()}", 30, 3600
+                ):
                     self._send_json(429, {"error": "rate_limited", "message": "Too many sign-up attempts. Try again later."})
                     return
                 if runtime.auth.get_user(email) is not None:
@@ -1275,7 +1280,7 @@ loadTenants();
                 if not email or not code:
                     self._send_json(400, {"error": "invalid_request", "message": "Email and code are required."})
                     return
-                if not runtime.rate.allow(f"verify:{self._client_key()}:{email}", 10, 900):
+                if not runtime.rate.allow(f"verify:{email}", 10, 900):
                     self._send_json(429, {"error": "rate_limited", "message": "Too many verification attempts. Try again later."})
                     return
                 if not runtime.auth.check_verify_code(email, code):
@@ -1304,7 +1309,9 @@ loadTenants();
                 if not email or not password:
                     self._send_json(400, {"error": "invalid_request", "message": "Email and password are required."})
                     return
-                if not runtime.rate.allow(f"login:{self._client_key()}:{email}", 10, 300):
+                if not runtime.rate.allow(f"login:{email}", 10, 300) or not runtime.rate.allow(
+                    f"login-ip:{self._client_key()}", 60, 300
+                ):
                     self._send_json(429, {"error": "rate_limited", "message": "Too many sign-in attempts. Try again later."})
                     return
                 if not runtime.auth.verify_login(email, password):
@@ -1397,7 +1404,9 @@ loadTenants();
                 return
 
             if self.path == "/admin/login":
-                if not runtime.rate.allow(f"admin_login:{self._client_key()}", 5, 300):
+                if not runtime.rate.allow(f"admin_login:{self._client_key()}", 5, 300) or not runtime.rate.allow(
+                    "admin_login:global", 30, 300
+                ):
                     self._send_json(429, {"error": "rate_limited", "message": "Too many admin sign-in attempts."})
                     return
                 data = self._read_json()
