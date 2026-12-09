@@ -70,6 +70,17 @@ class AuthStore:
         self._conn.commit()
         return True
 
+    def delete_user(self, email: str) -> bool:
+        email = (email or "").strip().lower()
+        if not email:
+            return False
+        existed = self.get_user(email) is not None
+        self._conn.execute("DELETE FROM users WHERE email = ?", (email,))
+        self._conn.execute("DELETE FROM sessions WHERE email = ?", (email,))
+        self._conn.execute("DELETE FROM verify_codes WHERE email = ?", (email,))
+        self._conn.commit()
+        return existed
+
     def get_user(self, email: str) -> Optional[str]:
         row = self._conn.execute("SELECT password_hash FROM users WHERE email = ?", (email,)).fetchone()
         return row[0] if row else None
