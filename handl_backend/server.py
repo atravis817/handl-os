@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.6.0"
+HANDL_VERSION = "1.7.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -1040,6 +1040,20 @@ async function loadPlugins() {
     const res = await fetch('/integrations');
     const data = await readJson(res);
     if (res.ok && data.plugins && data.plugins.length) __loadedPlugins = data.plugins;
+    const health = data.health || {};
+    window.__integrationHealth = health;
+    const ids = (health.needs_reauth_ids || []).slice().sort().join(',');
+    const seen = localStorage.getItem('handl_reauth_seen') || '';
+    if (ids && ids !== seen) {
+      localStorage.setItem('handl_reauth_seen', ids);
+      toast(health.needs_reauth + ' integration session(s) need re-auth — open Tech Stack & Vault.', true);
+    } else if (!ids && seen) {
+      localStorage.setItem('handl_reauth_seen', '');
+    }
+    const nav = document.querySelectorAll('.nav-btn')[6];
+    if (nav) {
+      nav.textContent = health.needs_reauth ? '🔌 Tech Stack & Vault ⚠️' : '🔌 Tech Stack & Vault';
+    }
   } catch (e) {}
   renderPlugins();
 }
@@ -1057,9 +1071,10 @@ function renderPlugins() {
     <tr>
       <td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td style="color:var(--muted);">${esc(p.auth_mode)}</td>
       <td><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
-      <td><span class="tag ${p.connected?'ok':''}">${p.connected?'Connected':'Disconnected'}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
+      <td><span class="tag ${p.needs_reauth ? 'stall' : (p.connected ? 'ok' : '')}">${p.needs_reauth ? 'Needs re-auth' : (p.connected ? 'Connected' : 'Disconnected')}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn btn-sm btn-green" data-id="${esc(p.id)}" onclick="importPluginCsv('${esc(p.id)}')">Import CSV</button>
+        ${p.connected && !p.needs_reauth ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" onclick="markReauth('${esc(p.id)}')">Session dropped?</button>` : ''}
         <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button>
       </td>
     </tr>`).join('') : '<tr><td colspan="6" class="empty-state">No matching apps found.</td></tr>';
@@ -1131,6 +1146,16 @@ async function addCustomPlugin() {
   document.getElementById('subBrowserUrl').value = portal_url;
   document.getElementById('subBrowserLink').href = portal_url;
   document.getElementById('subBrowserModal').classList.remove('hidden');
+}
+async function markReauth(pluginId) {
+  const res = await fetch('/integrations/reauth', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: pluginId}),
+  });
+  if (!res.ok) { toast('Could not update connection health.', true); return; }
+  toast(pluginId + ' marked Needs re-auth.', true);
+  loadPlugins();
 }
 function importPluginCsv(pluginId) {
   if (requirePaywall()) return;
@@ -1939,7 +1964,10 @@ loadTenants();
                 return
 
             if self.path == "/integrations":
-                self._send_json(200, {"plugins": runtime.integrations.list_plugins()})
+                self._send_json(200, {
+                    "plugins": runtime.integrations.list_plugins(),
+                    "health": runtime.integrations.health_summary(),
+                })
                 return
             if self.path == "/ai/context":
                 self._send_json(200, {
@@ -2469,6 +2497,21 @@ loadTenants();
                     runtime.queue._log(tenant, "ai", f"AI_KEY_SAVED:{provider}")
                 saved = runtime.save_model_config(tenant, provider, model_id, api_key)
                 self._send_json(200, saved)
+                return
+
+            if self.path == "/integrations/reauth":
+                data = self._read_json()
+                plugin_id = (data.get("id") or "").strip()
+                if not plugin_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "id is required."})
+                    return
+                try:
+                    plugin = runtime.integrations.mark_reauth_needed(plugin_id)
+                except KeyError as exc:
+                    self._send_json(404, {"error": "not_found", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, plugin_id, "INTEGRATION_NEEDS_REAUTH")
+                self._send_json(200, {"plugin": plugin, "health": runtime.integrations.health_summary()})
                 return
 
             if self.path == "/integrations/import":
