@@ -26,7 +26,7 @@ from ai_client import HttpModelAdapter, adapter_for
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.5.0"
+HANDL_VERSION = "1.6.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -410,7 +410,7 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-plugins" class="hidden">
     <div class="top">
-      <div><h1>Tech Stack &amp; Retention Vault</h1><p>Manage logins, SSO sessions, and zero-retention policies</p></div>
+      <div><h1>Tech Stack &amp; Retention Vault</h1><p>No API keys. Sign in once in the portal, then import when you sync.</p></div>
     </div>
     <div class="card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." oninput="renderPlugins()" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
@@ -1057,8 +1057,11 @@ function renderPlugins() {
     <tr>
       <td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td style="color:var(--muted);">${esc(p.auth_mode)}</td>
       <td><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
-      <td><span class="tag ${p.connected?'ok':''}">${p.connected?'Connected':'Disconnected'}</span></td>
-      <td><button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button></td>
+      <td><span class="tag ${p.connected?'ok':''}">${p.connected?'Connected':'Disconnected'}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
+      <td style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-sm btn-green" data-id="${esc(p.id)}" onclick="importPluginCsv('${esc(p.id)}')">Import CSV</button>
+        <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button>
+      </td>
     </tr>`).join('') : '<tr><td colspan="6" class="empty-state">No matching apps found.</td></tr>';
 }
 const AI_MODELS = {
@@ -1128,6 +1131,32 @@ async function addCustomPlugin() {
   document.getElementById('subBrowserUrl').value = portal_url;
   document.getElementById('subBrowserLink').href = portal_url;
   document.getElementById('subBrowserModal').classList.remove('hidden');
+}
+function importPluginCsv(pluginId) {
+  if (requirePaywall()) return;
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.csv,text/csv';
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const text = await file.text();
+    const res = await fetch('/integrations/import', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id: pluginId, csv: text, language: currentLang}),
+    });
+    const data = await readJson(res);
+    if (!res.ok) { toast(friendlyError(data, 'Import failed.'), true); return; }
+    const b = data.brief || {};
+    toast('Imported ' + (b.total_opportunities || 0) + ' rows from ' + pluginId + '. ' + (b.do_first_count || 0) + ' need action.', false);
+    window.__doFirst = b.do_first || [];
+    document.getElementById('kTotal').textContent = b.total_opportunities || 0;
+    document.getElementById('kDoFirst').textContent = b.do_first_count || 0;
+    loadQueue();
+    loadPlugins();
+  };
+  input.click();
 }
 async function togglePlugin(id, connected) {
   if (connected) {
@@ -2440,6 +2469,44 @@ loadTenants();
                     runtime.queue._log(tenant, "ai", f"AI_KEY_SAVED:{provider}")
                 saved = runtime.save_model_config(tenant, provider, model_id, api_key)
                 self._send_json(200, saved)
+                return
+
+            if self.path == "/integrations/import":
+                data = self._read_json()
+                plugin_id = (data.get("id") or "").strip()
+                csv_str = data.get("csv") or ""
+                if not plugin_id or not csv_str:
+                    self._send_json(400, {"error": "invalid_request", "message": "id and csv are required."})
+                    return
+                try:
+                    plugin = runtime.integrations.mark_imported(plugin_id)
+                except KeyError as exc:
+                    self._send_json(404, {"error": "not_found", "message": str(exc)})
+                    return
+                runtime.pipelines[tenant] = csv_str
+                brief = triage_pipeline_csv(csv_str)
+                runtime.synced_opps[tenant] = brief["do_first"]
+                runtime.last_brief[tenant] = {
+                    "total_opportunities": brief["total_opportunities"],
+                    "do_first_count": brief["do_first_count"],
+                }
+                lang = data.get("language") or "en"
+                for opp in brief["do_first"]:
+                    reasons = opp["reasons"]
+                    if any(r.startswith("Track C:") for r in reasons):
+                        task_type = "track_c_bill"
+                    elif any("stalled" in r for r in reasons):
+                        task_type = "stage4_followup"
+                    elif any(r.startswith("Open Cases:") for r in reasons):
+                        task_type = "case_followup"
+                    else:
+                        continue
+                    draft = runtime.generate_draft(tenant, task_type, {"customer_name": opp["name"]}, language=lang)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
+                    follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
+                runtime.queue._log(tenant, plugin_id, f"INTEGRATION_IMPORT:{brief['total_opportunities']}")
+                self._send_json(200, {"plugin": plugin, "brief": brief})
                 return
 
             if self.path == "/integrations/browser_login":

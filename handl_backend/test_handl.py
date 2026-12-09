@@ -470,6 +470,24 @@ class TestAuthFlows(HttpTestBase):
         draft = adapter.generate_draft("track_c_bill", {"customer_name": "Sam"}, "en")
         self.assertIn("subject to site survey", draft.lower())
 
+    def test_integration_import_without_api_key(self) -> None:
+        cookie = self._login_fresh("importer@example.com")
+        code, plugins, _ = self.request("/integrations", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(any(p["id"] == "salesforce" for p in plugins["plugins"]))
+        code, res, _ = self.request(
+            "/integrations/import",
+            {"id": "salesforce", "csv": SYNTHETIC_CSV},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["plugin"]["id"], "salesforce")
+        self.assertTrue(res["plugin"]["last_import"])
+        self.assertEqual(res["brief"]["do_first_count"], 2)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(q["items"])
+
     def test_integrations_register_requires_admin(self) -> None:
         cookie = self._login_fresh("plugin@example.com")
         code, _ = self.request_error(

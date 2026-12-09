@@ -12,17 +12,17 @@ from auth_store import data_dir
 
 
 DEFAULT_PLUGINS = [
-    {"id": "salesforce", "name": "Salesforce", "category": "CRM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "hubspot", "name": "HubSpot", "category": "CRM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "servicetitan", "name": "ServiceTitan", "category": "Home Services FSM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "jobnimbus", "name": "JobNimbus / AccuLynx", "category": "Roofing CRM", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "roofr", "name": "Roofr", "category": "Roofing Proposals", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "aurora_onedraw", "name": "Aurora / OneDRAW", "category": "Design & Proposals", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "outlook", "name": "Microsoft Outlook / Gmail", "category": "Email", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "sms_whatsapp", "name": "SMS / iMessage / WhatsApp", "category": "Messaging", "auth_mode": "Device / Sanctioned Gateway", "retention_days": 365, "connected": False},
-    {"id": "finance", "name": "LightReach / GoodLeap / Sunnova", "category": "Financing", "auth_mode": "In-Browser SSO (Always Connected)", "retention_days": 365, "connected": False},
-    {"id": "utilities", "name": "Utilities & State Incentives", "category": "Utility", "auth_mode": "Portal / Public", "retention_days": 365, "connected": True},
-    {"id": "agentic_model", "name": "Agentic Model Adapter", "category": "AI Runtime", "auth_mode": "Pluggable (Any Model)", "retention_days": 365, "connected": True},
+    {"id": "salesforce", "name": "Salesforce", "category": "CRM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "hubspot", "name": "HubSpot", "category": "CRM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "servicetitan", "name": "ServiceTitan", "category": "Home Services FSM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "jobnimbus", "name": "JobNimbus / AccuLynx", "category": "Roofing CRM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "roofr", "name": "Roofr", "category": "Roofing Proposals", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "aurora_onedraw", "name": "Aurora / OneDRAW", "category": "Design & Proposals", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "outlook", "name": "Microsoft Outlook / Gmail", "category": "Email", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "sms_whatsapp", "name": "SMS / iMessage / WhatsApp", "category": "Messaging", "auth_mode": "No API key · device / paste", "retention_days": 365, "connected": False},
+    {"id": "finance", "name": "LightReach / GoodLeap / Sunnova", "category": "Financing", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
+    {"id": "utilities", "name": "Utilities & State Incentives", "category": "Utility", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": True},
+    {"id": "agentic_model", "name": "Agentic Model Adapter", "category": "AI Runtime", "auth_mode": "Your model key · optional", "retention_days": 365, "connected": True},
 ]
 
 
@@ -35,6 +35,7 @@ class PluginConnection:
     retention_days: int
     connected: bool
     updated_at: str = ""
+    last_import: str = ""
 
 
 class IntegrationManager:
@@ -95,7 +96,17 @@ class IntegrationManager:
         self._save()
         return asdict(p)
 
-    def register_plugin(self, plugin_id: str, name: str, category: str = "Custom", auth_mode: str = "API / Webhook", retention_days: int = 7) -> Dict:
+    def mark_imported(self, plugin_id: str) -> Dict:
+        if plugin_id not in self._plugins:
+            raise KeyError(f"Plugin '{plugin_id}' not found.")
+        p = self._plugins[plugin_id]
+        p.connected = True
+        p.last_import = datetime.now(timezone.utc).isoformat()
+        p.updated_at = p.last_import
+        self._save()
+        return asdict(p)
+
+    def register_plugin(self, plugin_id: str, name: str, category: str = "Custom", auth_mode: str = "No API key · portal + import", retention_days: int = 7) -> Dict:
         p = PluginConnection(
             id=plugin_id,
             name=name,
