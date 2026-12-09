@@ -771,6 +771,9 @@ class TestStaticRoutes(HttpTestBase):
         self.assertIn("/apple-touch-icon.png", text)
         self.assertIn("function maskEmail", text)
         self.assertIn("maskEmail(t.tenant_id)", text)
+        self.assertIn("Owner override", text)
+        self.assertIn("Sub active", text)
+        self.assertIn("Signed out", text)
 
 
 if __name__ == "__main__":

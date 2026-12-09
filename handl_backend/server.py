@@ -886,20 +886,50 @@ async function sendFeedback() {
 async function refreshSessionState() {
   const res = await fetch('/billing/status');
   const st = await readJson(res);
-  const signedIn = !!localStorage.getItem('handl_user') && res.ok && !!st.tenant_id;
+  const who = localStorage.getItem('handl_user') || '';
+  const signedIn = !!who && res.ok && !!st.tenant_id;
   window.__handlActive = !!(signedIn && st.active);
   const pill = document.getElementById('subPill');
   const pillText = document.getElementById('subPillText');
+  const killDot = document.getElementById('killDot');
   const signOutBtn = document.getElementById('signOutBtn');
-  if (signedIn && st.active) {
-    pill.className = 'kill-box';
-    pillText.textContent = 'Subscription Active · Kill Switch Armed';
-  } else if (signedIn) {
-    pill.className = 'kill-box warn';
-    pillText.textContent = 'Subscription ' + (st.reason || 'inactive');
+  const reason = st.reason || '';
+  let label, pillClass, dotColor;
+  if (!signedIn) {
+    label = 'Signed out';
+    pillClass = 'kill-box muted';
+    dotColor = 'var(--muted)';
+  } else if (st.active && reason === 'owner_override') {
+    label = 'Signed in · Owner override · Pro';
+    pillClass = 'kill-box';
+    dotColor = 'var(--accent)';
+  } else if (st.active && reason === 'active') {
+    label = 'Signed in · Sub active';
+    pillClass = 'kill-box';
+    dotColor = 'var(--green)';
+  } else if (st.active) {
+    label = 'Signed in · Pro (' + reason + ')';
+    pillClass = 'kill-box';
+    dotColor = 'var(--green)';
+  } else if (reason === 'pending_payment' || reason === 'pending_verification' || reason === 'subscription_not_found') {
+    label = 'Signed in · Browse mode · Checkout';
+    pillClass = 'kill-box warn';
+    dotColor = 'var(--amber)';
+  } else if (reason === 'past_due') {
+    label = 'Signed in · Past due';
+    pillClass = 'kill-box warn';
+    dotColor = 'var(--amber)';
   } else {
-    pill.className = 'kill-box muted';
-    pillText.textContent = 'Not signed in';
+    label = 'Signed in · Unpaid · Kill switch';
+    pillClass = 'kill-box warn';
+    dotColor = 'var(--red)';
+  }
+  if (signedIn && who) label += ' · ' + maskEmail(who);
+  pill.className = pillClass;
+  pillText.textContent = label;
+  if (killDot) {
+    killDot.style.background = dotColor;
+    killDot.style.boxShadow = '0 0 8px ' + dotColor;
   }
   signOutBtn.classList.toggle('hidden', !signedIn);
   updateAdminPanels();
