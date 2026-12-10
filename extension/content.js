@@ -18,7 +18,6 @@ function extractRows() {
       rows.push(obj);
     });
   });
-  // list-view fallback: role=gridrow / common CRM list rows
   if (!rows.length) {
     document.querySelectorAll('[role="row"], .list-view-row, .data-grid-row').forEach((r) => {
       const cells = Array.from(r.querySelectorAll('[role="gridcell"], [role="cell"], td'))

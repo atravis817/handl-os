@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.10.0"
+HANDL_VERSION = "1.11.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -458,7 +458,7 @@ def create_handler(runtime: HandlRuntime):
     </div>
     <div class="card" style="margin-bottom:14px;">
       <div class="card-head"><h2>Browser sync (recommended)</h2><span style="font-size:11px;color:var(--muted);">Your session, your IP — no keys</span></div>
-      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Install <strong>Handl Sync</strong> (<code>extension/</code> in the repo) in Chrome, open any CRM list view, click the toolbar icon. Rows land in Handl instantly.</p>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Install <strong>Handl Sync</strong> (<code>extension/</code> in the repo). Open your CRM tabs as usual — hands-free auto-sync every 10 minutes, or click the toolbar icon to sync now.</p>
       <p style="font-size:11px;color:var(--muted);margin:0;">Or drag this bookmarklet to your bookmarks bar: <a id="bookmarklet" href="#" onclick="return false;" style="color:var(--accent);">Handl → Sync page</a></p>
     </div>
     <div class="card" style="margin-bottom:14px;">
