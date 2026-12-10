@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.12.1"
+HANDL_VERSION = "1.12.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -220,7 +220,30 @@ def create_handler(runtime: HandlRuntime):
     --bg: #09090b; --sidebar: #0c0c0f; --card: #121217; --border: rgba(255,255,255,0.08);
     --text: #fafafa; --muted: #a1a1aa; --accent: #6366f1; --accent-glow: rgba(99,102,241,0.22);
     --green: #10b981; --amber: #f59e0b; --red: #ef4444;
+    --glass: rgba(18,18,23,0.82); --glass-border: rgba(255,255,255,0.12);
   }
+  html[data-theme="light"] {
+    --bg: #f4f5f7; --sidebar: rgba(255,255,255,0.88); --card: #ffffff; --border: rgba(15,17,23,0.10);
+    --text: #111318; --muted: #5c6370; --accent: #4f46e5; --accent-glow: rgba(79,70,229,0.18);
+    --green: #059669; --amber: #d97706; --red: #dc2626;
+    --glass: rgba(255,255,255,0.86); --glass-border: rgba(15,17,23,0.10);
+  }
+  html[data-theme="light"] .card,
+  html[data-theme="light"] .step { background: var(--card); box-shadow: 0 1px 2px rgba(16,24,40,0.06), 0 8px 24px rgba(16,24,40,0.06); }
+  html[data-theme="light"] aside,
+  html[data-theme="light"] #relayDock,
+  html[data-theme="light"] .toast,
+  html[data-theme="light"] #tourModal { background: var(--glass); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%); }
+  html[data-theme="light"] .btn-ghost { background: rgba(15,17,23,0.04); border-color: var(--border); }
+  html[data-theme="light"] .tag { background: rgba(217,119,6,0.12); color: var(--amber); }
+  html[data-theme="light"] .tag.ok { background: rgba(5,150,105,0.12); color: var(--green); }
+  html[data-theme="light"] .tag.stall { background: rgba(220,38,38,0.10); color: var(--red); }
+  html[data-theme="light"] .kill-box { background: rgba(5,150,105,0.10); border-color: rgba(5,150,105,0.25); }
+  html[data-theme="light"] .kill-box.warn { background: rgba(217,119,6,0.12); border-color: rgba(217,119,6,0.3); }
+  html[data-theme="light"] .kill-box.muted { background: rgba(15,17,23,0.04); }
+  html[data-theme="light"] input,
+  html[data-theme="light"] select,
+  html[data-theme="light"] textarea { background: #fff; color: var(--text); border-color: var(--border); }
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
   aside { width: 230px; background: rgba(12,12,15,0.88); backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); border-right: 1px solid rgba(255,255,255,0.08); padding: 20px 14px; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 8px 0 32px rgba(0,0,0,0.25); }
@@ -652,6 +675,10 @@ def create_handler(runtime: HandlRuntime):
     <button class="btn btn-sm" onclick="askDockRelay()">Ask</button>
   </div>
   <div id="dockReply" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
+  <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;margin-top:8px;opacity:0.85;">
+    <span style="font-size:10px;color:var(--muted);">Theme</span>
+    <button id="themeToggle" class="btn btn-sm btn-ghost" onclick="toggleTheme()" title="Switch light / dark">☾</button>
+  </div>
 </div>
 <div id="toast" class="toast" role="status"></div>
 
@@ -1503,6 +1530,16 @@ function nextTourStep() {
   tourIdx++;
   renderTour();
 }
+function applyTheme(mode) {
+  document.documentElement.setAttribute('data-theme', mode);
+  const b = document.getElementById('themeToggle');
+  if (b) b.textContent = mode === 'light' ? '☀️' : '☾';
+}
+function toggleTheme() {
+  const next = (document.documentElement.getAttribute('data-theme') === 'light') ? 'dark' : 'light';
+  localStorage.setItem('handl_theme', next);
+  applyTheme(next);
+}
 function setupNavToggle() {
   const toggle = document.getElementById('navToggle');
   const aside = document.querySelector('aside');
@@ -1549,6 +1586,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 setupNavToggle();
+applyTheme(localStorage.getItem('handl_theme') || 'dark');
 refreshSessionState().then(() => {
   if (localStorage.getItem('handl_user') && !localStorage.getItem('handl_tour_done')) startTour();
 });
