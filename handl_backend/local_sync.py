@@ -1,6 +1,7 @@
 """Seamless OS-level capture: Mail + Safari + Chrome via AppleScript. No extension, no keys."""
 
 import json
+import os
 import subprocess
 import urllib.error
 import urllib.request
@@ -173,7 +174,47 @@ def capture_all() -> List[Dict[str, Any]]:
     return [b for b in blocks if b.get("rows")]
 
 
+def _outbox_path() -> str:
+    import os
+    base = os.path.expanduser("~/Library/Application Support/Handl")
+    os.makedirs(base, exist_ok=True)
+    return os.path.join(base, "outbox.jsonl")
+
+
+def spool_block(block: Dict[str, Any]) -> None:
+    try:
+        with open(_outbox_path(), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(block) + "\n")
+    except OSError:
+        pass
+
+
+def drain_outbox(limit: int = 50) -> List[Dict[str, Any]]:
+    path = _outbox_path()
+    if not os.path.exists(path):
+        return []
+    import os as _os
+    items = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                try:
+                    items.append(json.loads(line))
+                except ValueError:
+                    pass
+    if len(items) > limit:
+        keep, items = items[limit:], items[:limit]
+        with open(path, "w", encoding="utf-8") as fh:
+            for it in keep:
+                fh.write(json.dumps(it) + "\n")
+    else:
+        open(path, "w", encoding="utf-8").close()
+    return items
+
+
 def push_to_handl(api_base: str, bearer: str = "", cookie: str = "") -> Dict[str, Any]:
+    import os as _os
     blocks = capture_all()
     total = 0
     results = []
@@ -202,7 +243,32 @@ def push_to_handl(api_base: str, bearer: str = "", cookie: str = "") -> Dict[str
                 total += int(data.get("imported") or 0)
                 results.append({"source": block.get("source"), "ok": True, "imported": data.get("imported")})
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            results.append({"source": block.get("source"), "ok": False, "error": type(exc).__name__})
+            spool_block(block)  # offline: retain locally until network returns
+            results.append({"source": block.get("source"), "ok": False, "error": type(exc).__name__, "spooled": True})
+    # send anything previously captured while offline
+    for block in drain_outbox():
+        payload = {
+            "id": "browser_session",
+            "source_url": block.get("url") or "",
+            "source_title": block.get("title") or "",
+            "rows": block.get("rows") or [],
+            "captured_from": block.get("source"),
+            "replayed": True,
+        }
+        req = urllib.request.Request(
+            api_base.rstrip("/") + "/import/page",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                total += int(data.get("imported") or 0)
+                results.append({"source": "outbox", "ok": True, "imported": data.get("imported")})
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            spool_block(block)
+            results.append({"source": "outbox", "ok": False, "error": type(exc).__name__})
     return {"blocks": len(blocks), "imported": total, "results": results}
 
 
