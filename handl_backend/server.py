@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.1"
+HANDL_VERSION = "1.19.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -353,7 +353,7 @@ def create_handler(runtime: HandlRuntime):
       <span onclick="document.getElementById('authModal').classList.remove('hidden')" title="Click to Sign In / Sign Up" style="display:flex;align-items:center;gap:6px;cursor:pointer;min-width:0;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;flex-shrink:0;"></span><span id="subPillText">Not signed in</span></span>
       <div class="subPillActions">
         <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
-        <button class="btn btn-ghost btn-sm" title="Send Feedback to Antigravity" onclick="sendFeedback()">💬</button>
+        <button class="btn btn-ghost btn-sm" title="Send QA feedback to Handl" onclick="sendFeedback()">💬</button>
       </div>
     </div>
     <button id="signOutBtn" class="btn btn-ghost btn-sm hidden signOutRow" onclick="signOut()">Sign Out</button>
@@ -1653,7 +1653,7 @@ async function signOut() {
   await refreshSessionState();
 }
 async function sendFeedback() {
-  const msg = prompt('Send feedback directly to Antigravity:');
+  const msg = prompt('QA feedback (blockers, nits, delight) - it lands in Handl triage:');
   if (!msg || !msg.trim()) return;
   await fetch('/feedback', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg.trim(), user: localStorage.getItem('handl_user') || 'anonymous'}) });
   toast('Feedback sent to Antigravity!', false);
