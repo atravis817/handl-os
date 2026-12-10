@@ -2992,6 +2992,20 @@ loadTenants();
                     self._send_json(500, {"created": False, "error": "backup_failed"})
                 return
 
+            if self.path == "/oauth/apps":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                data = self._read_json()
+                pid = (data.get("id") or "").strip()
+                if not pid or pid not in PROVIDER_BY_ID:
+                    self._send_json(400, {"error": "invalid_request", "message": "valid id is required."})
+                    return
+                runtime.oauth.set_app_credentials(pid, (data.get("client_id") or "").strip(), (data.get("client_secret") or "").strip())
+                runtime.queue._log("admin", pid, "OAUTH_APP_CONFIGURED")
+                self._send_json(200, {"id": pid, "configured": True})
+                return
+
             try:
                 runtime.kill_switch.assert_active(tenant)
             except PermissionError as exc:
@@ -3110,20 +3124,6 @@ loadTenants();
                     runtime.queue._log(tenant, "ai", f"AI_KEY_SAVED:{provider}")
                 saved = runtime.save_model_config(tenant, provider, model_id, api_key)
                 self._send_json(200, saved)
-                return
-
-            if self.path == "/oauth/apps":
-                if not self._require_admin():
-                    self._send_unauthorized()
-                    return
-                data = self._read_json()
-                pid = (data.get("id") or "").strip()
-                if not pid or pid not in PROVIDER_BY_ID:
-                    self._send_json(400, {"error": "invalid_request", "message": "valid id is required."})
-                    return
-                runtime.oauth.set_app_credentials(pid, (data.get("client_id") or "").strip(), (data.get("client_secret") or "").strip())
-                runtime.queue._log("admin", pid, "OAUTH_APP_CONFIGURED")
-                self._send_json(200, {"id": pid, "configured": True})
                 return
 
             if self.path == "/integrations/api_key":
