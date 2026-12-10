@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.14.1"
+HANDL_VERSION = "1.14.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -704,17 +704,21 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
+<div id="relayBar" title="Click to expand Relay" style="position:fixed;left:10px;bottom:10px;height:34px;padding:0 18px;background:rgba(99,102,241,0.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.2);border-radius:17px;cursor:pointer;z-index:120;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;letter-spacing:0.8px;user-select:none;box-shadow:0 12px 32px rgba(0,0,0,0.42);" onclick="expandRelay()">⚡ RELAY</div>
 <div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:rgba(18,18,23,0.78);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid rgba(255,255,255,0.12);border-radius:16px;padding:12px;box-shadow:0 24px 60px rgba(0,0,0,0.5),0 1px 0 rgba(255,255,255,0.08) inset;z-index:99;">
-  <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:6px;">⚡ RELAY · QUICK ASK</div>
+  <div id="relayDrag" style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;cursor:move;user-select:none;">
+    <div style="font-size:11px;font-weight:700;color:var(--accent);">⚡ RELAY · QUICK ASK</div>
+    <div style="display:flex;gap:4px;align-items:center;">
+      <span style="font-size:10px;color:var(--muted);">Theme</span>
+      <button id="themeToggle" class="btn btn-sm btn-ghost" onclick="event.stopPropagation();toggleTheme()" title="Switch light / dark">☾</button>
+      <button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();collapseRelay()" title="Collapse">—</button>
+    </div>
+  </div>
   <div style="display:flex;gap:6px;">
     <input id="dockInput" type="text" placeholder="Ask Relay on any page..." style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;" />
     <button class="btn btn-sm" onclick="askDockRelay()">Ask</button>
   </div>
   <div id="dockReply" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
-  <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;margin-top:8px;opacity:0.85;">
-    <span style="font-size:10px;color:var(--muted);">Theme</span>
-    <button id="themeToggle" class="btn btn-sm btn-ghost" onclick="toggleTheme()" title="Switch light / dark">☾</button>
-  </div>
 </div>
 <div id="toast" class="toast" role="status"></div>
 
@@ -1601,6 +1605,55 @@ function toggleTheme() {
   localStorage.setItem('handl_theme', next);
   applyTheme(next);
 }
+function collapseRelay() {
+  document.getElementById('relayDock').style.display = 'none';
+  const bar = document.getElementById('relayBar');
+  bar.style.display = 'flex';
+  localStorage.setItem('handl_relay', 'collapsed');
+}
+function expandRelay() {
+  document.getElementById('relayBar').style.display = 'none';
+  document.getElementById('relayDock').style.display = 'block';
+  localStorage.setItem('handl_relay', 'open');
+}
+function setupRelayDrag() {
+  const dock = document.getElementById('relayDock');
+  const handle = document.getElementById('relayDrag');
+  if (!dock || !handle) return;
+  const saved = JSON.parse(localStorage.getItem('handl_relay_pos') || 'null');
+  if (saved && saved.left != null) {
+    dock.style.left = saved.left + 'px';
+    dock.style.top = saved.top + 'px';
+    dock.style.right = 'auto';
+    dock.style.bottom = 'auto';
+  }
+  let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    dragging = true;
+    const r = dock.getBoundingClientRect();
+    dock.style.left = r.left + 'px';
+    dock.style.top = r.top + 'px';
+    dock.style.right = 'auto';
+    dock.style.bottom = 'auto';
+    sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+    handle.setPointerCapture(e.pointerId);
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const x = Math.max(8, Math.min(window.innerWidth - 80, ox + e.clientX - sx));
+    const y = Math.max(8, Math.min(window.innerHeight - 80, oy + e.clientY - sy));
+    dock.style.left = x + 'px';
+    dock.style.top = y + 'px';
+  });
+  handle.addEventListener('pointerup', (e) => {
+    if (!dragging) return;
+    dragging = false;
+    try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
+    const r = dock.getBoundingClientRect();
+    localStorage.setItem('handl_relay_pos', JSON.stringify({ left: r.left, top: r.top }));
+  });
+}
 function setupNavToggle() {
   const toggle = document.getElementById('navToggle');
   const aside = document.querySelector('aside');
@@ -1647,7 +1700,10 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 setupNavToggle();
+setupRelayDrag();
 applyTheme(localStorage.getItem('handl_theme') || 'dark');
+if (localStorage.getItem('handl_relay') === 'collapsed') collapseRelay();
+else document.getElementById('relayBar').style.display = 'none';
 refreshSessionState().then(() => {
   if (localStorage.getItem('handl_user') && !localStorage.getItem('handl_tour_done')) startTour();
 });
