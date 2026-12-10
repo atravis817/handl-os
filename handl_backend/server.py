@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.18.1"
+HANDL_VERSION = "1.18.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -341,7 +341,7 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" onclick="showTab('pipeline', this)">📊 Pipeline &amp; Stages</button>
     <button class="nav-btn" onclick="showTab('miner', this)">⛏️ Opportunity Miner</button>
     <button class="nav-btn" onclick="showTab('voice', this)">🎙️ Voice Coaching</button>
-    <button class="nav-btn" onclick="showTab('plugins', this)">🔌 Tech Stack &amp; Vault</button>
+    <button class="nav-btn" id="navPluginsBtn" onclick="showTab('plugins', this)">🔌 Tech Stack &amp; Vault</button>
     <button class="nav-btn" onclick="showTab('audit', this)">📜 Audit &amp; Autonomy Log</button>
     <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
     <button class="nav-btn hidden" id="navOwnerBtn" onclick="showTab('owner', this)">🛡️ Command Center</button>
@@ -397,7 +397,7 @@ def create_handler(runtime: HandlRuntime):
       <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
 
-    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" onclick="showTab('plugins', document.querySelectorAll('.nav-btn')[7])">
+    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" onclick="showTab('plugins', document.getElementById('navPluginsBtn'))">
       <div style="display:flex;align-items:center;gap:10px;">
         <span style="font-size:18px;">🔄</span>
         <div style="flex:1;">
@@ -809,7 +809,7 @@ async function runTriage() {
   const sf = plugins.find(p => p.id === 'salesforce');
   if (!sf || !sf.connected) {
     toast('Connect your CRM (Salesforce, HubSpot, ServiceTitan, JobNimbus) in Tech Stack & Vault first.', true);
-    showTab('plugins', document.querySelectorAll('.nav-btn')[7]);
+    showTab('plugins', document.getElementById('navPluginsBtn'));
     return;
   }
   const csvBox = document.getElementById('csvInputBox');
@@ -1180,7 +1180,7 @@ async function loadPlugins() {
     } else if (!ids && seen) {
       localStorage.setItem('handl_reauth_seen', '');
     }
-    const nav = document.querySelectorAll('.nav-btn')[6];
+    const nav = document.getElementById('navPluginsBtn');
     if (nav) {
       nav.textContent = health.needs_reauth ? '🔌 Tech Stack & Vault ⚠️' : '🔌 Tech Stack & Vault';
     }
