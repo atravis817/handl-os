@@ -501,6 +501,17 @@ class TestAuthFlows(HttpTestBase):
         row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
         self.assertEqual(row["role"], "owner")
 
+    def test_agent_api_key_scoped(self) -> None:
+        # runtime config agent_key set in test env
+        from server import create_handler
+        self.runtime.agent_key = "handl_pub_test"
+        self.runtime.kill_switch.set_status("agent@handl", True, "pro", "active")
+        code, res, _ = self.request("/agent/info", method="GET", headers={"Authorization": "Bearer handl_pub_test"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        code, _ = self.request_error("/agent/info", method="GET", headers={"Authorization": "Bearer wrong"})
+        self.assertEqual(code, 401)
+
     def test_send_from_handl_requires_recipient(self) -> None:
         cookie = self._login_fresh("sender@example.com")
         code, res, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})

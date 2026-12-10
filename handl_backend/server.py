@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.12.4"
+HANDL_VERSION = "1.12.5"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -59,6 +59,7 @@ class HandlConfig:
         admin_token: str = "",
         admin_email: str = "admin@handl.os",
         admin_password: str = "",
+        agent_key: str = "",
         stripe_webhook_secret: str = "",
         session_secret: str = "",
         allowed_origin: str = "",
@@ -68,6 +69,7 @@ class HandlConfig:
         self.admin_token = admin_token
         self.admin_email = admin_email
         self.admin_password = admin_password or admin_token
+        self.agent_key = agent_key
         self.stripe_webhook_secret = stripe_webhook_secret
         self.session_secret = session_secret
         self.allowed_origin = allowed_origin or "http://localhost:8080"
@@ -80,6 +82,7 @@ class HandlConfig:
             admin_token=os.environ.get("HANDL_ADMIN_TOKEN", ""),
             admin_email=os.environ.get("HANDL_ADMIN_EMAIL", "admin@handl.os"),
             admin_password=os.environ.get("HANDL_ADMIN_PASSWORD", ""),
+            agent_key=os.environ.get("HANDL_AGENT_API_KEY", ""),
             stripe_webhook_secret=os.environ.get("HANDL_STRIPE_WEBHOOK_SECRET", ""),
             session_secret=os.environ.get("HANDL_SESSION_SECRET", ""),
             allowed_origin=os.environ.get("HANDL_ALLOWED_ORIGIN", ""),
@@ -140,7 +143,11 @@ class HandlRuntime:
         self.brief_history: Dict[str, List[Dict[str, int]]] = {}
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
         self.admin_sessions: Dict[str, float] = {}
+        self.agent_key = getattr(self.config, "agent_key", "") or os.environ.get("HANDL_AGENT_API_KEY", "")
         self.rate = RateLimiter()
+        if self.agent_key:
+            self.kill_switch.set_status("agent@handl", True, "pro", "active")
+
         import sqlite3
         self._conn = sqlite3.connect(str(db_path) if db_path else str(data_dir() / "handl.db"), check_same_thread=False)
         self._conn.execute("PRAGMA busy_timeout=5000")
@@ -1693,8 +1700,19 @@ refreshSessionState().then(() => {
             session_id, sig = raw.rsplit(".", 1)
             return session_id if ct_eq(sig, self._sign(session_id)) else ""
 
+        def _agent_authed(self) -> bool:
+            header = self.headers.get("Authorization", "")
+            if not header.startswith("Bearer ") or not runtime.agent_key:
+                return False
+            return ct_eq(header[7:], runtime.agent_key)
+
         def _tenant(self) -> str:
-            return self._session_user()
+            user = self._session_user()
+            if user:
+                return user
+            if self._agent_authed():
+                return "agent@handl"
+            return ""
 
         def _set_session_cookie(self, session_id: str) -> str:
             cookie = f"handl_session={session_id}.{self._sign(session_id)}; HttpOnly; SameSite=Lax; Path=/"
@@ -2010,6 +2028,18 @@ loadTenants();
                     "is_admin": is_admin,
                 })
                 return
+            if self.path == "/agent/info":
+                if not self._agent_authed():
+                    self._send_json(401, {"error": "unauthorized_agent"})
+                    return
+                self._send_json(200, {
+                    "ok": True,
+                    "tenant": "agent@handl",
+                    "endpoints": ["/triage/csv", "/triage/summary", "/queue", "/queue/{id}/approve", "/queue/{id}/send", "/helper/ask", "/feedback", "/import/page", "/integrations"],
+                    "version": HANDL_VERSION,
+                })
+                return
+
             if self.path == "/health":
                 self._send_json(200, {"status": "ok", "service": "handl-backend", "version": HANDL_VERSION})
                 return
