@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.12.3"
+HANDL_VERSION = "1.12.4"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -458,7 +458,7 @@ def create_handler(runtime: HandlRuntime):
     </div>
     <div class="card">
       <table>
-        <thead><tr><th>System</th><th>Category</th><th>Auth Mode</th><th>Retention</th><th>Status</th><th>Action</th></tr></thead>
+        <thead><tr><th>System</th><th>Category</th><th>How it connects</th><th>Retention</th><th>Status</th><th>Live sync</th><th>One-time file</th></tr></thead>
         <tbody id="pluginTable"></tbody>
       </table>
     </div>
@@ -1092,14 +1092,17 @@ function renderPlugins() {
       <td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td style="color:var(--muted);">${esc(p.auth_mode)}</td>
       <td><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
       <td><span class="tag ${p.needs_reauth ? 'stall' : (p.connected ? 'ok' : '')}">${p.needs_reauth ? 'Needs re-auth' : (p.connected ? 'Connected' : 'Disconnected')}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn btn-sm btn-green" data-id="${esc(p.id)}" onclick="importPluginCsv('${esc(p.id)}')">Import CSV</button>
-        ${(/outlook|mail|gmail|email/i.test(p.id + ' ' + (p.name||'')) ) ? `<button class="btn btn-sm" onclick="toast('Open Outlook/Gmail in Chrome with Handl Sync installed — it auto-pulls from that tab every 10 min.', false)">Live mail</button>` : ''}
-        <button class="btn btn-sm btn-ghost" onclick="openApiKeyModal('${esc(p.id)}')">${p.has_api_key ? 'API key ✓' : 'API key'}</button>
+      <td>
+        <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':(/outlook|mail|gmail|email/i.test(p.id + ' ' + (p.name||'')) ? 'Live mail sync' : 'Live sync')}</button>
         ${p.connected && !p.needs_reauth ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" onclick="markReauth('${esc(p.id)}')">Session dropped?</button>` : ''}
-        <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button>
       </td>
-    </tr>`).join('') : '<tr><td colspan="6" class="empty-state">No matching apps found.</td></tr>';
+      <td>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm" data-id="${esc(p.id)}" onclick="importPluginCsv('${esc(p.id)}')" title="One-time file only — not live">Upload file</button>
+          <button class="btn btn-sm btn-ghost" onclick="openApiKeyModal('${esc(p.id)}')">${p.has_api_key ? 'Key ✓' : 'API key'}</button>
+        </div>
+      </td>
+    </tr>`).join('') : '<tr><td colspan="7" class="empty-state">No matching apps found.</td></tr>';
 }
 const AI_MODELS = {
   openai: 'gpt-4o-mini',
