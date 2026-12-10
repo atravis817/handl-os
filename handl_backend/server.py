@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.16.2"
+HANDL_VERSION = "1.17.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -224,10 +224,14 @@ def create_handler(runtime: HandlRuntime):
 <title>Handl — Autonomous Sales OS</title>
 <style>
   :root {
-    --bg: #09090b; --sidebar: #0c0c0f; --card: #121217; --border: rgba(255,255,255,0.08);
-    --text: #fafafa; --muted: #a1a1aa; --accent: #6366f1; --accent-glow: rgba(99,102,241,0.22);
+    --bg: #09090b; --sidebar: #0c0c0f; --card: #121217; --border: rgba(255,255,255,0.06);
+    --text: #fafafa; --muted: #a1a1aa; --accent: #6366f1; --accent-glow: rgba(99,102,241,0.18);
     --green: #10b981; --amber: #f59e0b; --red: #ef4444;
-    --glass: rgba(18,18,23,0.82); --glass-border: rgba(255,255,255,0.12);
+    --glass: rgba(18,18,23,0.82); --glass-border: rgba(255,255,255,0.10);
+    --r-lg: 18px; --r-md: 12px; --r-sm: 9px;
+    --pad: 14px; --gap: 10px;
+    --shadow: 0 1px 0 rgba(255,255,255,0.04) inset, 0 2px 8px rgba(0,0,0,0.18);
+    --shadow-lift: 0 1px 0 rgba(255,255,255,0.06) inset, 0 10px 28px rgba(0,0,0,0.28);
   }
   html[data-theme="light"] {
     --bg: #f4f5f7; --sidebar: rgba(255,255,255,0.88); --card: #ffffff; --border: rgba(15,17,23,0.10);
@@ -253,38 +257,38 @@ def create_handler(runtime: HandlRuntime):
   html[data-theme="light"] textarea { background: #fff; color: var(--text); border-color: var(--border); }
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
-  aside { width: 230px; background: rgba(12,12,15,0.88); backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); border-right: 1px solid rgba(255,255,255,0.08); padding: 20px 14px; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 8px 0 32px rgba(0,0,0,0.25); }
+  aside { width: 224px; background: rgba(12,12,15,0.92); backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); border-right: 1px solid var(--border); padding: 16px 10px; display: flex; flex-direction: column; justify-content: space-between; }
   .logo { font-size: 18px; font-weight: 700; letter-spacing: -0.4px; padding: 0 10px 18px; display: flex; align-items: center; gap: 8px; }
   .logo-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
-  .nav-btn { width: 100%; text-align: left; background: transparent; color: var(--muted); border: none; padding: 9px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; margin-bottom: 4px; transition: 0.15s; }
+  .nav-btn { width: 100%; text-align: left; background: transparent; color: var(--muted); border: none; padding: 8px 11px; border-radius: 10px; font-size: 12.5px; font-weight: 500; cursor: pointer; margin-bottom: 2px; transition: 0.15s; }
   .nav-btn:hover, .nav-btn.active { background: rgba(255,255,255,0.06); color: var(--text); }
   .nav-btn.active { border-left: 2px solid var(--accent); }
-  .kill-box { background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); border-radius: 10px; padding: 12px; font-size: 11px; }
+  .kill-box { background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.22); border-radius: var(--r-md); padding: 9px 10px; font-size: 11px; }
   .kill-box strong { color: var(--green); display: block; margin-bottom: 2px; }
   .kill-box.warn { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.30); }
   .kill-box.muted { background: rgba(255,255,255,0.04); border-color: var(--border); }
   .empty-state { color: var(--muted); font-size: 13px; padding: 18px 8px; text-align: center; }
-  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 24px; background: rgba(18,18,23,0.82); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%); color: var(--text); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 12px 18px; font-size: 13px; max-width: 520px; z-index: 300; opacity: 0; pointer-events: none; transition: opacity 0.25s; box-shadow: 0 24px 60px rgba(0,0,0,0.55), 0 2px 0 rgba(255,255,255,0.06) inset; }
+  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 20px; background: rgba(18,18,23,0.92); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); color: var(--text); border: 1px solid var(--border); border-radius: 14px; padding: 11px 16px; font-size: 12.5px; max-width: 520px; z-index: 300; opacity: 0; pointer-events: none; transition: opacity 0.25s; box-shadow: var(--shadow-lift); }
   .toast.show { opacity: 1; }
   .toast.err { border-color: var(--red); }
   .nav-toggle { display: none; position: fixed; top: 12px; left: 12px; z-index: 150; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 16px; cursor: pointer; }
   .file-label { display: inline-flex; align-items: center; gap: 8px; background: rgba(255,255,255,0.06); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 12px; cursor: pointer; color: var(--text); }
   .file-label input { display: none; }
-  main { flex: 1; overflow-y: auto; padding: 28px 32px; }
-  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+  main { flex: 1; overflow-y: auto; padding: 22px 24px; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
   .top h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
   .top p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
-  .flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
-  .step { background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0) ), var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; position: relative; box-shadow: 0 8px 22px rgba(0,0,0,0.28), 0 1px 0 rgba(255,255,255,0.05) inset; }
+  .flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+  .step { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; position: relative; box-shadow: var(--shadow); }
   .step-num { font-size: 11px; color: var(--accent); font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; }
   .step-title { font-size: 14px; font-weight: 600; margin: 4px 0; }
   .step-val { font-size: 22px; font-weight: 700; }
-  .grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; }
-  .card { background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0) ) , var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset, 0 10px 30px rgba(0,0,0,0.32), 0 2px 8px rgba(0,0,0,0.2); transition: border-color 0.2s ease, box-shadow 0.25s ease, transform 0.25s ease; }
-  .card:hover { border-color: rgba(255,255,255,0.16); box-shadow: 0 1px 0 rgba(255,255,255,0.07) inset, 0 18px 44px rgba(0,0,0,0.4); }
+  .grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--pad) 16px; box-shadow: var(--shadow); transition: border-color 0.2s ease, box-shadow 0.2s ease; }
+  .card:hover { border-color: rgba(255,255,255,0.12); box-shadow: var(--shadow-lift); }
   .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
   .card-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
-  .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 0 16px var(--accent-glow); }
+  .btn { background: var(--accent); color: #fff; border: none; border-radius: var(--r-sm); padding: 8px 13px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: none; }
   .btn-ghost { background: rgba(255,255,255,0.07); color: var(--text); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset; }
   .btn { transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.2s ease; }
   .btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
@@ -292,8 +296,8 @@ def create_handler(runtime: HandlRuntime):
   .btn-sm { padding: 5px 10px; font-size: 11px; }
   .btn-green { background: var(--green); box-shadow: none; }
   .btn-red { background: var(--red); box-shadow: none; }
-  .row { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; background: rgba(255,255,255,0.02); }
-  .tag { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(245,158,11,0.15); color: var(--amber); }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--r-md); margin-bottom: 6px; background: transparent; }
+  .tag { padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; background: rgba(245,158,11,0.15); color: var(--amber); }
   .tag.stall { background: rgba(239,68,68,0.15); color: var(--red); }
   .tag.ok { background: rgba(16,185,129,0.15); color: var(--green); }
   textarea { width: 100%; height: 70px; background: #09090b; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-family: monospace; font-size: 11px; margin-top: 10px; }
@@ -327,7 +331,7 @@ def create_handler(runtime: HandlRuntime):
 <aside>
   <div>
     <div class="logo">
-    <img src="/logo.png" width="26" height="26" style="border-radius:6px;" alt="Handl OS" />
+    <img src="/logo.png" width="26" height="26" style="border-radius:8px;" alt="Handl OS" />
     Handl OS
   </div>
     <button class="nav-btn active" onclick="showTab('mission', this)">⚡ Mission Control</button>
@@ -661,7 +665,7 @@ def create_handler(runtime: HandlRuntime):
 <img src="/logo.png" alt="" aria-hidden="true" style="position:fixed;bottom:16px;left:246px;width:28px;height:28px;border-radius:7px;opacity:0.18;pointer-events:none;z-index:5;" />
 
 <div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:200;">
-  <div class="card" style="width:360px;box-shadow:0 40px 100px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.08) inset;border-radius:18px;">
+  <div class="card" style="width:360px;box-shadow:0 24px 60px rgba(0,0,0,0.5);border-radius:20px;">
     <h2 style="margin:0 0 6px;" id="authTitle">Sign in to Handl OS</h2>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
     <form id="authForm" autocomplete="on" onsubmit="event.preventDefault();signIn();">
@@ -678,7 +682,7 @@ def create_handler(runtime: HandlRuntime):
 </div>
 
 <div id="aiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:215;">
-  <div class="card" style="width:380px;box-shadow:0 40px 100px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.08) inset;border-radius:18px;">
+  <div class="card" style="width:380px;box-shadow:0 24px 60px rgba(0,0,0,0.5);border-radius:20px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <strong id="aiKeyTitle" style="font-size:15px;">Connect your AI</strong>
       <button class="btn btn-ghost btn-sm" onclick="document.getElementById('aiKeyModal').classList.add('hidden')">✕</button>
@@ -693,7 +697,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 <div id="apiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:216;">
-  <div class="card" style="width:380px;box-shadow:0 40px 100px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.08) inset;border-radius:18px;">
+  <div class="card" style="width:380px;box-shadow:0 24px 60px rgba(0,0,0,0.5);border-radius:20px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <strong id="apiKeyTitle" style="font-size:15px;">Integration API key</strong>
       <button class="btn btn-ghost btn-sm" onclick="document.getElementById('apiKeyModal').classList.add('hidden')">✕</button>
@@ -721,7 +725,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
-<div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:16px;right:16px;max-width:380px;background:rgba(18,18,23,0.86);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid var(--accent);border-radius:16px;padding:16px;box-shadow:0 28px 70px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.06) inset;z-index:220;">
+<div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:16px;right:16px;max-width:380px;background:rgba(18,18,23,0.86);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid var(--accent);border-radius:16px;padding:14px;box-shadow:0 16px 40px rgba(0,0,0,0.45);z-index:220;">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
     <span id="tourStepLabel" style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Step 1 of 5</span>
     <button class="btn btn-ghost btn-sm" onclick="endTour()">Skip</button>
@@ -734,7 +738,7 @@ def create_handler(runtime: HandlRuntime):
 </div>
 
 <div id="relayBar" title="Click to expand Relay" style="position:fixed;left:10px;bottom:10px;height:34px;padding:0 18px;background:rgba(99,102,241,0.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.2);border-radius:17px;cursor:pointer;z-index:120;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;letter-spacing:0.8px;user-select:none;box-shadow:0 12px 32px rgba(0,0,0,0.42);" onclick="expandRelay()">⚡ RELAY</div>
-<div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:rgba(18,18,23,0.78);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid rgba(255,255,255,0.12);border-radius:16px;padding:12px;box-shadow:0 24px 60px rgba(0,0,0,0.5),0 1px 0 rgba(255,255,255,0.08) inset;z-index:99;">
+<div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:rgba(18,18,23,0.78);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid rgba(255,255,255,0.12);border-radius:16px;padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,0.35);z-index:99;">
   <div id="relayDrag" style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;cursor:move;user-select:none;">
     <div style="font-size:11px;font-weight:700;color:var(--accent);">⚡ RELAY · QUICK ASK</div>
     <div style="display:flex;gap:4px;align-items:center;">
