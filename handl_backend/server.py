@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.13.0"
+HANDL_VERSION = "1.13.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -2363,6 +2363,7 @@ loadTenants();
                 pre_granted = runtime.kill_switch.check(email)
                 already_pro = bool(pre_granted.active)
                 runtime.auth.create_user(email, password)
+                runtime.kill_switch.issue_api_key(email)
                 if is_override:
                     runtime.kill_switch.set_status(email, True, "pro", "owner_override")
                     runtime.queue._log(email, email, "USER_SIGNUP_OVERRIDE")
@@ -2483,6 +2484,8 @@ loadTenants();
                     and ct_eq(email, runtime.config.admin_email.lower())
                     and ct_eq(password, runtime.config.admin_password)
                 )
+                if is_admin_login or runtime.auth.get_user(email) is not None:
+                    runtime.kill_switch.issue_api_key(email)
                 if not is_admin_login and not runtime.auth.verify_login(email, password):
                     self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
                     return
@@ -2651,6 +2654,7 @@ loadTenants();
                     expires_at=expires_at,
                     role=(data.get("role") or "").strip() or None,
                 )
+                runtime.kill_switch.issue_api_key(tid)
                 resp = {"status": "updated", "tenant_id": tid, "active": bool(data.get("active")), "reason": reason, "expires_at": expires_at}
                 if reason == "owner_override" and data.get("mint_override", True):
                     code = "HNDL-" + secrets.token_urlsafe(8).upper()[:12]
