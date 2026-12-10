@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.17.2"
+HANDL_VERSION = "1.18.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -751,6 +751,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
   <div style="display:flex;gap:6px;">
     <input id="dockInput" type="text" placeholder="Ask Relay on any page..." style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;" />
+    <button id="micBtn" class="btn btn-sm btn-ghost" onclick="toggleRelayMic()" title="Talk to Relay" aria-label="Talk to Relay">🎤</button>
     <button class="btn btn-sm" onclick="askDockRelay()">Ask</button>
   </div>
   <div id="dockReply" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
@@ -986,6 +987,43 @@ document.addEventListener('click', (e) => {
   const pbtn = e.target.closest('.plugin-act');
   if (pbtn) { togglePlugin(pbtn.dataset.id, pbtn.dataset.connect === 'true'); return; }
 });
+let __relayRec = null;
+function relaySpeech() {
+  return window.SpeechRecognition || window.webkitSpeechRecognition;
+}
+function toggleRelayMic() {
+  const btn = document.getElementById('micBtn');
+  const SR = relaySpeech();
+  if (!SR) {
+    toast('Voice input needs Chrome or Edge (or newer Safari). You can type instead.', true);
+    return;
+  }
+  if (__relayRec) {
+    __relayRec.stop();
+    return;
+  }
+  const rec = new SR();
+  rec.lang = 'en-US';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.onstart = () => { if (btn) { btn.textContent = '●'; btn.style.color = '#ef4444'; } };
+  rec.onresult = (ev) => {
+    let txt = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
+    const input = document.getElementById('dockInput');
+    if (input) input.value = txt.trim();
+    if (ev.results[ev.results.length - 1].isFinal) {
+      askDockRelay();
+    }
+  };
+  rec.onerror = () => { toast('Mic error. You can type instead.', true); };
+  rec.onend = () => {
+    __relayRec = null;
+    if (btn) { btn.textContent = '🎤'; btn.style.color = ''; }
+  };
+  __relayRec = rec;
+  rec.start();
+}
 async function askDockRelay() {
   const q = document.getElementById('dockInput').value.trim();
   if (!q) return;
