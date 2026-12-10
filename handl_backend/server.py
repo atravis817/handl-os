@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.4"
+HANDL_VERSION = "1.11.5"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -297,7 +297,7 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" onclick="showTab('audit', this)">📜 Audit &amp; Autonomy Log</button>
     <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
     <button class="nav-btn hidden" id="navOwnerBtn" onclick="showTab('owner', this)">🛡️ Command Center</button>
-    <script>if (localStorage.getItem('handl_admin_token')) { document.getElementById('navOwnerBtn')?.classList.remove('hidden'); document.getElementById('acctOwnerBtn')?.classList.remove('hidden'); }</script>
+
   </div>
   <button id="installBtn" class="nav-btn hidden" onclick="installPwa()" style="margin-bottom:8px;">⬇️ Install App</button>
   <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
@@ -527,7 +527,7 @@ def create_handler(runtime: HandlRuntime):
         <button class="btn btn-ghost hidden" id="acctOwnerBtn" onclick="showTab('owner', document.getElementById('navOwnerBtn'))">Manage Subscription (Command Center)</button>
       </div>
     </div>
-    <div class="card" style="margin-top:18px;">
+    <div class="card admin-only hidden" style="margin-top:18px;">
       <div class="card-head"><h2>Owner Override</h2><span style="font-size:11px;color:var(--muted);">Optional · skip checkout</span></div>
       <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Have an owner-issued code? Enter it here to unlock Handl Pro without Stripe.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -577,7 +577,6 @@ def create_handler(runtime: HandlRuntime):
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
     <input id="loginEmail" type="email" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
     <input id="loginPass" type="password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
-    <input id="overrideCode" type="password" placeholder="Owner Override Code (optional)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
     <input id="verifyCode" type="text" maxlength="6" placeholder="6-Digit Email Verification Code" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;">
       <button class="btn" style="flex:1;" onclick="signIn()">Sign In</button>
@@ -840,8 +839,13 @@ async function askDockRelay() {
 }
 let inAppAdmTok = localStorage.getItem('handl_admin_tok') || '';
 function updateAdminPanels() {
-  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !inAppAdmTok));
-  document.querySelectorAll('.admin-gate').forEach(el => el.classList.toggle('hidden', !!inAppAdmTok));
+  const adminOk = window.__isAdmin === true || !!inAppAdmTok;
+  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !adminOk));
+  document.querySelectorAll('.admin-gate').forEach(el => el.classList.toggle('hidden', adminOk));
+  const navOwner = document.getElementById('navOwnerBtn');
+  const acctOwner = document.getElementById('acctOwnerBtn');
+  if (navOwner) navOwner.classList.toggle('hidden', !adminOk);
+  if (acctOwner) acctOwner.classList.toggle('hidden', !adminOk);
 }
 async function inAppAdminLogin() {
   if (requirePaywall()) return;
@@ -1283,10 +1287,9 @@ async function applyOverrideCode() {
 async function signUp() {
   const email = document.getElementById('loginEmail').value.trim();
   const password = document.getElementById('loginPass').value;
-  const override_code = document.getElementById('overrideCode').value.trim();
   if (!email) { toast('Enter your work email to sign up.', true); return; }
   if (password.length < 8) { toast('Choose a password of at least 8 characters.', true); return; }
-  const r = await fetch('/auth/signup', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password, override_code}) });
+  const r = await fetch('/auth/signup', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password}) });
   const d = await readJson(r);
   if (!r.ok) {
     toast(friendlyError(d, 'Sign up failed.'), true);
@@ -1381,6 +1384,17 @@ async function refreshSessionState() {
     killDot.style.boxShadow = '0 0 8px ' + dotColor;
   }
   signOutBtn.classList.toggle('hidden', !signedIn);
+  window.__isAdmin = !!st.is_admin;
+  const navOwner = document.getElementById('navOwnerBtn');
+  const acctOwner = document.getElementById('acctOwnerBtn');
+  if (navOwner) navOwner.classList.toggle('hidden', !st.is_admin);
+  if (acctOwner) acctOwner.classList.toggle('hidden', !st.is_admin);
+  if (!st.is_admin) {
+    const ownerTab = document.getElementById('tab-owner');
+    if (ownerTab && !ownerTab.classList.contains('hidden')) {
+      showTab('mission', document.querySelectorAll('.nav-btn')[0]);
+    }
+  }
   updateAdminPanels();
   try {
     const sumRes = await fetch('/triage/summary');
@@ -1845,7 +1859,14 @@ loadTenants();
             if self.path == "/billing/status":
                 tenant = self._tenant()
                 st = runtime.kill_switch.check(tenant)
-                self._send_json(200, {"tenant_id": st.tenant_id, "active": st.active, "plan": st.plan, "reason": st.reason})
+                is_admin = bool(tenant) and ct_eq(tenant, runtime.config.admin_email.lower())
+                self._send_json(200, {
+                    "tenant_id": st.tenant_id,
+                    "active": st.active,
+                    "plan": st.plan,
+                    "reason": st.reason,
+                    "is_admin": is_admin,
+                })
                 return
             if self.path == "/health":
                 self._send_json(200, {"status": "ok", "service": "handl-backend", "version": HANDL_VERSION})
