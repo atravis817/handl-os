@@ -1,19 +1,14 @@
-// Background: click → scrape tab → POST. Optional hands-free auto-sync of open tabs.
+// Background: live sync of every open CRM/mail tab. No CSV.
 
 const HANDL_ORIGIN = 'https://handl-os-production.up.railway.app';
-const CRM_HINTS = /salesforce|hubspot|service.?titan|jobnimbus|roofr|pipedrive|close\.com|zoho|dynamics|accu|onedraw|lightreach/i;
+const CRM_HINTS = /salesforce|hubspot|service.?titan|jobnimbus|roofr|pipedrive|close\.com|zoho|dynamics|accu|onedraw|lightreach|outlook|office\.com|mail\.google|gmail/i;
 
 async function postRows(payload) {
   const res = await fetch(HANDL_ORIGIN + '/import/page', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({
-      id: 'browser_session',
-      source_url: payload.url,
-      source_title: payload.title,
-      rows: payload.rows,
-    }),
+    body: JSON.stringify(payload),
   }).catch(() => null);
   return res && res.ok;
 }
@@ -24,48 +19,43 @@ async function scrapeTab(tab) {
   return payload || { rows: [], url: tab.url, title: tab.title };
 }
 
-async function sendActiveToHandl() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+async function syncTab(tab) {
+  if (!tab || !tab.url || !CRM_HINTS.test(tab.url)) return 0;
+  if (/handl-os-production/.test(tab.url)) return 0;
   const payload = await scrapeTab(tab);
-  if (!payload.rows.length) {
-    chrome.action.setBadgeText({ text: '0' });
-    return;
-  }
-  const ok = await postRows(payload);
-  chrome.action.setBadgeText({ text: ok ? '✓' : '!' });
-  chrome.action.setBadgeBackgroundColor({ color: ok ? '#10b981' : '#ef4444' });
-  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 2500);
+  if (!payload.rows.length) return 0;
+  payload.captured_at = new Date().toISOString();
+  return (await postRows(payload)) ? payload.rows.length : 0;
 }
 
-async function autoSyncOpenTabs() {
-  const { handlAutoSync } = await chrome.storage.local.get('handlAutoSync');
-  if (!handlAutoSync) return;
+async function syncAllOpen() {
   const tabs = await chrome.tabs.query({});
   let total = 0;
-  for (const tab of tabs) {
-    if (!tab.url || !CRM_HINTS.test(tab.url)) continue;
-    if (/handl-os-production/.test(tab.url)) continue;
-    const payload = await scrapeTab(tab);
-    if (!payload.rows.length) continue;
-    if (await postRows(payload)) total += payload.rows.length;
-  }
-  if (total > 0) {
-    chrome.action.setBadgeText({ text: '↻' });
-    chrome.action.setBadgeBackgroundColor({ color: '#6366f1' });
-    setTimeout(() => chrome.action.setBadgeText({ text: '' }), 2500);
-  }
+  for (const tab of tabs) total += await syncTab(tab);
+  return total;
+}
+
+async function sendActiveToHandl() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const n = await syncTab(tab);
+  chrome.action.setBadgeText({ text: n ? '✓' : '0' });
+  chrome.action.setBadgeBackgroundColor({ color: n ? '#10b981' : '#6366f1' });
+  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 1800);
 }
 
 chrome.action.onClicked.addListener(sendActiveToHandl);
 
-chrome.alarms.create('handl-autosync', { periodInMinutes: 10 });
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'handl-autosync') autoSyncOpenTabs();
+// Live: whenever a CRM/mail tab finishes loading or becomes active
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status === 'complete') syncTab(tab);
+});
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  syncTab(tab);
 });
 
-// first install: default auto-sync on
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.storage.local.get('handlAutoSync').then((s) => {
-    if (s.handlAutoSync === undefined) chrome.storage.local.set({ handlAutoSync: true });
-  });
+// Fallback sweep
+chrome.alarms.create('handl-autosync', { periodInMinutes: 5 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'handl-autosync') syncAllOpen();
 });

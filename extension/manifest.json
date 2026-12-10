@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Handl Sync",
-  "version": "1.1.0",
-  "description": "Sync open CRM tabs to Handl OS automatically. No API keys.",
+  "version": "1.2.0",
+  "description": "Live-capture open CRM and mail tabs into Handl. No CSV, no API keys.",
   "permissions": ["activeTab", "scripting", "storage", "alarms", "tabs"],
   "host_permissions": ["https://handl-os-production.up.railway.app/*"],
   "action": {
-    "default_title": "Send this page to Handl"
+    "default_title": "Sync this window to Handl now"
   },
   "background": {
     "service_worker": "background.js"
