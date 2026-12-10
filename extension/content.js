@@ -1,5 +1,5 @@
-// Handl Sync — scrape list/table rows from the active tab and POST to Handl.
-// Uses the user's own browser session. No API keys.
+// Handl Sync — live capture from whatever is open in the OS browser.
+// Tables/list views stream to Handl as they change. No CSV.
 
 function extractRows() {
   const rows = [];
@@ -19,7 +19,7 @@ function extractRows() {
     });
   });
   if (!rows.length) {
-    document.querySelectorAll('[role="row"], .list-view-row, .data-grid-row').forEach((r) => {
+    document.querySelectorAll('[role="row"], .list-view-row, .data-grid-row, .slds-truncate').forEach((r) => {
       const cells = Array.from(r.querySelectorAll('[role="gridcell"], [role="cell"], td'))
         .map((c) => (c.innerText || '').trim())
         .filter(Boolean);
@@ -29,13 +29,48 @@ function extractRows() {
   return rows;
 }
 
+function postToHandl(payload) {
+  try {
+    fetch('https://handl-os-production.up.railway.app/import/page', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch (e) {}
+}
+
+let __lastSig = '';
+let __debounce = null;
+
+function syncNow() {
+  const rows = extractRows().slice(0, 500);
+  if (!rows.length) return;
+  const sig = rows.length + ':' + JSON.stringify(rows[0] || {}).slice(0, 120);
+  if (sig === __lastSig) return;
+  __lastSig = sig;
+  postToHandl({
+    id: 'browser_session',
+    source_url: location.href,
+    source_title: document.title,
+    rows,
+    captured_at: new Date().toISOString(),
+  });
+}
+
+// Live: keep whatever is open in sync as the user works
+const mo = new MutationObserver(() => {
+  clearTimeout(__debounce);
+  __debounce = setTimeout(syncNow, 1200);
+});
+mo.observe(document.documentElement, { childList: true, subtree: true });
+window.addEventListener('focus', syncNow);
+setTimeout(syncNow, 1500);
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'handl-extract') {
-    sendResponse({
-      title: document.title,
-      url: location.href,
-      rows: extractRows().slice(0, 500),
-    });
+    const rows = extractRows().slice(0, 500);
+    sendResponse({ title: document.title, url: location.href, rows });
   }
   return true;
 });
