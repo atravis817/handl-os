@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.16.0"
+HANDL_VERSION = "1.16.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -484,6 +484,11 @@ def create_handler(runtime: HandlRuntime):
         <option value="Email">Email</option>
       </select>
       <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+    </div>
+    <div class="card" id="phoneSync" style="margin-bottom:14px;">
+      <div class="card-head"><h2>Phone (PWA)</h2><span style="font-size:11px;color:var(--muted);">Same Inbox & Pipeline as desktop</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Your Mac's Handl.app feeds the cloud. This phone sees the same <strong>Inbox</strong> and <strong>Pipeline</strong> live. To capture from the phone itself, use iOS Shortcuts: run <em>Get Contents of URL</em> on <code>POST /import/page</code> with your Agent API key from Account &amp; Billing.</p>
+      <button class="btn btn-sm btn-ghost" onclick="showTab('inbox', document.querySelectorAll('.nav-btn')[2])">Open Inbox</button>
     </div>
     <div class="card" id="syncHero" style="margin-bottom:18px;border:1px solid rgba(99,102,241,0.45);background:linear-gradient(135deg,rgba(99,102,241,0.16),rgba(16,185,129,0.08));">
       <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
@@ -1820,6 +1825,12 @@ if (isIosPwa && !isStandalonePwa) {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
+window.addEventListener('focus', () => {
+  const inbox = document.getElementById('tab-inbox');
+  const pipe = document.getElementById('tab-pipeline');
+  if (inbox && !inbox.classList.contains('hidden')) loadMailbox();
+  if (pipe && !pipe.classList.contains('hidden')) loadPipelineRows();
+});
 setupNavToggle();
 setupRelayDrag();
 applyTheme(localStorage.getItem('handl_theme') || 'dark');
