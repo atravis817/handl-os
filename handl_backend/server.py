@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.13.1"
+HANDL_VERSION = "1.13.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -665,7 +665,7 @@ def create_handler(runtime: HandlRuntime):
     <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Sign in on the portal window, then confirm below to retain your session.</p>
     <input id="subBrowserUrl" type="text" readonly style="width:100%;background:#09090b;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a id="subBrowserLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" style="flex:1;text-align:center;text-decoration:none;">1. Open Login Window ↗</a>
+      <a id="subBrowserLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" style="flex:1;text-align:center;text-decoration:none;" onclick="window.__portalWin = window.open(this.href, 'handl-portal');">1. Open Login Window ↗</a>
       <button class="btn btn-green" style="flex:1;" onclick="confirmSubBrowser()">2. Confirm &amp; Save</button>
     </div>
   </div>
@@ -1275,9 +1275,14 @@ async function confirmSubBrowser() {
   if (!pendingPluginId) return;
   const retention_days = parseInt((document.getElementById(`ret-${pendingPluginId}`) || {}).value || '7', 10);
   await fetch('/integrations', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: pendingPluginId, connected: true, retention_days}) });
+  try { if (window.__portalWin && !window.__portalWin.closed) window.__portalWin.close(); } catch (e) {}
+  window.__portalWin = null;
   document.getElementById('subBrowserModal').classList.add('hidden');
+  const captured = pendingPluginId;
   pendingPluginId = null;
-  loadPlugins();
+  await loadPlugins();
+  await refreshSessionState();
+  toast(captured + ' connected. Ready for sync.', false);
 }
 async function askMinerRelay() {
   if (requirePaywall()) return;
@@ -1357,7 +1362,9 @@ async function signIn() {
   document.getElementById('authModal').classList.add('hidden');
   if (d.checkout_url) window.__checkoutUrl = d.checkout_url;
   await refreshSessionState();
+  await loadPlugins();
   if (d.active) {
+    toast('Signed in. Ready for sync.', false);
     if (!localStorage.getItem('handl_tour_done')) startTour();
   } else {
     toast(d.message || 'Browse mode. Complete checkout to unlock Pro actions.', false);
@@ -1428,8 +1435,9 @@ async function signUp() {
   document.getElementById('authModal').classList.add('hidden');
   if (d.checkout_url) window.__checkoutUrl = d.checkout_url;
   await refreshSessionState();
+  await loadPlugins();
   if (d.active) {
-    toast('Account activated with your override code.', false);
+    toast('Account activated. Ready for sync.', false);
     return;
   }
   toast(d.message || 'You are in. Complete checkout to unlock Pro actions.', false);
