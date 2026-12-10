@@ -931,7 +931,6 @@ async function tenantBulk(action) {
   }
 }
 async function inAppSetEnt(tenant_id, active, reason) {
-  if (requirePaywall()) return;
   if (!tenant_id) return;
   if (!inAppAdmTok) { toast('Sign in as Admin first.', true); return; }
   const hdrs = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok};
