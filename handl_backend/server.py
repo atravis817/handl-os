@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.15.1"
+HANDL_VERSION = "1.15.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -484,7 +484,7 @@ def create_handler(runtime: HandlRuntime):
           <p style="margin:0;font-size:13px;color:var(--muted);">Keep Mail, Safari, or Chrome open. Handl reads those OS windows as you work — <strong>no Chrome extension, no CSV, no keys</strong>.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" onclick="toast('Run: python3 handl_backend/local_sync.py — reads Mail, Safari, Chrome on this Mac. First time: Safari Develop > Allow JavaScript from Apple Events.', false)">Start desktop sync</button>
+          <button class="btn" onclick="toast('Double-click Handl.app (or Handl Sync.command) on your Mac. Click Allow once if asked. That is it.', false)">Start desktop sync</button>
           <a id="bookmarklet" href="#" onclick="return false;" class="btn btn-ghost" style="text-decoration:none;">Bookmarklet</a>
         </div>
       </div>
