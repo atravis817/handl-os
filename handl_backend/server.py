@@ -296,7 +296,8 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" onclick="showTab('plugins', this)">🔌 Tech Stack &amp; Vault</button>
     <button class="nav-btn" onclick="showTab('audit', this)">📜 Audit &amp; Autonomy Log</button>
     <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
-    <button class="nav-btn" onclick="showTab('owner', this)">🛡️ Command Center</button>
+    <button class="nav-btn hidden" id="navOwnerBtn" onclick="showTab('owner', this)">🛡️ Command Center</button>
+    <script>if (localStorage.getItem('handl_admin_token')) { document.getElementById('navOwnerBtn')?.classList.remove('hidden'); document.getElementById('acctOwnerBtn')?.classList.remove('hidden'); }</script>
   </div>
   <button id="installBtn" class="nav-btn hidden" onclick="installPwa()" style="margin-bottom:8px;">⬇️ Install App</button>
   <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
@@ -523,7 +524,7 @@ def create_handler(runtime: HandlRuntime):
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn" onclick="window.open(window.__checkoutUrl || 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
-        <button class="btn btn-ghost" onclick="showTab('owner', document.querySelectorAll('.nav-btn')[9])">Manage Subscription (Command Center)</button>
+        <button class="btn btn-ghost hidden" id="acctOwnerBtn" onclick="showTab('owner', document.getElementById('navOwnerBtn'))">Manage Subscription (Command Center)</button>
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
