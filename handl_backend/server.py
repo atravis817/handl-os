@@ -546,8 +546,8 @@ def create_handler(runtime: HandlRuntime):
       <button class="btn btn-sm" onclick="inAppAdminLogin()">Admin Sign In</button>
     </div>
     <div class="card admin-only hidden" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      <input id="inAppNewTenant" type="text" placeholder="New Subscriber ID" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
-      <button class="btn btn-sm" onclick="inAppSetEnt(document.getElementById('inAppNewTenant').value, true, 'active')">+ Add Subscriber</button>
+      <input id="inAppNewTenant" type="email" placeholder="Subscriber Email (e.g. user@company.com)" style="min-width:240px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
+      <button class="btn btn-sm" onclick="const el=document.getElementById('inAppNewTenant');const v=(el.value||'').trim().toLowerCase();if(!v||!v.includes('@')){toast('Enter a valid email address.',true);return;}inAppSetEnt(v, true, 'active');el.value='';">+ Add Subscriber</button>
     </div>
     <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2>
       <div id="tenantBulkBar" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
