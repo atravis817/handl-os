@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.17.0"
+HANDL_VERSION = "1.17.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -392,7 +392,7 @@ def create_handler(runtime: HandlRuntime):
 
     <div class="flow">
       <div class="step" title="Click to customize"><div class="step-num">Step 1 · Synced Deals</div><div class="step-title">Total Deals Synced</div><div class="step-val" id="kTotal">0</div></div>
-      <div class="step" title="Click to customize"><div class="step-num">Step 2 · Needs Action</div><div class="step-title">Stalled &amp; Missing Docs</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div><div id="kTrend" style="font-size:10px;color:var(--muted);margin-top:4px;"></div></div>
+      <div class="step" title="Click to customize"><div class="step-num">Step 2 · Needs Action</div><div class="step-title">Stalled &amp; Missing Docs</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div><div id="kTrend" style="font-size:10px;color:var(--muted);margin-top:4px;"></div><div id="trendChart" style="margin-top:6px;"></div></div>
       <div class="step" title="Click to customize"><div class="step-num">Step 3 · Ready to Review</div><div class="step-title">Drafts Awaiting Approval</div><div class="step-val" id="kPending" style="color:var(--accent)">0</div></div>
       <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
@@ -580,9 +580,11 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div>
       <div style="display:flex;gap:8px;align-items:center;">
         <span style="font-size:11px;color:var(--muted);">Retention: local SQLite + daily backup (14)</span>
-        <button class="btn btn-sm btn-ghost" onclick="exportAuditCsv()">Export audit CSV</button>
+        <button class="btn btn-sm btn-ghost" onclick="exportAuditCsv()">CSV</button>
+        <button class="btn btn-sm btn-ghost" onclick="exportAuditJson()">JSON</button>
       </div>
     </div>
+    <div class="card" id="auditSummary" style="margin-bottom:12px;"></div>
     <div class="card">
       <div class="table-wrap">
         <table>
@@ -873,6 +875,15 @@ function exportQueueCsv() {
   ]));
   downloadCsv('handl-queue.csv', rows);
 }
+function exportAuditJson() {
+  const rows = window.__auditLog || [];
+  const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), count: rows.length, events: rows }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'handl-audit.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 function exportAuditCsv() {
   const rows = [['Timestamp', 'Item ID', 'Action']];
   (window.__auditLog || []).forEach(l => rows.push([l.timestamp, l.item_id, l.action]));
@@ -883,6 +894,13 @@ async function loadAudit() {
   const data = await readJson(res);
   const log = res.ok ? (data.log || []) : [];
   window.__auditLog = log;
+  const sum = document.getElementById('auditSummary');
+  if (sum) {
+    const acts = {};
+    log.forEach(l => { const k = (l.action || '').split(':')[0]; acts[k] = (acts[k] || 0) + 1; });
+    const chips = Object.keys(acts).slice(0, 8).map(k => '<span class="tag ok" style="margin-right:6px;">' + esc(k) + ' ' + acts[k] + '</span>').join('');
+    sum.innerHTML = '<div class="card-head"><h2>Compliance summary</h2><span style="font-size:11px;color:var(--muted);">Immutable log · ' + log.length + ' events</span></div><div>' + (chips || '<span style="font-size:12px;color:var(--muted);">No events yet.</span>') + '</div>';
+  }
   document.getElementById('auditTable').innerHTML = log.length ? log.map(l => `
     <tr><td style="color:var(--muted);white-space:nowrap;">${esc(formatAuditTs(l.timestamp))}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No audit events yet. Actions will appear here as they happen.</td></tr>';
 }
@@ -1669,9 +1687,20 @@ async function refreshSessionState() {
       document.getElementById('kDoFirst').textContent = sum.do_first_count || 0;
       const tr = sum.trend || [];
       const trendEl = document.getElementById('kTrend');
+      const chartEl = document.getElementById('trendChart');
       if (trendEl && tr.length > 1) {
-        const spark = tr.slice(-8).map(x => x.do_first_count).join(' → ');
-        trendEl.textContent = 'Trend: ' + spark;
+        trendEl.textContent = 'Last ' + Math.min(tr.length, 8) + ' runs: ' + tr.slice(-8).map(x => x.do_first_count).join(' → ');
+      }
+      if (chartEl && tr.length > 1) {
+        const pts = tr.slice(-14).map(x => x.do_first_count);
+        const max = Math.max(...pts, 1);
+        const w = 160, h = 28;
+        const path = pts.map((v, i) => {
+          const x = (i / Math.max(pts.length - 1, 1)) * w;
+          const y = h - (v / max) * (h - 4) - 2;
+          return (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
+        }).join(' ');
+        chartEl.innerHTML = '<svg width="' + w + '" height="' + h + '" style="display:block;"><path d="' + path + '" fill="none" stroke="#6366f1" stroke-width="1.5" stroke-linecap="round"/><path d="' + path + ' L ' + w + ' ' + h + ' L 0 ' + h + ' Z" fill="rgba(99,102,241,0.12)"/></svg>';
       }
     }
   } catch (e) {}
