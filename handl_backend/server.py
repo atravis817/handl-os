@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.12.0"
+HANDL_VERSION = "1.12.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -223,7 +223,7 @@ def create_handler(runtime: HandlRuntime):
   }
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
-  aside { width: 230px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+  aside { width: 230px; background: rgba(12,12,15,0.88); backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); border-right: 1px solid rgba(255,255,255,0.08); padding: 20px 14px; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 8px 0 32px rgba(0,0,0,0.25); }
   .logo { font-size: 18px; font-weight: 700; letter-spacing: -0.4px; padding: 0 10px 18px; display: flex; align-items: center; gap: 8px; }
   .logo-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
   .nav-btn { width: 100%; text-align: left; background: transparent; color: var(--muted); border: none; padding: 9px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; margin-bottom: 4px; transition: 0.15s; }
@@ -234,7 +234,7 @@ def create_handler(runtime: HandlRuntime):
   .kill-box.warn { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.30); }
   .kill-box.muted { background: rgba(255,255,255,0.04); border-color: var(--border); }
   .empty-state { color: var(--muted); font-size: 13px; padding: 18px 8px; text-align: center; }
-  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 24px; background: #121217; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 18px; font-size: 13px; max-width: 520px; z-index: 300; opacity: 0; pointer-events: none; transition: opacity 0.25s; box-shadow: 0 12px 36px rgba(0,0,0,0.5); }
+  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 24px; background: rgba(18,18,23,0.82); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%); color: var(--text); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 12px 18px; font-size: 13px; max-width: 520px; z-index: 300; opacity: 0; pointer-events: none; transition: opacity 0.25s; box-shadow: 0 24px 60px rgba(0,0,0,0.55), 0 2px 0 rgba(255,255,255,0.06) inset; }
   .toast.show { opacity: 1; }
   .toast.err { border-color: var(--red); }
   .nav-toggle { display: none; position: fixed; top: 12px; left: 12px; z-index: 150; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 16px; cursor: pointer; }
@@ -245,17 +245,20 @@ def create_handler(runtime: HandlRuntime):
   .top h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
   .top p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
   .flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
-  .step { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; position: relative; }
+  .step { background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0) ), var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; position: relative; box-shadow: 0 8px 22px rgba(0,0,0,0.28), 0 1px 0 rgba(255,255,255,0.05) inset; }
   .step-num { font-size: 11px; color: var(--accent); font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; }
   .step-title { font-size: 14px; font-weight: 600; margin: 4px 0; }
   .step-val { font-size: 22px; font-weight: 700; }
   .grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 4px 24px rgba(0,0,0,0.28); transition: border-color 0.2s ease; }
-  .card:hover { border-color: rgba(255,255,255,0.14); }
+  .card { background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0) ) , var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset, 0 10px 30px rgba(0,0,0,0.32), 0 2px 8px rgba(0,0,0,0.2); transition: border-color 0.2s ease, box-shadow 0.25s ease, transform 0.25s ease; }
+  .card:hover { border-color: rgba(255,255,255,0.16); box-shadow: 0 1px 0 rgba(255,255,255,0.07) inset, 0 18px 44px rgba(0,0,0,0.4); }
   .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
   .card-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
   .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 0 16px var(--accent-glow); }
-  .btn-ghost { background: rgba(255,255,255,0.06); color: var(--text); border: 1px solid var(--border); box-shadow: none; }
+  .btn-ghost { background: rgba(255,255,255,0.07); color: var(--text); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset; }
+  .btn { transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.2s ease; }
+  .btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .btn:active { transform: translateY(0); }
   .btn-sm { padding: 5px 10px; font-size: 11px; }
   .btn-green { background: var(--green); box-shadow: none; }
   .btn-red { background: var(--red); box-shadow: none; }
@@ -571,8 +574,8 @@ def create_handler(runtime: HandlRuntime):
 </main>
 <img src="/logo.png" alt="" aria-hidden="true" style="position:fixed;bottom:16px;left:246px;width:28px;height:28px;border-radius:7px;opacity:0.18;pointer-events:none;z-index:5;" />
 
-<div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.92);display:flex;align-items:center;justify-content:center;z-index:200;">
-  <div class="card" style="width:360px;">
+<div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:200;">
+  <div class="card" style="width:360px;box-shadow:0 40px 100px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.08) inset;border-radius:18px;">
     <h2 style="margin:0 0 6px;" id="authTitle">Sign in to Handl OS</h2>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
     <input id="loginEmail" type="email" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
@@ -586,8 +589,8 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
-<div id="aiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:215;">
-  <div class="card" style="width:380px;">
+<div id="aiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:215;">
+  <div class="card" style="width:380px;box-shadow:0 40px 100px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.08) inset;border-radius:18px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <strong id="aiKeyTitle" style="font-size:15px;">Connect your AI</strong>
       <button class="btn btn-ghost btn-sm" onclick="document.getElementById('aiKeyModal').classList.add('hidden')">✕</button>
@@ -601,8 +604,8 @@ def create_handler(runtime: HandlRuntime):
     <p id="aiKeyStatus" style="font-size:11px;color:var(--muted);margin:10px 0 0;"></p>
   </div>
 </div>
-<div id="apiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:216;">
-  <div class="card" style="width:380px;">
+<div id="apiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:216;">
+  <div class="card" style="width:380px;box-shadow:0 40px 100px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.08) inset;border-radius:18px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <strong id="apiKeyTitle" style="font-size:15px;">Integration API key</strong>
       <button class="btn btn-ghost btn-sm" onclick="document.getElementById('apiKeyModal').classList.add('hidden')">✕</button>
@@ -615,7 +618,7 @@ def create_handler(runtime: HandlRuntime):
     </div>
   </div>
 </div>
-<div id="subBrowserModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:210;">
+<div id="subBrowserModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:210;">
   <div class="card" style="width:460px;max-width:92vw;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
       <strong id="subBrowserTitle" style="font-size:15px;">Connect Portal Session</strong>
@@ -630,7 +633,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
-<div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:16px;right:16px;max-width:380px;background:#121217;border:1px solid var(--accent);border-radius:12px;padding:16px;box-shadow:0 12px 36px rgba(0,0,0,0.65);z-index:220;">
+<div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:16px;right:16px;max-width:380px;background:rgba(18,18,23,0.86);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid var(--accent);border-radius:16px;padding:16px;box-shadow:0 28px 70px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.06) inset;z-index:220;">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
     <span id="tourStepLabel" style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Step 1 of 5</span>
     <button class="btn btn-ghost btn-sm" onclick="endTour()">Skip</button>
@@ -642,7 +645,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
 </div>
 
-<div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:#121217;border:1px solid var(--border);border-radius:12px;padding:12px;box-shadow:0 8px 30px rgba(0,0,0,0.5);z-index:99;">
+<div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:rgba(18,18,23,0.78);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid rgba(255,255,255,0.12);border-radius:16px;padding:12px;box-shadow:0 24px 60px rgba(0,0,0,0.5),0 1px 0 rgba(255,255,255,0.08) inset;z-index:99;">
   <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:6px;">⚡ RELAY · QUICK ASK</div>
   <div style="display:flex;gap:6px;">
     <input id="dockInput" type="text" placeholder="Ask Relay on any page..." style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;" />
