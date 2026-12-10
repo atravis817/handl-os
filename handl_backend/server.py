@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.12.2"
+HANDL_VERSION = "1.12.3"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -412,7 +412,7 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-plugins" class="hidden">
     <div class="top">
-      <div><h1>Tech Stack &amp; Retention Vault</h1><p>No keys. No OAuth apps. Use the Handl Sync extension in your logged-in tab, or import a CSV.</p></div>
+      <div><h1>Tech Stack &amp; Retention Vault</h1><p>Live mail &amp; CRM come from the Handl Sync extension in your open tabs. Import CSV is only for a one-time file.</p></div>
     </div>
     <div class="card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." oninput="renderPlugins()" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
@@ -449,7 +449,7 @@ def create_handler(runtime: HandlRuntime):
     </div>
     <div class="card" style="margin-bottom:14px;">
       <div class="card-head"><h2>Browser sync (recommended)</h2><span style="font-size:11px;color:var(--muted);">Your session, your IP — no keys</span></div>
-      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Install <strong>Handl Sync</strong> (<code>extension/</code> in the repo). Open your CRM tabs as usual — hands-free auto-sync every 10 minutes, or click the toolbar icon to sync now.</p>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Install <strong>Handl Sync</strong> (<code>extension/</code> in the repo). Open <strong>Outlook / Gmail</strong> or your CRM in Chrome — hands-free auto-sync every 10 minutes, or click the toolbar icon now. Import CSV is for offline files only.</p>
       <p style="font-size:11px;color:var(--muted);margin:0;">Or drag this bookmarklet to your bookmarks bar: <a id="bookmarklet" href="#" onclick="return false;" style="color:var(--accent);">Handl → Sync page</a></p>
     </div>
     <div class="card" style="margin-bottom:14px;">
@@ -1094,6 +1094,7 @@ function renderPlugins() {
       <td><span class="tag ${p.needs_reauth ? 'stall' : (p.connected ? 'ok' : '')}">${p.needs_reauth ? 'Needs re-auth' : (p.connected ? 'Connected' : 'Disconnected')}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn btn-sm btn-green" data-id="${esc(p.id)}" onclick="importPluginCsv('${esc(p.id)}')">Import CSV</button>
+        ${(/outlook|mail|gmail|email/i.test(p.id + ' ' + (p.name||'')) ) ? `<button class="btn btn-sm" onclick="toast('Open Outlook/Gmail in Chrome with Handl Sync installed — it auto-pulls from that tab every 10 min.', false)">Live mail</button>` : ''}
         <button class="btn btn-sm btn-ghost" onclick="openApiKeyModal('${esc(p.id)}')">${p.has_api_key ? 'API key ✓' : 'API key'}</button>
         ${p.connected && !p.needs_reauth ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" onclick="markReauth('${esc(p.id)}')">Session dropped?</button>` : ''}
         <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button>
