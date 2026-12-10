@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.3"
+HANDL_VERSION = "1.11.4"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -561,6 +561,7 @@ def create_handler(runtime: HandlRuntime):
           <option value="90" selected>90 days</option>
           <option value="365">365 days</option>
         </select>
+        <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="showTenantEmails" onchange="loadInAppTenants()" /> Show emails</label>
         <span id="tenantSelCount" style="font-size:11px;color:var(--muted);">0 selected</span>
       </div>
     </div>
@@ -863,13 +864,14 @@ async function loadInAppTenants() {
   }
   const d = await readJson(r);
   window.__tenants = d.tenants || [];
+  window.__showTenantEmails = !!(document.getElementById('showTenantEmails') || {}).checked;
   const tenants = window.__tenants;
   document.getElementById('inAppTenants').innerHTML = tenants.length ? tenants.map(t => `
     <div class="row" style="align-items:center;">
       <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;min-width:0;">
         <input type="checkbox" class="tenant-check" value="${esc(t.tenant_id)}" onchange="updateTenantSelCount()" />
         <span style="min-width:0;">
-          <strong>${esc(maskEmail(t.tenant_id))}</strong>
+          <strong>${esc(window.__showTenantEmails ? t.tenant_id : maskEmail(t.tenant_id))}</strong>
           <span style="font-size:11px;color:var(--muted);"> (${esc(t.role || 'member')} · ${esc(t.plan)} · ${esc(t.reason)} · ${esc(String(t.member_days || 0))}d${t.has_login ? ' · login' : ''})</span>
         </span>
       </label>
@@ -896,7 +898,7 @@ async function tenantBulk(action) {
     const rows = (window.__tenants || []).filter(t => ids.includes(t.tenant_id));
     panel.classList.remove('hidden');
     panel.innerHTML = rows.map(t =>
-      `<div><strong>${esc(maskEmail(t.tenant_id))}</strong> · plan ${esc(t.plan)} · ${esc(t.reason)} · ${t.active ? 'active' : 'suspended'} · member ${esc(String(t.member_days || 0))}d · ${t.expires_at ? 'until ' + new Date(t.expires_at * 1000).toLocaleDateString() : 'no expiry'} · ${t.has_login ? 'has login' : 'no login'}</div>`
+      `<div><strong>${esc(window.__showTenantEmails ? t.tenant_id : maskEmail(t.tenant_id))}</strong> · plan ${esc(t.plan)} · ${esc(t.reason)} · ${t.active ? 'active' : 'suspended'} · member ${esc(String(t.member_days || 0))}d · ${t.expires_at ? 'until ' + new Date(t.expires_at * 1000).toLocaleDateString() : 'no expiry'} · ${t.has_login ? 'has login' : 'no login'}</div>`
     ).join('');
     return;
   }
