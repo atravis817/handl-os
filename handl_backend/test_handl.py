@@ -470,6 +470,20 @@ class TestAuthFlows(HttpTestBase):
         draft = adapter.generate_draft("track_c_bill", {"customer_name": "Sam"}, "en")
         self.assertIn("subject to site survey", draft.lower())
 
+    def test_signup_keeps_pregranted_pro(self) -> None:
+        # admin grants Pro before the user signs up
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "pregranted@example.com", "active": True, "reason": "owner_override", "mint_override": False},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/auth/signup", {"email": "pregranted@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["authenticated"])
+        self.assertTrue(res["active"])
+        self.assertNotIn("checkout_url", res)
+
     def test_roles_and_trend_reporting(self) -> None:
         cookie = self._login_fresh("role@example.com")
         code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})

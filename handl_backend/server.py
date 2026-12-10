@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.2"
+HANDL_VERSION = "1.11.3"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -2132,6 +2132,8 @@ loadTenants();
                     return
                 if bound_ok:
                     del runtime.override_codes[override_code]
+                pre_granted = runtime.kill_switch.check(email)
+                already_pro = bool(pre_granted.active)
                 runtime.auth.create_user(email, password)
                 if is_override:
                     runtime.kill_switch.set_status(email, True, "pro", "owner_override")
@@ -2139,8 +2141,19 @@ loadTenants();
                     session_id = runtime.auth.create_session(email)
                     self._send_json(200, {"authenticated": True, "email": email, "override": True, "active": True}, {"Set-Cookie": self._set_session_cookie(session_id)})
                     return
-                runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
                 session_id = runtime.auth.create_session(email)
+                if already_pro:
+                    runtime.queue._log(email, email, "USER_SIGNUP_PREGRANTED")
+                    self._send_json(200, {
+                        "authenticated": True,
+                        "email": email,
+                        "override": False,
+                        "active": True,
+                        "verification_required": False,
+                        "message": "You're in — your workspace already has Handl Pro.",
+                    }, {"Set-Cookie": self._set_session_cookie(session_id)})
+                    return
+                runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
                 code6 = runtime.auth.issue_verify_code(email)
                 delivered = self._deliver_verify_code(email, code6)
                 runtime.queue._log(email, email, "USER_SIGNUP")
