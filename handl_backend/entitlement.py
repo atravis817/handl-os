@@ -96,6 +96,34 @@ class EntitlementKillSwitch:
         self._conn.commit()
         return bool(existed)
 
+    def issue_api_key(self, tenant_id: str) -> str:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return ""
+        row = self._conn.execute("SELECT api_key FROM tenant_api_keys WHERE tenant_id = ?", (tid,)).fetchone()
+        if row and row[0]:
+            return row[0]
+        import secrets
+        key = "handl_pub_" + secrets.token_urlsafe(24)
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)"
+        )
+        self._conn.execute(
+            "INSERT OR REPLACE INTO tenant_api_keys (tenant_id, api_key) VALUES (?, ?)",
+            (tid, key),
+        )
+        self._conn.commit()
+        return key
+
+    def tenant_for_api_key(self, api_key: str) -> str:
+        if not api_key:
+            return ""
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)"
+        )
+        row = self._conn.execute("SELECT tenant_id FROM tenant_api_keys WHERE api_key = ?", (api_key,)).fetchone()
+        return row[0] if row else ""
+
     def list_all(self) -> list:
         now = time.time()
         out = []

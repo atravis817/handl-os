@@ -501,6 +501,15 @@ class TestAuthFlows(HttpTestBase):
         row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
         self.assertEqual(row["role"], "owner")
 
+    def test_per_tenant_public_api_key(self) -> None:
+        cookie = self._login_fresh("pubkey@example.com")
+        code, res, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        key = res.get("public_api_key")
+        self.assertTrue(key and key.startswith("handl_pub_"))
+        code, q, _ = self.request("/queue", method="GET", headers={"Authorization": "Bearer " + key})
+        self.assertEqual(code, 200)
+
     def test_agent_api_key_scoped(self) -> None:
         # runtime config agent_key set in test env
         from server import create_handler

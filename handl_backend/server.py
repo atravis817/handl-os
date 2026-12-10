@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.12.5"
+HANDL_VERSION = "1.13.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -558,6 +558,14 @@ def create_handler(runtime: HandlRuntime):
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn" onclick="window.open(window.__checkoutUrl || 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
         <button class="btn btn-ghost hidden" id="acctOwnerBtn" onclick="showTab('owner', document.getElementById('navOwnerBtn'))">Manage Subscription (Command Center)</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Agent API key</h2><span style="font-size:11px;color:var(--muted);">Connect your own AI agent</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Give this to Zapier, n8n, Claude, GPT, or any agent. It can run triage, queue, and send as you.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <code id="publicApiKey" style="flex:1;min-width:200px;background:#09090b;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:11px;word-break:break-all;color:var(--muted);">Sign in to see your key</code>
+        <button class="btn" onclick="copyAgentKey()">Copy</button>
       </div>
     </div>
     <div class="card admin-only hidden" style="margin-top:18px;">
@@ -1356,6 +1364,16 @@ async function signIn() {
     if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
   }
 }
+async function copyAgentKey() {
+  const key = window.__publicApiKey || '';
+  if (!key) { toast('Sign in to get your agent key.', true); return; }
+  try {
+    await navigator.clipboard.writeText(key);
+    toast('Agent API key copied.', false);
+  } catch (e) {
+    toast('Copy failed — key is shown above.', true);
+  }
+}
 function requirePaywall() {
   if (!localStorage.getItem('handl_user')) {
     document.getElementById('authModal').classList.remove('hidden');
@@ -1490,6 +1508,9 @@ async function refreshSessionState() {
   }
   signOutBtn.classList.toggle('hidden', !signedIn);
   window.__isAdmin = !!st.is_admin;
+  window.__publicApiKey = st.public_api_key || '';
+  const keyEl = document.getElementById('publicApiKey');
+  if (keyEl) keyEl.textContent = st.public_api_key || 'Sign in to see your key';
   const navOwner = document.getElementById('navOwnerBtn');
   const acctOwner = document.getElementById('acctOwnerBtn');
   if (navOwner) navOwner.classList.toggle('hidden', !st.is_admin);
@@ -1706,13 +1727,20 @@ refreshSessionState().then(() => {
                 return False
             return ct_eq(header[7:], runtime.agent_key)
 
+        def _bearer_tenant(self) -> str:
+            header = self.headers.get("Authorization", "")
+            if not header.startswith("Bearer "):
+                return ""
+            token = header[7:]
+            if runtime.agent_key and ct_eq(token, runtime.agent_key):
+                return "agent@handl"
+            return runtime.kill_switch.tenant_for_api_key(token)
+
         def _tenant(self) -> str:
             user = self._session_user()
             if user:
                 return user
-            if self._agent_authed():
-                return "agent@handl"
-            return ""
+            return self._bearer_tenant()
 
         def _set_session_cookie(self, session_id: str) -> str:
             cookie = f"handl_session={session_id}.{self._sign(session_id)}; HttpOnly; SameSite=Lax; Path=/"
@@ -2020,12 +2048,14 @@ loadTenants();
                 tenant = self._tenant()
                 st = runtime.kill_switch.check(tenant)
                 is_admin = bool(tenant) and ct_eq(tenant, runtime.config.admin_email.lower())
+                public_api_key = runtime.kill_switch.issue_api_key(tenant) if tenant else ""
                 self._send_json(200, {
                     "tenant_id": st.tenant_id,
                     "active": st.active,
                     "plan": st.plan,
                     "reason": st.reason,
                     "is_admin": is_admin,
+                    "public_api_key": public_api_key,
                 })
                 return
             if self.path == "/agent/info":
