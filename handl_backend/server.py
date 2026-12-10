@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.1"
+HANDL_VERSION = "1.11.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -1336,6 +1336,11 @@ async function signIn() {
   }
 }
 function requirePaywall() {
+  if (!localStorage.getItem('handl_user')) {
+    document.getElementById('authModal').classList.remove('hidden');
+    toast('Sign in to unlock this action.', true);
+    return true;
+  }
   if (window.__handlActive !== false) return false;
   toast('Complete checkout to unlock Handl Pro.', false);
   if (window.__checkoutUrl) window.open(window.__checkoutUrl, '_blank', 'noopener');
@@ -1507,9 +1512,10 @@ function setupNavToggle() {
 }
 window.__checkoutUrl = 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00';
 window.__handlActive = null;
-if (!localStorage.getItem('handl_user')) {
-  document.getElementById('authModal').classList.remove('hidden');
-}
+// Browse-first: do not block the app with the auth modal on load.
+document.getElementById('authModal').addEventListener('click', (e) => {
+  if (e.target.id === 'authModal') e.target.classList.add('hidden');
+});
 let deferredInstall = null;
 const isIosPwa = /iphone|ipad|ipod/i.test(navigator.userAgent);
 const isStandalonePwa = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
