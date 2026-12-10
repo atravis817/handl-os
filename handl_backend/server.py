@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.5"
+HANDL_VERSION = "1.11.6"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -951,17 +951,17 @@ async function inAppSetEnt(tenant_id, active, reason) {
   loadInAppTenants();
 }
 const DEFAULT_PLUGIN_LIST = [
-  {id:'salesforce',name:'Salesforce',category:'CRM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'hubspot',name:'HubSpot',category:'CRM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'servicetitan',name:'ServiceTitan',category:'Home Services FSM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'jobnimbus',name:'JobNimbus / AccuLynx',category:'Roofing CRM',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'roofr',name:'Roofr',category:'Roofing Proposals',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'aurora_onedraw',name:'Aurora / OneDRAW',category:'Design & Proposals',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'outlook',name:'Microsoft Outlook / Gmail',category:'Email',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'sms_whatsapp',name:'SMS / iMessage / WhatsApp',category:'Messaging',auth_mode:'Device / Sanctioned Gateway',retention_days:365,connected:false},
-  {id:'finance',name:'LightReach / GoodLeap / Sunnova',category:'Financing',auth_mode:'In-Browser SSO (Always Connected)',retention_days:365,connected:false},
-  {id:'utilities',name:'Utilities & State Incentives',category:'Utility',auth_mode:'Portal / Public',retention_days:365,connected:false},
-  {id:'agentic_model',name:'Agentic Model Adapter',category:'AI Runtime',auth_mode:'Pluggable (Any Model)',retention_days:365,connected:false}
+  {id:'salesforce',name:'Salesforce',category:'CRM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'hubspot',name:'HubSpot',category:'CRM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'servicetitan',name:'ServiceTitan',category:'Home Services FSM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'jobnimbus',name:'JobNimbus / AccuLynx',category:'Roofing CRM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'roofr',name:'Roofr',category:'Roofing Proposals',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'aurora_onedraw',name:'Aurora / OneDRAW',category:'Design & Proposals',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'outlook',name:'Microsoft Outlook / Gmail',category:'Email',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'sms_whatsapp',name:'SMS / iMessage / WhatsApp',category:'Messaging',auth_mode:'No API key · device / paste',retention_days:365,connected:false},
+  {id:'finance',name:'LightReach / GoodLeap / Sunnova',category:'Financing',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'utilities',name:'Utilities & State Incentives',category:'Utility',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'agentic_model',name:'Agentic Model Adapter',category:'AI Runtime',auth_mode:'Your model key · optional',retention_days:365,connected:false}
 ];
 let __loadedPlugins = DEFAULT_PLUGIN_LIST;
 async function loadPlugins() {
