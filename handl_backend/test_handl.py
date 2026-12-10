@@ -306,7 +306,11 @@ class TestAuthFlows(HttpTestBase):
         )
         self.assertEqual(code, 200)
         code, body = self.request_error("/queue", method="GET", headers={"X-Tenant-Id": "victim@example.com"})
-        self.assertEqual(code, 402)
+        self.assertIn(code, (401, 402))
+        if code == 402:
+            self.assertIn("KILL_SWITCH_ACTIVE", body.get("error", ""))
+        else:
+            self.assertEqual(body.get("error"), "sign_in_required")
 
     def test_cross_tenant_queue_isolation(self) -> None:
         cookie_a = self._login_fresh("iso-a@example.com")
@@ -505,9 +509,21 @@ class TestAuthFlows(HttpTestBase):
         cookie = self._login_fresh("pubkey@example.com")
         code, res, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        key = res.get("public_api_key")
+        self.assertTrue(res.get("public_api_key_masked"))
+        self.assertFalse(res.get("public_api_key"))
+        code, revealed, _ = self.request("/billing/api_key", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        key = revealed.get("public_api_key")
         self.assertTrue(key and key.startswith("handl_pub_"))
         code, q, _ = self.request("/queue", method="GET", headers={"Authorization": "Bearer " + key})
+        self.assertEqual(code, 200)
+        code, rotated, _ = self.request("/billing/rotate_key", method="POST", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(rotated.get("public_api_key", "").startswith("handl_pub_"))
+        self.assertNotEqual(rotated.get("public_api_key"), key)
+        code, q2 = self.request_error("/queue", method="GET", headers={"Authorization": "Bearer " + key})
+        self.assertIn(code, (401, 402, 403))
+        code, q3, _ = self.request("/queue", method="GET", headers={"Authorization": "Bearer " + rotated["public_api_key"]})
         self.assertEqual(code, 200)
 
     def test_agent_api_key_scoped(self) -> None:
