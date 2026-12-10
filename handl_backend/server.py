@@ -1229,6 +1229,12 @@ async function signIn() {
   const d = await readJson(r);
   if (!r.ok) { toast(friendlyError(d, 'Could not sign in.'), true); return; }
   localStorage.setItem('handl_user', email);
+  if (d.admin_token) {
+    localStorage.setItem('handl_admin_token', d.admin_token);
+    inAppAdmTok = d.admin_token;
+    document.getElementById('navOwnerBtn')?.classList.remove('hidden');
+    document.getElementById('acctOwnerBtn')?.classList.remove('hidden');
+  }
   document.getElementById('authModal').classList.add('hidden');
   if (d.checkout_url) window.__checkoutUrl = d.checkout_url;
   await refreshSessionState();
@@ -1285,6 +1291,12 @@ async function signUp() {
     return;
   }
   localStorage.setItem('handl_user', email);
+  if (d.admin_token) {
+    localStorage.setItem('handl_admin_token', d.admin_token);
+    inAppAdmTok = d.admin_token;
+    document.getElementById('navOwnerBtn')?.classList.remove('hidden');
+    document.getElementById('acctOwnerBtn')?.classList.remove('hidden');
+  }
   document.getElementById('authModal').classList.add('hidden');
   if (d.checkout_url) window.__checkoutUrl = d.checkout_url;
   await refreshSessionState();
@@ -2224,9 +2236,17 @@ loadTenants();
                 ):
                     self._send_json(429, {"error": "rate_limited", "message": "Too many sign-in attempts. Try again later."})
                     return
-                if not runtime.auth.verify_login(email, password):
+                is_admin_login = bool(
+                    runtime.config.admin_token
+                    and runtime.config.admin_password
+                    and ct_eq(email, runtime.config.admin_email.lower())
+                    and ct_eq(password, runtime.config.admin_password)
+                )
+                if not is_admin_login and not runtime.auth.verify_login(email, password):
                     self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
                     return
+                if is_admin_login:
+                    runtime.kill_switch.set_status(email, True, plan="pro", reason="admin")
                 st = runtime.kill_switch.check(email)
                 runtime.queue._log(email, email, "USER_LOGIN")
                 session_id = runtime.auth.create_session(email)
@@ -2236,6 +2256,11 @@ loadTenants();
                     "active": bool(st.active),
                     "reason": st.reason,
                 }
+                if is_admin_login:
+                    admin_token = secrets.token_urlsafe(32)
+                    runtime.admin_sessions[admin_token] = time.time() + 3600
+                    payload["is_admin"] = True
+                    payload["admin_token"] = admin_token
                 if not st.active:
                     payload["checkout_url"] = checkout_url_for(email)
                     payload["message"] = "You're signed in. Browse Handl, then complete checkout to unlock Pro actions."
