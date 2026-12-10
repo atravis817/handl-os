@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.15.2"
+HANDL_VERSION = "1.16.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -332,6 +332,7 @@ def create_handler(runtime: HandlRuntime):
   </div>
     <button class="nav-btn active" onclick="showTab('mission', this)">⚡ Mission Control</button>
     <button class="nav-btn" onclick="showTab('queue', this)">✅ Sign-Off Queue</button>
+    <button class="nav-btn" onclick="showTab('inbox', this)">📬 Inbox</button>
     <button class="nav-btn" onclick="showTab('relay', this)">🤖 Relay Helper</button>
     <button class="nav-btn" onclick="showTab('pipeline', this)">📊 Pipeline &amp; Stages</button>
     <button class="nav-btn" onclick="showTab('miner', this)">⛏️ Opportunity Miner</button>
@@ -392,7 +393,7 @@ def create_handler(runtime: HandlRuntime):
       <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
 
-    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" onclick="showTab('plugins', document.querySelectorAll('.nav-btn')[6])">
+    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" onclick="showTab('plugins', document.querySelectorAll('.nav-btn')[7])">
       <div style="display:flex;align-items:center;gap:10px;">
         <span style="font-size:18px;">🔄</span>
         <div style="flex:1;">
@@ -425,6 +426,14 @@ def create_handler(runtime: HandlRuntime):
     <div class="card">
       <div class="card-head"><h2>Pending &amp; Approved Drafts</h2><span style="font-size:11px;color:var(--muted);">Agent-autonomous · Disclaimer Lock ON</span></div>
       <div id="queueBox"></div>
+    </div>
+  </div>
+
+  <div id="tab-inbox" class="hidden">
+    <div class="top"><div><h1>Inbox</h1><p>Mail captured from your desktop — live, no API keys</p></div></div>
+    <div class="card">
+      <div class="card-head"><h2>Messages</h2><button class="btn btn-sm btn-ghost" onclick="loadMailbox()">Refresh</button></div>
+      <div id="mailboxList"><p class="empty-state">Open Handl.app on your Mac with Mail running — messages appear here.</p></div>
     </div>
   </div>
 
@@ -770,10 +779,12 @@ function toggleLang() {
 function showTab(tab, el) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   el.classList.add('active');
-  ['mission', 'queue', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
+  ['mission', 'queue', 'inbox', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', tab !== t);
   });
   if (tab === 'audit') loadAudit();
+  if (tab === 'inbox') loadMailbox();
+  if (tab === 'pipeline') loadPipelineRows();
   if (tab === 'owner') loadInAppTenants();
 }
 async function runTriage() {
@@ -784,7 +795,7 @@ async function runTriage() {
   const sf = plugins.find(p => p.id === 'salesforce');
   if (!sf || !sf.connected) {
     toast('Connect your CRM (Salesforce, HubSpot, ServiceTitan, JobNimbus) in Tech Stack & Vault first.', true);
-    showTab('plugins', document.querySelectorAll('.nav-btn')[6]);
+    showTab('plugins', document.querySelectorAll('.nav-btn')[7]);
     return;
   }
   const csvBox = document.getElementById('csvInputBox');
@@ -806,7 +817,7 @@ async function runTriage() {
   document.getElementById('kTotal').textContent = data.total_opportunities;
   document.getElementById('kDoFirst').textContent = data.do_first_count;
   document.getElementById('oppList').innerHTML = doFirst.length ? doFirst.map(o => `
-    <div class="row" style="cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[3])">
+    <div class="row" style="cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[4])">
       <div><strong>${esc(o.name)}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${esc(o.opportunity_id)}</span> <span style="font-size:11px;color:var(--muted);">· ${esc(o.stage)}</span></div>
       <div>${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}</div>
     </div>`).join('') : '<p class="empty-state">No opportunities matched the triage rules. Import a CSV with Stage 4 stalls, Track C gaps, or open cases.</p>';
@@ -1484,7 +1495,7 @@ function requirePaywall() {
   if (window.__handlActive !== false) return false;
   toast('Complete checkout to unlock Handl Pro.', false);
   if (window.__checkoutUrl) window.open(window.__checkoutUrl, '_blank', 'noopener');
-  else showTab('account', document.querySelectorAll('.nav-btn')[8]);
+  else showTab('account', document.querySelectorAll('.nav-btn')[9]);
   return true;
 }
 async function applyOverrideCode() {
@@ -1659,11 +1670,11 @@ async function refreshSessionState() {
   loadPlugins();
 }
 const TOUR_STEPS = [
-  { tab: 'plugins', idx: 6, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on your CRM, Roofr, Outlook, and portals using the 2-step Guided Portal Connect.' },
+  { tab: 'plugins', idx: 7, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on your CRM, Roofr, Outlook, and portals using the 2-step Guided Portal Connect.' },
   { tab: 'mission', idx: 0, title: '2. Select & Sign Into Your AI', body: 'Pick your AI provider (OpenAI, Anthropic, Gemini, Grok) in the top bar of Pipeline Command to power Relay, drafting, and coaching.' },
   { tab: 'mission', idx: 0, title: '3. Sync & Run Pipeline', body: 'Click ⚡ Sync & Run Pipeline to ingest your live Salesforce data and surface Stage-4 >14d stalls, Track C gaps, and Open Cases.' },
   { tab: 'queue', idx: 1, title: '4. Review & Approve Outreach', body: 'Triage drafts are handled autonomously (Disclaimer Lock ON). Open the Sign-Off Queue to review anything held back or to open approved drafts in Mail.' },
-  { tab: 'voice', idx: 5, title: '5. Mine Leads & Coach Calls', body: 'Use Opportunity Miner for dormant leads, and Voice Coaching to upload appointment clips for AI ratings and tactical tweaks.' }
+  { tab: 'voice', idx: 6, title: '5. Mine Leads & Coach Calls', body: 'Use Opportunity Miner for dormant leads, and Voice Coaching to upload appointment clips for AI ratings and tactical tweaks.' }
 ];
 let tourIdx = 0;
 function startTour() { tourIdx = 0; renderTour(); document.getElementById('tourModal').classList.remove('hidden'); }
@@ -1701,6 +1712,30 @@ function expandRelay() {
   document.getElementById('relayBar').style.display = 'none';
   document.getElementById('relayDock').style.display = 'block';
   localStorage.setItem('handl_relay', 'open');
+}
+async function loadMailbox() {
+  const res = await fetch('/mailbox');
+  const d = await readJson(res);
+  const msgs = res.ok ? (d.messages || []) : [];
+  const box = document.getElementById('mailboxList');
+  if (!box) return;
+  box.innerHTML = msgs.length ? msgs.map(m => `
+    <div class="row" style="align-items:flex-start;">
+      <div style="flex:1;min-width:0;">
+        <div style="font-size:12px;line-height:1.45;">${esc(m.row)}</div>
+        <div style="font-size:10px;color:var(--muted);margin-top:3px;">${esc(m.created_at || '')} · ${esc(m.title || m.source || '')}</div>
+      </div>
+    </div>`).join('') : '<p class="empty-state">Open Handl.app on your Mac with Mail running — messages appear here.</p>';
+}
+async function loadPipelineRows() {
+  const res = await fetch('/pipeline');
+  const d = await readJson(res);
+  const rows = res.ok ? (d.rows || []) : [];
+  const el = document.getElementById('fullPipelineTable');
+  if (!el) return;
+  el.innerHTML = rows.length ? rows.map(r => `
+    <tr><td colspan="3" style="font-size:12px;">${esc(r.row)}</td></tr>`).join('')
+    : '<tr><td colspan="3" class="empty-state">No pipeline rows yet. Open Handl.app so it can read your CRM windows.</td></tr>';
 }
 function setupRelayDrag() {
   const dock = document.getElementById('relayDock');
@@ -2497,6 +2532,17 @@ loadTenants();
                     "trend": runtime.brief_history.get(tenant, []),
                 })
                 return
+            if self.path == "/mailbox":
+                msgs = runtime.queue.list_captured(tenant, source="mail", limit=80)
+                if not msgs:
+                    msgs = [m for m in runtime.queue.list_captured(tenant, limit=200) if "mail" in (m.get("source") or "") or "@" in (m.get("row") or "")]
+                self._send_json(200, {"messages": msgs})
+                return
+            if self.path == "/pipeline":
+                rows = runtime.queue.list_captured(tenant, limit=200)
+                rows = [r for r in rows if r.get("source") != "mail"]
+                self._send_json(200, {"rows": rows, "brief": runtime.last_brief.get(tenant, {})})
+                return
             if self.path == "/mail/intake":
                 if not runtime.config.allow_mail_intake:
                     self._send_json(404, {"error": "not_found"})
@@ -3161,6 +3207,7 @@ loadTenants();
                     runtime.integrations.mark_imported(source if source != "browser_session" else "salesforce")
                 except KeyError:
                     pass
+                runtime.queue.save_captured_rows(tenant, source, data.get("source_title") or "", data.get("source_url") or "", rows)
                 runtime.queue._log(tenant, source, f"PAGE_IMPORT:{len(rows)}")
                 self._send_json(200, {"imported": len(rows), "brief": brief, "source": source})
                 return

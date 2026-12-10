@@ -505,6 +505,18 @@ class TestAuthFlows(HttpTestBase):
         row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
         self.assertEqual(row["role"], "owner")
 
+    def test_mailbox_and_pipeline_from_capture(self) -> None:
+        cookie = self._login_fresh("inbox@example.com")
+        code, res, _ = self.request(
+            "/import/page",
+            {"id": "mail", "source_title": "Inbox", "rows": [{"row": "alex@example.com | Hello"}]},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        code, box, _ = self.request("/mailbox", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(any("alex@example.com" in m["row"] for m in box["messages"]))
+
     def test_per_tenant_public_api_key(self) -> None:
         cookie = self._login_fresh("pubkey@example.com")
         code, res, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
