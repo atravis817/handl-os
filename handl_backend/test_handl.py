@@ -487,6 +487,24 @@ class TestAuthFlows(HttpTestBase):
         row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
         self.assertEqual(row["role"], "owner")
 
+    def test_browser_session_import_without_oauth(self) -> None:
+        cookie = self._login_fresh("browser@example.com")
+        rows = [
+            {"Opportunity ID": "OPP-001", "Opportunity Name": "Alex Rivera", "Stage": "Stage 4", "Days in Stage": "18", "Track C": "", "Open Cases": "0"},
+            {"id": "OPP-002", "name": "Jordan Lee", "stage": "Stage 3", "days": "5", "missing docs": "Missing Electric Bill", "cases": "1"},
+        ]
+        code, res, _ = self.request(
+            "/import/page",
+            {"id": "browser_session", "rows": rows},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["imported"], 2)
+        self.assertEqual(res["brief"]["do_first_count"], 2)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(q["items"])
+
     def test_oauth_catalog_and_start_flow(self) -> None:
         cookie = self._login_fresh("oauth@example.com")
         code, res, _ = self.request("/oauth/providers", method="GET", headers={"Cookie": cookie})

@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.9.0"
+HANDL_VERSION = "1.10.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -421,7 +421,7 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-plugins" class="hidden">
     <div class="top">
-      <div><h1>Tech Stack &amp; Retention Vault</h1><p>No API keys. Sign in once in the portal, then import when you sync.</p></div>
+      <div><h1>Tech Stack &amp; Retention Vault</h1><p>No keys. No OAuth apps. Use the Handl Sync extension in your logged-in tab, or import a CSV.</p></div>
     </div>
     <div class="card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." oninput="renderPlugins()" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
@@ -457,7 +457,12 @@ def create_handler(runtime: HandlRuntime):
       <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
     </div>
     <div class="card" style="margin-bottom:14px;">
-      <div class="card-head"><h2>One-click OAuth (no API keys)</h2><span style="font-size:11px;color:var(--muted);">Salesforce, HubSpot, Google, Outlook, Zoho, and 20+ more</span></div>
+      <div class="card-head"><h2>Browser sync (recommended)</h2><span style="font-size:11px;color:var(--muted);">Your session, your IP — no keys</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Install <strong>Handl Sync</strong> (<code>extension/</code> in the repo) in Chrome, open any CRM list view, click the toolbar icon. Rows land in Handl instantly.</p>
+      <p style="font-size:11px;color:var(--muted);margin:0;">Or drag this bookmarklet to your bookmarks bar: <a id="bookmarklet" href="#" onclick="return false;" style="color:var(--accent);">Handl → Sync page</a></p>
+    </div>
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-head"><h2>Optional OAuth (advanced)</h2><span style="font-size:11px;color:var(--muted);">Not required — browser sync + CSV cover everyone</span></div>
       <div id="oauthGrid" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
     </div>
     <div class="card">
@@ -1094,6 +1099,13 @@ async function startOAuth(id) {
   }
   if (d.authorize_url) window.open(d.authorize_url, '_blank', 'noopener');
 }
+function installBookmarklet() {
+  const a = document.getElementById('bookmarklet');
+  if (!a) return;
+  const code = "javascript:void%20function(){const%20rows=[];document.querySelectorAll('table%20tr').forEach(r=>{const%20c=[...r.querySelectorAll('td')].map(x=>x.innerText.trim());if(c.length>1)rows.push(c.join(' | '));});if(!rows.length)return%20alert('No%20table%20rows%20on%20this%20page');const%20t=localStorage.getItem('handl_user')||'';fetch('https://handl-os-production.up.railway.app/import/page',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({id:'browser_session',source_url:location.href,source_title:document.title,rows:rows.map(r=>({row:r}))})}).then(r=>r.json()).then(d=>alert('Handl:%20imported%20'+(d.imported||0)%20+'rows'))}();";
+  a.href = code;
+}
+installBookmarklet();
 function renderPlugins() {
   const q = (document.getElementById('pluginSearch')?.value || '').trim().toLowerCase();
   const cat = document.getElementById('pluginCatFilter')?.value || 'ALL';
@@ -2677,6 +2689,71 @@ loadTenants();
                     return
                 runtime.queue._log(tenant, plugin_id, "INTEGRATION_NEEDS_REAUTH")
                 self._send_json(200, {"plugin": plugin, "health": runtime.integrations.health_summary()})
+                return
+
+            if self.path == "/import/page":
+                data = self._read_json()
+                rows = data.get("rows") or []
+                source = (data.get("id") or "browser_session").strip()
+                if not rows:
+                    self._send_json(400, {"error": "invalid_request", "message": "rows are required."})
+                    return
+                # normalize rows into triage CSV columns
+                def pick(d, *names):
+                    low = {str(k).strip().lower(): str(v).strip() for k, v in d.items()}
+                    for n in names:
+                        if n.lower() in low and low[n.lower()]:
+                            return low[n.lower()]
+                    return ""
+                lines = ["Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases"]
+                for row in rows[:500]:
+                    if not isinstance(row, dict):
+                        continue
+                    oid = pick(row, "opportunity id", "opportunity_id", "id", "row")
+                    name = pick(row, "opportunity name", "name", "customer", "account", "row")
+                    stage = pick(row, "stage", "stage name", "status")
+                    days = pick(row, "days in stage", "days_in_stage", "days", "age")
+                    track = pick(row, "track c", "missing docs", "missing documents", "documents")
+                    cases = pick(row, "open cases", "cases")
+                    lines.append(",".join(
+                        '"' + (x or "").replace('"', '""') + '"'
+                        for x in (oid or name or "row", name or oid, stage or "", days or "0", track, cases or "0")
+                    ))
+                csv_str = "\n".join(lines)
+                brief = triage_pipeline_csv(csv_str)
+                runtime.pipelines[tenant] = csv_str
+                runtime.synced_opps[tenant] = brief["do_first"]
+                runtime.last_brief[tenant] = {
+                    "total_opportunities": brief["total_opportunities"],
+                    "do_first_count": brief["do_first_count"],
+                }
+                hist = runtime.brief_history.setdefault(tenant, [])
+                hist.append({
+                    "total_opportunities": brief["total_opportunities"],
+                    "do_first_count": brief["do_first_count"],
+                })
+                del hist[:-14]
+                lang = data.get("language") or "en"
+                for opp in brief["do_first"]:
+                    reasons = opp["reasons"]
+                    if any(r.startswith("Track C:") for r in reasons):
+                        task_type = "track_c_bill"
+                    elif any("stalled" in r for r in reasons):
+                        task_type = "stage4_followup"
+                    elif any(r.startswith("Open Cases:") for r in reasons):
+                        task_type = "case_followup"
+                    else:
+                        continue
+                    draft = runtime.generate_draft(tenant, task_type, {"customer_name": opp["name"]}, language=lang)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
+                    follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
+                try:
+                    runtime.integrations.mark_imported(source if source != "browser_session" else "salesforce")
+                except KeyError:
+                    pass
+                runtime.queue._log(tenant, source, f"PAGE_IMPORT:{len(rows)}")
+                self._send_json(200, {"imported": len(rows), "brief": brief, "source": source})
                 return
 
             if self.path == "/integrations/import":
