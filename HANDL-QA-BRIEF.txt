@@ -1,0 +1,95 @@
+HANDL OS - QA BRIEF FOR TESTERS
+================================
+
+App:   https://handl-os-production.up.railway.app/
+Build: v1.19.1
+Role:  Outside tester. Grade it like a paying customer. Report every
+       friction, crash, and confusion. Don't be polite.
+
+WHAT HANDL IS SUPPOSED TO DO
+----------------------------
+Sign up, browse free, pay or get owner-override for Pro. Pipeline
+triages itself, drafts follow-ups, you Send. Mail/CRM sync from your
+open apps - no CSV, no API keys. One-tap OAuth for Google, Microsoft,
+Salesforce, and HubSpot.
+
+TEST FLOWS (PASS/FAIL + SCREENSHOTS)
+------------------------------------
+1. Sign up with a fresh email. Do you land in the app with no dead ends?
+
+2. Browse all tabs (Mission, Queue, Inbox, Relay, Pipeline, Miner,
+   Voice, Tech Stack, Audit, Account). Any broken copy, duplicate tabs,
+   or empty confusion?
+
+3. Click a Pro action (Sync & Run Pipeline). Does it send you to Stripe
+   cleanly?
+
+4. OAuth: try Connect Google (and Microsoft / Salesforce / HubSpot if
+   you use them). Microsoft on a work account will ask IT approval once;
+   that is expected. If Salesforce errors, report the exact message.
+
+5. Agent API key (Account & Billing). Do Reveal / Copy / Rotate work
+   while signed in?
+
+6. Relay: type a question. If the mic shows, try talking to it.
+
+7. Theme toggle (Relay dock). Light/dark switch works?
+
+8. Phone (if testing mobile): open the same link. Usable?
+   Share sheet to Handl?
+
+9. Command Center should be invisible unless signed in as
+   admin@handl.os. Confirm.
+
+SCORE AGAINST THE RUBRIC (1-10 per line, be harsh)
+-------------------------------------------------
+1. Polish / UX
+   A looks like: clean, tight, minimalist; consistent corners; no floating clutter
+   Your score: __/10
+
+2. Auth & billing
+   A looks like: browse-first signup, clear paywall, one-tap OAuth, no dead ends
+   Your score: __/10
+
+3. Admin / tenancy
+   A looks like: only admin sees Command Center; manage, delete, grant Pro cleanly
+   Your score: __/10
+
+4. Automation
+   A looks like: pipeline updates itself; drafts and follow-ups appear without manual work
+   Your score: __/10
+
+5. Integrations
+   A looks like: sync from open apps or OAuth without keys or CSV heroics
+   Your score: __/10
+
+6. Data & reporting
+   A looks like: Inbox + Pipeline tell the truth; exports work; trends readable
+   Your score: __/10
+
+7. Audit
+   A looks like: you can see what happened and export it
+   Your score: __/10
+
+8. Mobile / PWA
+   A looks like: phone is a full window into the same product
+   Your score: __/10
+
+HOW TO SUBMIT YOUR FEEDBACK (IMPORTANT)
+---------------------------------------
+While signed into the app, click the speech-bubble button in the
+bottom-left status area. Paste your blockers / nits / delight as the
+message. That creates a ticket Handl's QA agent (Felix) picks up every
+night at 11pm and fixes against the rubric. Do not only report to
+your AI - in-app feedback is what feeds triage.
+
+REPORT FORMAT
+-------------
+Step | Expected | Happened | Screenshot
+
+Then:
+- Rubric scores (table above)
+- Blockers (would stop a real customer)
+- Nits (annoying but survivable)
+- Delight (anything that felt premium)
+- Would you pay $49/mo? Yes / No / Later - why?
