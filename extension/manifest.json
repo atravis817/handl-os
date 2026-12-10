@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Handl Sync",
+  "version": "1.0.0",
+  "description": "Send the current CRM/portal page to Handl OS. No API keys.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["https://handl-os-production.up.railway.app/*"],
+  "action": {
+    "default_title": "Send this page to Handl"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
