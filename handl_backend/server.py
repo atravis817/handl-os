@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.0"
+HANDL_VERSION = "1.11.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -815,8 +815,8 @@ async function runTriage() {
 function downloadCsv(filename, rows) {
   const csv = rows.map(r => r.map(v => {
     const t = String(v == null ? '' : v).replace(/"/g, '""');
-    return /[",\n]/.test(t) ? '"' + t + '"' : t;
-  }).join(',')).join('\n');
+    return '"' + t + '"';
+  }).join(',')).join(String.fromCharCode(10));
   const blob = new Blob([csv], {type: 'text/csv'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
