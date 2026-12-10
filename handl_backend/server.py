@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.18.2"
+HANDL_VERSION = "1.19.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -499,10 +499,10 @@ def create_handler(runtime: HandlRuntime):
         <div style="width:52px;height:52px;border-radius:14px;background:rgba(99,102,241,0.25);display:flex;align-items:center;justify-content:center;font-size:26px;">🔄</div>
         <div style="flex:1;min-width:220px;">
           <h2 style="margin:0 0 4px;font-size:18px;">Handl Sync — live from your desktop</h2>
-          <p style="margin:0;font-size:13px;color:var(--muted);">Keep Mail, Safari, or Chrome open. Handl reads those OS windows as you work — <strong>no Chrome extension, no CSV, no keys</strong>.</p>
+          <p style="margin:0;font-size:13px;color:var(--muted);">Mac, Windows, iPhone, Android — keep Mail/Outlook/CRM open and Handl reads it. <strong>No extension, no CSV, no keys.</strong></p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" onclick="toast('Double-click Handl.app (or Handl Sync.command) on your Mac. Click Allow once if asked. That is it.', false)">Start desktop sync</button>
+          <button class="btn" id="startSyncBtn" onclick="startDesktopSync()">Start desktop sync</button>
           <a id="bookmarklet" href="#" onclick="return false;" class="btn btn-ghost" style="text-decoration:none;">Bookmarklet</a>
         </div>
       </div>
@@ -1213,6 +1213,26 @@ async function startOAuth(id) {
     return;
   }
   if (d.authorize_url) window.open(d.authorize_url, '_blank', 'noopener');
+}
+function detectPlatform() {
+  const ua = navigator.userAgent;
+  if (/iphone|ipad|ipod/i.test(ua)) return 'ios';
+  if (/android/i.test(ua)) return 'android';
+  if (/windows/i.test(ua)) return 'windows';
+  if (/mac os/i.test(ua)) return 'mac';
+  return 'other';
+}
+function startDesktopSync() {
+  const plat = detectPlatform();
+  if (plat === 'windows') {
+    toast('Windows: double-click "Handl Sync.bat" in the Handl folder. Keep Outlook/Chrome open — Handl reads them.', false);
+  } else if (plat === 'mac') {
+    toast('Mac: double-click Handl.app (or Handl Sync.command). Click Allow once if asked. That is it.', false);
+  } else if (plat === 'ios' || plat === 'android') {
+    toast('Phone: use the Share sheet on a mail/CRM page → Handl, or run the Shortcuts action. Your Mac desktop app can also feed this phone.', false);
+  } else {
+    toast('Open the Handl desktop companion for your OS, or import a CSV.', false);
+  }
 }
 function installBookmarklet() {
   const a = document.getElementById('bookmarklet');
@@ -2166,6 +2186,11 @@ refreshSessionState().then(() => {
             if self.path == "/manifest.json":
                 self._send_json(200, {
                     "id": "/",
+                    "share_target": {
+                        "action": "/",
+                        "method": "GET",
+                        "params": {"title": "title", "text": "text", "url": "url"}
+                    },
                     "name": "Handl — Autonomous Sales OS",
                     "short_name": "Handl OS",
                     "description": "Autonomous sales operations: pipeline triage, sign-off queue, voice coaching.",
