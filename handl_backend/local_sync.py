@@ -163,7 +163,7 @@ return outList as text
     return [{"source": "mail", "title": "Mail.app inbox", "url": "", "rows": rows}] if rows else []
 
 
-def capture_all() -> List[Dict[str, Any]]:
+def _capture_all_unix() -> List[Dict[str, Any]]:
     blocks = harvest_safari() + harvest_chrome() + harvest_mail()
     if not any(b.get("rows") for b in blocks):
         try:
@@ -286,3 +286,89 @@ if __name__ == "__main__":
         except Exception as exc:
             print("sync error", exc)
         time.sleep(interval)
+
+
+
+def _ps(script: str, timeout: int = 15) -> str:
+    """Run PowerShell on Windows."""
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def harvest_outlook_windows() -> List[Dict[str, Any]]:
+    """Read open Outlook message subjects/senders via COM (Windows only)."""
+    ps = r"""
+$rows = @()
+try {
+  $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+  $ns = $ol.GetNamespace('MAPI')
+  $inbox = $ns.GetDefaultFolder(6)
+  $items = $inbox.Items
+  $items.Sort('[ReceivedTime]', $true)
+  $count = [Math]::Min($items.Count, 20)
+  for ($i = 1; $i -le $count; $i++) {
+    $m = $items.Item($i)
+    $rows += (($m.SenderName + ' | ' + $m.Subject) -replace '[\r\n]+', ' ')
+  }
+} catch {}
+$rows -join '|||||'
+"""
+    raw = _ps(ps)
+    rows = [{"row": r.strip()} for r in (raw or "").split("|||||") if r.strip()]
+    return [{"source": "outlook", "title": "Outlook inbox", "url": "", "rows": rows}] if rows else []
+
+
+def harvest_chrome_tabs_windows() -> List[Dict[str, Any]]:
+    """Read Chrome/Edge tab titles+URLs via UI Automation window titles (Windows)."""
+    ps = r"""
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Collections.Generic;
+public class Win32Tabs {
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr extra);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  public delegate bool EnumWindowsProc(IntPtr h, IntPtr extra);
+  public static List<string> Titles() {
+    var out = new List<string>();
+    EnumWindows((h, e) => {
+      if (!IsWindowVisible(h)) return true;
+      var cls = new StringBuilder(256); GetClassName(h, cls, 256);
+      if (cls.ToString() == "Chrome_WidgetWin_1" || cls.ToString() == "Chrome_WidgetWin_0") {
+        var t = new StringBuilder(512); GetWindowText(h, t, 512);
+        if (t.Length > 0) out.Add(t.ToString());
+      }
+      return true;
+    }, IntPtr.Zero);
+    return out;
+  }
+}
+'@
+[Win32Tabs]::Titles() -join '|||||'
+"""
+    raw = _ps(ps)
+    rows = [{"row": t.strip() + " | (open window)"} for t in (raw or "").split("|||||") if t.strip()]
+    return [{"source": "chrome", "title": "Browser windows", "url": "", "rows": rows}] if rows else []
+
+
+def capture_all() -> List[Dict[str, Any]]:
+    if os.name == "nt":
+        blocks = harvest_outlook_windows() + harvest_chrome_tabs_windows()
+    else:
+        blocks = harvest_safari() + harvest_chrome() + harvest_mail()
+        if not any(b.get("rows") for b in blocks):
+            try:
+                from local_sync_fallback import tab_fallback
+                blocks = blocks + tab_fallback("safari") + tab_fallback("chrome")
+            except Exception:
+                pass
+    return [b for b in blocks if b.get("rows")]
