@@ -162,6 +162,47 @@ class ApprovalQueue:
                 del self._items[key]
         return cur.rowcount
 
+    def save_captured_rows(self, tenant_id: str, source: str, title: str, url: str, rows: List[Dict[str, str]]) -> int:
+        tid = (tenant_id or "").strip().lower()
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS captured_rows (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT, source TEXT, title TEXT, url TEXT, row TEXT, created_at TEXT)"""
+        )
+        ts = datetime.now(timezone.utc).isoformat()
+        for r in rows[:500]:
+            text = r.get("row") or " | ".join(str(v) for v in r.values() if v)
+            if not text:
+                continue
+            self._conn.execute(
+                "INSERT INTO captured_rows (tenant_id, source, title, url, row, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (tid, source, title, url, text, ts),
+            )
+        self._conn.commit()
+        return len(rows)
+
+    def list_captured(self, tenant_id: str, source: str = "", limit: int = 100) -> List[Dict[str, str]]:
+        tid = (tenant_id or "").strip().lower()
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS captured_rows (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT, source TEXT, title TEXT, url TEXT, row TEXT, created_at TEXT)"""
+        )
+        if source:
+            cur = self._conn.execute(
+                "SELECT id, source, title, url, row, created_at FROM captured_rows WHERE tenant_id = ? AND source = ? ORDER BY id DESC LIMIT ?",
+                (tid, source, limit),
+            )
+        else:
+            cur = self._conn.execute(
+                "SELECT id, source, title, url, row, created_at FROM captured_rows WHERE tenant_id = ? ORDER BY id DESC LIMIT ?",
+                (tid, limit),
+            )
+        return [
+            {"id": r[0], "source": r[1], "title": r[2], "url": r[3], "row": r[4], "created_at": r[5]}
+            for r in cur
+        ]
+
     def create_feedback_ticket(self, tenant_id: str, user: str, message: str) -> Dict[str, str]:
         ticket_id = str(uuid.uuid4())[:8]
         created_at = datetime.now(timezone.utc).isoformat()
