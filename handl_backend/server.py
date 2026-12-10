@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.6"
+HANDL_VERSION = "1.11.7"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -601,6 +601,20 @@ def create_handler(runtime: HandlRuntime):
     <p id="aiKeyStatus" style="font-size:11px;color:var(--muted);margin:10px 0 0;"></p>
   </div>
 </div>
+<div id="apiKeyModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:216;">
+  <div class="card" style="width:380px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <strong id="apiKeyTitle" style="font-size:15px;">Integration API key</strong>
+      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('apiKeyModal').classList.add('hidden')">✕</button>
+    </div>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Optional. If this system gives you an API key, paste it here. Portal + CSV still work without one.</p>
+    <input id="integrationApiKey" type="password" placeholder="API key" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
+    <div style="display:flex;gap:8px;">
+      <button class="btn" style="flex:1;" onclick="saveIntegrationApiKey()">Save key</button>
+      <button class="btn btn-ghost" style="flex:1;" onclick="removeIntegrationApiKey()">Remove</button>
+    </div>
+  </div>
+</div>
 <div id="subBrowserModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.88);display:flex;align-items:center;justify-content:center;z-index:210;">
   <div class="card" style="width:460px;max-width:92vw;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
@@ -1033,6 +1047,7 @@ function renderPlugins() {
       <td><span class="tag ${p.needs_reauth ? 'stall' : (p.connected ? 'ok' : '')}">${p.needs_reauth ? 'Needs re-auth' : (p.connected ? 'Connected' : 'Disconnected')}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn btn-sm btn-green" data-id="${esc(p.id)}" onclick="importPluginCsv('${esc(p.id)}')">Import CSV</button>
+        <button class="btn btn-sm btn-ghost" onclick="openApiKeyModal('${esc(p.id)}')">${p.has_api_key ? 'API key ✓' : 'API key'}</button>
         ${p.connected && !p.needs_reauth ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" onclick="markReauth('${esc(p.id)}')">Session dropped?</button>` : ''}
         <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':'Connect'}</button>
       </td>
@@ -1114,6 +1129,38 @@ async function markReauth(pluginId) {
   });
   if (!res.ok) { toast('Could not update connection health.', true); return; }
   toast(pluginId + ' marked Needs re-auth.', true);
+  loadPlugins();
+}
+let __apiKeyPlugin = null;
+function openApiKeyModal(pluginId) {
+  __apiKeyPlugin = pluginId;
+  document.getElementById('apiKeyTitle').textContent = 'API key · ' + pluginId;
+  document.getElementById('integrationApiKey').value = '';
+  document.getElementById('apiKeyModal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('integrationApiKey').focus(), 50);
+}
+async function saveIntegrationApiKey() {
+  const key = (document.getElementById('integrationApiKey').value || '').trim();
+  if (!key || !__apiKeyPlugin) { toast('Paste an API key first.', true); return; }
+  const res = await fetch('/integrations/api_key', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: __apiKeyPlugin, api_key: key}),
+  });
+  if (!res.ok) { toast('Could not save that key.', true); return; }
+  document.getElementById('apiKeyModal').classList.add('hidden');
+  toast('API key saved for ' + __apiKeyPlugin + '.', false);
+  loadPlugins();
+}
+async function removeIntegrationApiKey() {
+  if (!__apiKeyPlugin) return;
+  await fetch('/integrations/api_key', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: __apiKeyPlugin, api_key: ''}),
+  });
+  document.getElementById('apiKeyModal').classList.add('hidden');
+  toast('API key removed.', false);
   loadPlugins();
 }
 function importPluginCsv(pluginId) {
@@ -2068,8 +2115,11 @@ loadTenants();
                 return
 
             if self.path == "/integrations":
+                plugins = runtime.integrations.list_plugins()
+                for p in plugins:
+                    p["has_api_key"] = runtime.integrations.has_api_key(p.get("id", ""))
                 self._send_json(200, {
-                    "plugins": runtime.integrations.list_plugins(),
+                    "plugins": plugins,
                     "health": runtime.integrations.health_summary(),
                 })
                 return
@@ -2645,6 +2695,22 @@ loadTenants();
                 runtime.oauth.set_app_credentials(pid, (data.get("client_id") or "").strip(), (data.get("client_secret") or "").strip())
                 runtime.queue._log("admin", pid, "OAUTH_APP_CONFIGURED")
                 self._send_json(200, {"id": pid, "configured": True})
+                return
+
+            if self.path == "/integrations/api_key":
+                data = self._read_json()
+                pid = (data.get("id") or "").strip()
+                key = (data.get("api_key") or "").strip()
+                if not pid:
+                    self._send_json(400, {"error": "invalid_request", "message": "id is required."})
+                    return
+                try:
+                    plugin = runtime.integrations.set_api_key(pid, key)
+                except KeyError as exc:
+                    self._send_json(404, {"error": "not_found", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, pid, "INTEGRATION_API_KEY_SET" if key else "INTEGRATION_API_KEY_REMOVED")
+                self._send_json(200, {"plugin": plugin, "has_api_key": bool(key)})
                 return
 
             if self.path == "/integrations/reauth":

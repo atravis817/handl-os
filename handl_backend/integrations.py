@@ -48,8 +48,28 @@ class IntegrationManager:
     def __init__(self, store_path: str = "") -> None:
         self.store_path = Path(store_path) if store_path else data_dir() / "connections.json"
         self.store_path.parent.mkdir(parents=True, exist_ok=True)
+        self.keys_path = self.store_path.parent / "integration_keys.json"
         self._plugins: Dict[str, PluginConnection] = {}
+        self._keys: Dict[str, str] = {}
         self._load()
+        self._load_keys()
+
+    def _load_keys(self) -> None:
+        if not self.keys_path.exists():
+            return
+        try:
+            self._keys = json.loads(self.keys_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            self._keys = {}
+
+    def _save_keys(self) -> None:
+        tmp = self.keys_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._keys), encoding="utf-8")
+        os.replace(tmp, self.keys_path)
+        try:
+            os.chmod(self.keys_path, 0o600)
+        except OSError:
+            pass
 
     def _load(self) -> None:
         if self.store_path.exists():
@@ -137,6 +157,28 @@ class IntegrationManager:
         p.updated_at = datetime.now(timezone.utc).isoformat()
         self._save()
         return asdict(p)
+
+    def set_api_key(self, plugin_id: str, api_key: str) -> Dict:
+        if plugin_id not in self._plugins:
+            raise KeyError(f"Plugin '{plugin_id}' not found.")
+        if api_key:
+            self._keys[plugin_id] = api_key
+        else:
+            self._keys.pop(plugin_id, None)
+        self._save_keys()
+        p = self._plugins[plugin_id]
+        if api_key:
+            p.connected = True
+            p.needs_reauth = False
+        p.updated_at = datetime.now(timezone.utc).isoformat()
+        self._save()
+        return asdict(p)
+
+    def has_api_key(self, plugin_id: str) -> bool:
+        return plugin_id in self._keys
+
+    def get_api_key(self, plugin_id: str) -> str:
+        return self._keys.get(plugin_id, "")
 
     def mark_imported(self, plugin_id: str) -> Dict:
         if plugin_id not in self._plugins:

@@ -501,6 +501,20 @@ class TestAuthFlows(HttpTestBase):
         row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
         self.assertEqual(row["role"], "owner")
 
+    def test_optional_integration_api_key(self) -> None:
+        cookie = self._login_fresh("keyuser@example.com")
+        code, res, _ = self.request(
+            "/integrations/api_key",
+            {"id": "hubspot", "api_key": "pat-secret-123"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["has_api_key"])
+        code, listing, _ = self.request("/integrations", method="GET", headers={"Cookie": cookie})
+        hub = next(p for p in listing["plugins"] if p["id"] == "hubspot")
+        self.assertTrue(hub["has_api_key"])
+        self.assertNotIn("pat-secret-123", json.dumps(listing))
+
     def test_browser_session_import_without_oauth(self) -> None:
         cookie = self._login_fresh("browser@example.com")
         rows = [
