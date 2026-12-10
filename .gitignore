@@ -22,3 +22,6 @@ Handl.app/
 
 # Tool output
 .playwright-cli/
+oauth-apps/
+tools/node_modules/
+Handl Sync.command
