@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.14.0"
+HANDL_VERSION = "1.14.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -380,6 +380,16 @@ def create_handler(runtime: HandlRuntime):
       <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
 
+    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" onclick="showTab('plugins', document.querySelectorAll('.nav-btn')[6])">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="font-size:18px;">🔄</span>
+        <div style="flex:1;">
+          <strong style="font-size:13px;">Connect live sync — Handl reads your open CRM / mail windows</strong>
+          <div style="font-size:11px;color:var(--muted);">Click here → Tech Stack &amp; Vault · No CSV required</div>
+        </div>
+        <span class="tag ok">Recommended</span>
+      </div>
+    </div>
     <div class="card">
       <div class="card-head">
         <div>
@@ -454,10 +464,21 @@ def create_handler(runtime: HandlRuntime):
       </select>
       <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
     </div>
-    <div class="card" style="margin-bottom:14px;">
-      <div class="card-head"><h2>Browser sync (recommended)</h2><span style="font-size:11px;color:var(--muted);">Your session, your IP — no keys</span></div>
-      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Install <strong>Handl Sync</strong> (<code>extension/</code> in the repo) once. Keep Outlook / Gmail / CRM open in Chrome — Handl retains what it sees as you log in and work. Syncs on tab switch, page load, and table changes.</p>
-      <p style="font-size:11px;color:var(--muted);margin:0;">Or drag this bookmarklet to your bookmarks bar: <a id="bookmarklet" href="#" onclick="return false;" style="color:var(--accent);">Handl → Sync page</a></p>
+    <div class="card" id="syncHero" style="margin-bottom:18px;border:1px solid rgba(99,102,241,0.45);background:linear-gradient(135deg,rgba(99,102,241,0.16),rgba(16,185,129,0.08));">
+      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
+        <div style="width:52px;height:52px;border-radius:14px;background:rgba(99,102,241,0.25);display:flex;align-items:center;justify-content:center;font-size:26px;">🔄</div>
+        <div style="flex:1;min-width:220px;">
+          <h2 style="margin:0 0 4px;font-size:18px;">Handl Sync — live from your open windows</h2>
+          <p style="margin:0;font-size:13px;color:var(--muted);">Keep Outlook, Gmail, or any CRM open in Chrome. Handl reads it as you work — <strong>no CSV, no keys</strong>.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn" onclick="toast('Install Handl Sync from the extension/ folder in the repo (Chrome → Extensions → Load unpacked).', false)">Get Handl Sync</button>
+          <a id="bookmarklet" href="#" onclick="return false;" class="btn btn-ghost" style="text-decoration:none;">Bookmarklet</a>
+        </div>
+      </div>
+      <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);">
+        <span>✓ Syncs on tab switch</span><span>✓ Live table updates</span><span>✓ Your session, your IP</span><span>✓ Auto every 5 minutes</span>
+      </div>
     </div>
     <div class="card" style="margin-bottom:14px;">
       <div class="card-head"><h2>Optional OAuth (advanced)</h2><span style="font-size:11px;color:var(--muted);">Not required — browser sync + CSV cover everyone</span></div>
