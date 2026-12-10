@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.0"
+HANDL_VERSION = "1.19.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -2392,11 +2392,6 @@ loadTenants();
                 if not (tenant or "").strip():
                     self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
                     return
-                try:
-                    runtime.kill_switch.assert_active(tenant)
-                except PermissionError:
-                    self._send_json(403, {"error": "subscription_inactive", "message": "Active subscription required."})
-                    return
                 self._send_json(200, {"public_api_key": runtime.kill_switch.issue_api_key(tenant)})
                 return
             if self.path == "/agent/info":
@@ -2871,11 +2866,6 @@ loadTenants();
                 tenant = self._tenant()
                 if not (tenant or "").strip():
                     self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
-                    return
-                try:
-                    runtime.kill_switch.assert_active(tenant)
-                except PermissionError:
-                    self._send_json(403, {"error": "subscription_inactive", "message": "Active subscription required."})
                     return
                 full_key = runtime.kill_switch.rotate_api_key(tenant)
                 masked = ("handl_pub_\u2022\u2022\u2022\u2022" + full_key[-4:]) if full_key and len(full_key) > 4 else ""
