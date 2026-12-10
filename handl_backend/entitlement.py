@@ -115,6 +115,22 @@ class EntitlementKillSwitch:
         self._conn.commit()
         return key
 
+    def rotate_api_key(self, tenant_id: str) -> str:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return ""
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)"
+        )
+        import secrets
+        key = "handl_pub_" + secrets.token_urlsafe(24)
+        self._conn.execute(
+            "INSERT OR REPLACE INTO tenant_api_keys (tenant_id, api_key) VALUES (?, ?)",
+            (tid, key),
+        )
+        self._conn.commit()
+        return key
+
     def tenant_for_api_key(self, api_key: str) -> str:
         if not api_key:
             return ""

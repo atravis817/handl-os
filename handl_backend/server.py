@@ -301,6 +301,13 @@ def create_handler(runtime: HandlRuntime):
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th { text-align: left; color: var(--muted); font-size: 11px; padding: 8px; border-bottom: 1px solid var(--border); }
   td { padding: 10px 8px; border-bottom: 1px solid var(--border); }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+  .subPillActions { display: flex; flex-wrap: wrap; gap: 4px; }
+  .signOutRow { width: 100%; margin-top: 6px; }
+  .signOutRow .btn { width: 100%; white-space: normal; min-height: 32px; }
+  .tap-target, .btn, .btn-sm, .nav-btn, input[type="checkbox"], select, input[type="number"], input[type="text"], input[type="password"], input[type="email"] { min-height: 32px; }
+  input[type="checkbox"] { width: 18px; height: 18px; min-height: 18px; }
+  label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 4px; }
   @media (max-width: 768px) {
     body { flex-direction: column; height: auto; overflow: auto; }
     aside { width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 12px; display: none; }
@@ -309,6 +316,9 @@ def create_handler(runtime: HandlRuntime):
     main { padding: 16px; padding-top: 60px; }
     .flow, .grid { grid-template-columns: 1fr; }
     .top { flex-direction: column; align-items: flex-start; gap: 10px; }
+    .btn, .btn-sm, .nav-btn, select, input[type="number"], input[type="text"], input[type="password"], input[type="email"], .file-label, .theme-toggle { min-height: 44px; }
+    .btn-sm { padding: 12px 14px; }
+    label:has(input[type="checkbox"]) { min-height: 44px; }
   }
 </style>
 </head>
@@ -333,13 +343,15 @@ def create_handler(runtime: HandlRuntime):
 
   </div>
   <button id="installBtn" class="nav-btn hidden" onclick="installPwa()" style="margin-bottom:8px;">⬇️ Install App</button>
-  <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
-    <span onclick="document.getElementById('authModal').classList.remove('hidden')" title="Click to Sign In / Sign Up" style="display:flex;align-items:center;gap:6px;cursor:pointer;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;"></span><span id="subPillText">Not signed in</span></span>
-    <div style="display:flex;gap:4px;">
-      <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
-      <button class="btn btn-ghost btn-sm" title="Send Feedback to Antigravity" onclick="sendFeedback()">💬</button>
-      <button id="signOutBtn" class="btn btn-ghost btn-sm hidden" onclick="signOut()">Sign Out</button>
+  <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;flex-direction:column;align-items:stretch;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+      <span onclick="document.getElementById('authModal').classList.remove('hidden')" title="Click to Sign In / Sign Up" style="display:flex;align-items:center;gap:6px;cursor:pointer;min-width:0;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;flex-shrink:0;"></span><span id="subPillText">Not signed in</span></span>
+      <div class="subPillActions">
+        <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
+        <button class="btn btn-ghost btn-sm" title="Send Feedback to Antigravity" onclick="sendFeedback()">💬</button>
+      </div>
     </div>
+    <button id="signOutBtn" class="btn btn-ghost btn-sm hidden signOutRow" onclick="signOut()">Sign Out</button>
   </div>
   <div id="versionBar" title="Handl OS build" style="margin-top:8px;padding:0 10px;font-size:10px;color:var(--muted);opacity:0.55;letter-spacing:0.3px;">v__HANDL_VERSION__</div>
 </aside>
@@ -352,7 +364,7 @@ def create_handler(runtime: HandlRuntime):
         <p>AI-driven deal triage, compliance guardrails, and autonomous follow-up</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
-        <select id="modelSelect" onchange="setModel()" style="background:#121217;color:#fff;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;">
+        <select id="modelSelect" aria-label="AI model provider" onchange="setModel()" style="background:#121217;color:#fff;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;">
           <option value="auto-router">Model: Any (Auto-Router)</option>
           <option value="openai">Model: OpenAI</option>
           <option value="anthropic">Model: Anthropic</option>
@@ -433,7 +445,7 @@ def create_handler(runtime: HandlRuntime):
     </div>
     <div class="card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." oninput="renderPlugins()" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
-      <select id="pluginCatFilter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+      <select id="pluginCatFilter" aria-label="Plugin category filter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
         <option value="ALL">All Categories</option>
         <option value="CRM">CRM</option>
         <option value="Home Services FSM">Home Services FSM</option>
@@ -446,7 +458,7 @@ def create_handler(runtime: HandlRuntime):
         <option value="Utility">Utility</option>
         <option value="AI Runtime">AI Runtime</option>
       </select>
-      <select id="pluginStatusFilter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+      <select id="pluginStatusFilter" aria-label="Plugin status filter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
         <option value="ALL">All Statuses</option>
         <option value="CONNECTED">Connected</option>
         <option value="DISCONNECTED">Disconnected</option>
@@ -455,7 +467,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="card" style="margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="customAppName" type="text" placeholder="Custom / Proprietary App Name" style="flex:1;min-width:170px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
       <input id="customAppUrl" type="url" placeholder="Portal URL (https://...)" style="flex:1.2;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;" />
-      <select id="customAppCat" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+      <select id="customAppCat" aria-label="Custom app category" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
         <option value="Custom">Custom</option>
         <option value="CRM">CRM</option>
         <option value="Design & Proposals">Design &amp; Proposals</option>
@@ -506,14 +518,14 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Salesforce Opportunity Miner</h1><p>Surface dormant leads by custom parameters and auto-prompt outreach</p></div></div>
     <div class="card" style="margin-bottom:18px;">
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
-        <label style="font-size:12px;color:var(--muted);">Min Days Dormant: <input id="mineDays" type="number" value="14" min="1" style="width:64px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px;" /></label>
+        <label style="font-size:12px;color:var(--muted);">Min Days Dormant: <input id="mineDays" aria-label="Min days dormant" type="number" value="14" min="1" style="width:64px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px;" /></label>
         <div style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);">
           <span>Stages:</span>
-          <label><input type="checkbox" class="mine-stage" value="Stage 1" /> S1</label>
-          <label><input type="checkbox" class="mine-stage" value="Stage 2" /> S2</label>
-          <label><input type="checkbox" class="mine-stage" value="Stage 3" /> S3</label>
-          <label><input type="checkbox" class="mine-stage" value="Stage 4" checked /> S4</label>
-          <label><input type="checkbox" class="mine-stage" value="Stage 5" /> S5</label>
+          <label><input type="checkbox" class="mine-stage" aria-label="Stage 1" value="Stage 1" /> S1</label>
+          <label><input type="checkbox" class="mine-stage" aria-label="Stage 2" value="Stage 2" /> S2</label>
+          <label><input type="checkbox" class="mine-stage" aria-label="Stage 3" value="Stage 3" /> S3</label>
+          <label><input type="checkbox" class="mine-stage" aria-label="Stage 4" value="Stage 4" checked /> S4</label>
+          <label><input type="checkbox" class="mine-stage" aria-label="Stage 5" value="Stage 5" /> S5</label>
         </div>
         <button class="btn" onclick="runMiner()">⛏️ Mine &amp; Prompt Outreach</button>
       </div>
@@ -527,10 +539,6 @@ def create_handler(runtime: HandlRuntime):
       <div id="minerRelayReply" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
     </div>
     <div class="card"><div id="minerResults"><div class="empty-state" style="text-align:left;padding:14px 8px;">
-      <div class="row" style="opacity:0.45;pointer-events:none;border-style:dashed;margin-bottom:8px;">
-        <div><strong>Alex Rivera</strong> (SAMPLE-001)</div>
-        <div><span class="tag stall">Stage 4 · 45d dormant</span> <span class="tag ok">Outreach Queued</span></div>
-      </div>
       <p style="margin:0;">Set parameters and click Mine &amp; Prompt Outreach.</p>
     </div></div></div>
   </div>
@@ -539,7 +547,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Voice Coaching &amp; Appointment Review</h1><p>Upload sales appointment audio, tie it to an opportunity, and get AI tactic ratings</p></div></div>
     <div class="card" style="margin-bottom:18px;">
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-        <select id="voiceOpp" onchange="updateVoiceCta()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
+        <select id="voiceOpp" aria-label="Opportunity for voice coaching" onchange="updateVoiceCta()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
           <option value="">Connect CRM &amp; Sync Pipeline to load appointments</option>
         </select>
         <label class="file-label">🎙️ Choose audio<input id="voiceFile" type="file" accept="audio/*" onchange="this.parentNode.childNodes[0].textContent = (this.files[0] ? '🎙️ ' + this.files[0].name : '🎙️ Choose audio'); updateVoiceCta()" /></label>
@@ -558,10 +566,12 @@ def create_handler(runtime: HandlRuntime):
       </div>
     </div>
     <div class="card">
-      <table>
-        <thead><tr><th>Timestamp</th><th>Item ID</th><th>Action</th></tr></thead>
-        <tbody id="auditTable"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Timestamp</th><th>Item ID</th><th>Action</th></tr></thead>
+          <tbody id="auditTable"></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -577,7 +587,8 @@ def create_handler(runtime: HandlRuntime):
         <span class="tag ok">Armed &amp; Verified</span>
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn" onclick="window.open(window.__checkoutUrl || 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
+        <button class="btn" id="subscribeBtn" onclick="window.open(window.__checkoutUrl || 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
+        <button class="btn btn-ghost hidden" id="manageBillingBtn" onclick="toast('Billing is active. Use your Stripe receipt or contact support to manage.', false)">Manage billing</button>
         <button class="btn btn-ghost hidden" id="acctOwnerBtn" onclick="showTab('owner', document.getElementById('navOwnerBtn'))">Manage Subscription (Command Center)</button>
       </div>
     </div>
@@ -587,6 +598,8 @@ def create_handler(runtime: HandlRuntime):
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <code id="publicApiKey" style="flex:1;min-width:200px;background:#09090b;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:11px;word-break:break-all;color:var(--muted);">Sign in to see your key</code>
         <button class="btn" onclick="copyAgentKey()">Copy</button>
+        <button class="btn btn-ghost" id="revealKeyBtn" type="button" onclick="toggleRevealKey()">Reveal</button>
+        <button class="btn btn-ghost" type="button" onclick="rotateAgentKey()">Rotate key</button>
       </div>
     </div>
     <div class="card admin-only hidden" style="margin-top:18px;">
@@ -637,14 +650,16 @@ def create_handler(runtime: HandlRuntime):
   <div class="card" style="width:360px;box-shadow:0 40px 100px rgba(0,0,0,0.6),0 0 0 1px rgba(255,255,255,0.08) inset;border-radius:18px;">
     <h2 style="margin:0 0 6px;" id="authTitle">Sign in to Handl OS</h2>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
-    <input id="loginEmail" type="email" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
-    <input id="loginPass" type="password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
-    <input id="verifyCode" type="text" maxlength="6" placeholder="6-Digit Email Verification Code" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
-    <div style="display:flex;gap:8px;">
-      <button class="btn" style="flex:1;" onclick="signIn()">Sign In</button>
-      <button class="btn btn-ghost" style="flex:1;" id="signUpBtn" onclick="signUp()">Sign Up ($49/mo)</button>
-      <button class="btn btn-green hidden" style="flex:1;" id="verifyBtn" onclick="verifyEmail()">Verify 6-Digit Code</button>
-    </div>
+    <form id="authForm" autocomplete="on" onsubmit="event.preventDefault();signIn();">
+      <input id="loginEmail" type="email" name="email" autocomplete="username" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
+      <input id="loginPass" type="password" name="password" autocomplete="current-password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
+      <input id="verifyCode" type="text" maxlength="6" placeholder="6-Digit Email Verification Code" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
+      <div style="display:flex;gap:8px;">
+        <button type="submit" class="btn" style="flex:1;">Sign In</button>
+        <button type="button" class="btn btn-ghost" style="flex:1;" id="signUpBtn" onclick="signUp()">Sign Up ($49/mo)</button>
+        <button type="button" class="btn btn-green hidden" style="flex:1;" id="verifyBtn" onclick="verifyEmail()">Verify 6-Digit Code</button>
+      </div>
+    </form>
   </div>
 </div>
 
@@ -710,7 +725,7 @@ def create_handler(runtime: HandlRuntime):
     <div style="font-size:11px;font-weight:700;color:var(--accent);">⚡ RELAY · QUICK ASK</div>
     <div style="display:flex;gap:4px;align-items:center;">
       <span style="font-size:10px;color:var(--muted);">Theme</span>
-      <button id="themeToggle" class="btn btn-sm btn-ghost" onclick="event.stopPropagation();toggleTheme()" title="Switch light / dark">☾</button>
+      <button id="themeToggle" class="btn btn-sm btn-ghost" aria-label="Switch light or dark theme" onclick="event.stopPropagation();toggleTheme()" title="Switch light / dark">☾</button>
       <button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();collapseRelay()" title="Collapse">—</button>
     </div>
   </div>
@@ -849,7 +864,13 @@ async function loadAudit() {
   const log = res.ok ? (data.log || []) : [];
   window.__auditLog = log;
   document.getElementById('auditTable').innerHTML = log.length ? log.map(l => `
-    <tr><td style="color:var(--muted);">${esc(l.timestamp)}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No audit events yet. Actions will appear here as they happen.</td></tr>';
+    <tr><td style="color:var(--muted);white-space:nowrap;">${esc(formatAuditTs(l.timestamp))}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No audit events yet. Actions will appear here as they happen.</td></tr>';
+}
+function formatAuditTs(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return String(ts).replace('T', ' ').replace(/\.\d+/, '').replace(/[+-]\d\d:\d\d$/, '');
+  return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 async function loadQueue() {
   const res = await fetch('/queue');
@@ -864,16 +885,12 @@ async function loadQueue() {
   document.getElementById('queueBox').innerHTML = items.length ? items.map(i => `
     <div class="row" style="flex-direction:column;align-items:stretch;gap:8px;">
       <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
-        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="q-check" value="${esc(i.id)}" /> ${esc(i.opportunity_id)} · ${esc(i.task_type)}</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="q-check" aria-label="Select draft ${esc(i.id)}" value="${esc(i.id)}" /> ${esc(i.opportunity_id)} · ${esc(i.task_type)}</label>
         <span class="tag ${i.status==='APPROVED'?'ok':''}">${esc(i.status)}</span>
       </div>
       <div style="font-size:12px;line-height:1.45;">${esc(i.draft_text)}</div>
       ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button> <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button></div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" onclick="sendDraft('${esc(i.id)}','${esc(i.to_email || '')}')">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
     </div>`).join('') : `<div class="empty-state" style="text-align:left;padding:14px 8px;">
-        <div class="row" style="opacity:0.45;pointer-events:none;border-style:dashed;margin-bottom:8px;">
-          <label><input type="checkbox" disabled /> SAMPLE-001 · stage4_followup</label>
-          <span class="tag">APPROVED</span>
-        </div>
         <p style="margin:0;">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>
       </div>`;
 }
@@ -1067,6 +1084,10 @@ const DEFAULT_PLUGIN_LIST = [
 let __loadedPlugins = DEFAULT_PLUGIN_LIST;
 async function loadPlugins() {
   __loadedPlugins = DEFAULT_PLUGIN_LIST;
+  if (!localStorage.getItem('handl_user')) {
+    renderPlugins();
+    return;
+  }
   try {
     const res = await fetch('/integrations');
     const data = await readJson(res);
@@ -1090,6 +1111,11 @@ async function loadPlugins() {
   loadOAuthProviders();
 }
 async function loadOAuthProviders() {
+  if (!localStorage.getItem('handl_user')) {
+    const grid = document.getElementById('oauthGrid');
+    if (grid) grid.innerHTML = '';
+    return;
+  }
   const res = await fetch('/oauth/providers');
   const data = await readJson(res);
   const grid = document.getElementById('oauthGrid');
@@ -1130,7 +1156,7 @@ function renderPlugins() {
   document.getElementById('pluginTable').innerHTML = filtered.length ? filtered.map(p => `
     <tr>
       <td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td><td style="color:var(--muted);">${esc(p.auth_mode)}</td>
-      <td><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" /> d</td>
+      <td><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;"><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" aria-label="Retention days for ${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" />d</span></td>
       <td><span class="tag ${p.needs_reauth ? 'stall' : (p.connected ? 'ok' : '')}">${p.needs_reauth ? 'Needs re-auth' : (p.connected ? 'Connected' : 'Disconnected')}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
       <td>
         <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':(/outlook|mail|gmail|email/i.test(p.id + ' ' + (p.name||'')) ? 'Live mail sync' : 'Live sync')}</button>
@@ -1391,13 +1417,61 @@ async function signIn() {
     if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
   }
 }
+function maskApiKey(key) {
+  const k = String(key || '');
+  if (!k) return 'Sign in to see your key';
+  if (k.length <= 4) return '••••';
+  return 'handl_pub_••••' + k.slice(-4);
+}
+async function revealAgentKey() {
+  const r = await fetch('/billing/api_key', { method: 'GET' });
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Could not reveal key.'), true); return ''; }
+  return d.public_api_key || '';
+}
+async function toggleRevealKey() {
+  const keyEl = document.getElementById('publicApiKey');
+  const btn = document.getElementById('revealKeyBtn');
+  if (!keyEl) return;
+  if (window.__keyRevealed) {
+    window.__keyRevealed = false;
+    keyEl.textContent = maskApiKey(window.__publicApiKeyMasked || window.__publicApiKey);
+    if (btn) btn.textContent = 'Reveal';
+    return;
+  }
+  const full = await revealAgentKey();
+  if (!full) return;
+  window.__publicApiKey = full;
+  window.__keyRevealed = true;
+  keyEl.textContent = full;
+  if (btn) btn.textContent = 'Hide';
+}
+async function rotateAgentKey() {
+  if (!confirm('Rotate your Agent API key? The old key stops working immediately.')) return;
+  const r = await fetch('/billing/rotate_key', { method: 'POST' });
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Could not rotate key.'), true); return; }
+  window.__publicApiKey = d.public_api_key || '';
+  window.__publicApiKeyMasked = d.public_api_key_masked || maskApiKey(window.__publicApiKey);
+  window.__keyRevealed = true;
+  const keyEl = document.getElementById('publicApiKey');
+  if (keyEl) keyEl.textContent = window.__publicApiKey;
+  const btn = document.getElementById('revealKeyBtn');
+  if (btn) btn.textContent = 'Hide';
+  toast('Agent API key rotated.', false);
+}
 async function copyAgentKey() {
-  const key = window.__publicApiKey || '';
+  let key = window.__keyRevealed ? (window.__publicApiKey || '') : '';
+  if (!key) key = await revealAgentKey();
   if (!key) { toast('Sign in to get your agent key.', true); return; }
+  window.__publicApiKey = key;
   try {
     await navigator.clipboard.writeText(key);
     toast('Agent API key copied.', false);
   } catch (e) {
+    window.__keyRevealed = true;
+    const keyEl = document.getElementById('publicApiKey');
+    if (keyEl) keyEl.textContent = key;
     toast('Copy failed — key is shown above.', true);
   }
 }
@@ -1536,13 +1610,18 @@ async function refreshSessionState() {
   }
   signOutBtn.classList.toggle('hidden', !signedIn);
   window.__isAdmin = !!st.is_admin;
-  window.__publicApiKey = st.public_api_key || '';
+  window.__publicApiKeyMasked = st.public_api_key_masked || '';
+  if (!window.__keyRevealed) window.__publicApiKey = '';
   const keyEl = document.getElementById('publicApiKey');
-  if (keyEl) keyEl.textContent = st.public_api_key || 'Sign in to see your key';
+  if (keyEl && !window.__keyRevealed) keyEl.textContent = st.public_api_key_masked || 'Sign in to see your key';
   const navOwner = document.getElementById('navOwnerBtn');
   const acctOwner = document.getElementById('acctOwnerBtn');
+  const subscribeBtn = document.getElementById('subscribeBtn');
+  const manageBillingBtn = document.getElementById('manageBillingBtn');
   if (navOwner) navOwner.classList.toggle('hidden', !st.is_admin);
   if (acctOwner) acctOwner.classList.toggle('hidden', !st.is_admin);
+  if (subscribeBtn) subscribeBtn.classList.toggle('hidden', !!(signedIn && st.active));
+  if (manageBillingBtn) manageBillingBtn.classList.toggle('hidden', !(signedIn && st.active));
   if (!st.is_admin) {
     const ownerTab = document.getElementById('tab-owner');
     if (ownerTab && !ownerTab.classList.contains('hidden')) {
@@ -1550,6 +1629,18 @@ async function refreshSessionState() {
     }
   }
   updateAdminPanels();
+  if (!signedIn) {
+    document.getElementById('kTotal').textContent = '0';
+    document.getElementById('kDoFirst').textContent = '0';
+    const trendEl = document.getElementById('kTrend');
+    if (trendEl) trendEl.textContent = '';
+    window.__queueItems = [];
+    const qb = document.getElementById('queueBox');
+    if (qb) qb.innerHTML = '<div class="empty-state" style="text-align:left;padding:14px 8px;"><p style="margin:0;">Sign in to load drafts.</p></div>';
+    __loadedPlugins = DEFAULT_PLUGIN_LIST;
+    renderPlugins();
+    return;
+  }
   try {
     const sumRes = await fetch('/triage/summary');
     const sum = await readJson(sumRes);
@@ -1697,8 +1788,13 @@ if ('serviceWorker' in navigator) {
 setupNavToggle();
 setupRelayDrag();
 applyTheme(localStorage.getItem('handl_theme') || 'dark');
-if (localStorage.getItem('handl_relay') === 'collapsed') collapseRelay();
+const __relayPref = localStorage.getItem('handl_relay');
+const __narrow = window.matchMedia('(max-width: 768px)').matches;
+if (__relayPref === 'collapsed' || (__narrow && __relayPref !== 'open')) collapseRelay();
 else document.getElementById('relayBar').style.display = 'none';
+if (!localStorage.getItem('handl_user')) {
+  document.getElementById('authModal').classList.remove('hidden');
+}
 refreshSessionState().then(() => {
   if (localStorage.getItem('handl_user') && !localStorage.getItem('handl_tour_done')) startTour();
 });
@@ -2025,6 +2121,12 @@ refreshSessionState().then(() => {
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if self.path in ("/login", "/signup"):
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path == "/owner":
                 owner_html = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
@@ -2128,15 +2230,29 @@ loadTenants();
                 tenant = self._tenant()
                 st = runtime.kill_switch.check(tenant)
                 is_admin = bool(tenant) and ct_eq(tenant, runtime.config.admin_email.lower())
-                public_api_key = runtime.kill_switch.issue_api_key(tenant) if tenant else ""
+                full_key = runtime.kill_switch.issue_api_key(tenant) if tenant else ""
+                masked = ("handl_pub_\u2022\u2022\u2022\u2022" + full_key[-4:]) if full_key and len(full_key) > 4 else ("\u2022\u2022\u2022\u2022" if full_key else "")
                 self._send_json(200, {
                     "tenant_id": st.tenant_id,
                     "active": st.active,
                     "plan": st.plan,
                     "reason": st.reason,
                     "is_admin": is_admin,
-                    "public_api_key": public_api_key,
+                    "public_api_key_masked": masked,
+                    "public_api_key_last4": full_key[-4:] if full_key else "",
                 })
+                return
+            if self.path == "/billing/api_key":
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                try:
+                    runtime.kill_switch.assert_active(tenant)
+                except PermissionError:
+                    self._send_json(403, {"error": "subscription_inactive", "message": "Active subscription required."})
+                    return
+                self._send_json(200, {"public_api_key": runtime.kill_switch.issue_api_key(tenant)})
                 return
             if self.path == "/agent/info":
                 if not self._agent_authed():
@@ -2191,7 +2307,10 @@ loadTenants();
             try:
                 runtime.kill_switch.assert_active(tenant)
             except PermissionError as exc:
-                self._send_json(402, {"error": str(exc)})
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                else:
+                    self._send_json(402, {"error": str(exc)})
                 return
 
             if self.path == "/queue":
@@ -2591,6 +2710,20 @@ loadTenants();
                 self._send_json(200, payload, {"Set-Cookie": self._set_session_cookie(session_id)})
                 return
 
+            if self.path == "/billing/rotate_key":
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                try:
+                    runtime.kill_switch.assert_active(tenant)
+                except PermissionError:
+                    self._send_json(403, {"error": "subscription_inactive", "message": "Active subscription required."})
+                    return
+                full_key = runtime.kill_switch.rotate_api_key(tenant)
+                masked = ("handl_pub_\u2022\u2022\u2022\u2022" + full_key[-4:]) if full_key and len(full_key) > 4 else ""
+                self._send_json(200, {"public_api_key": full_key, "public_api_key_masked": masked})
+                return
             if self.path == "/auth/logout":
                 session_id = self._session_id()
                 if session_id:
