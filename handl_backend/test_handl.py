@@ -470,6 +470,23 @@ class TestAuthFlows(HttpTestBase):
         draft = adapter.generate_draft("track_c_bill", {"customer_name": "Sam"}, "en")
         self.assertIn("subject to site survey", draft.lower())
 
+    def test_roles_and_trend_reporting(self) -> None:
+        cookie = self._login_fresh("role@example.com")
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/triage/summary", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["trend"])
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "role@example.com", "active": True, "reason": "active", "role": "owner"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        code, listing, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
+        self.assertEqual(row["role"], "owner")
+
     def test_oauth_catalog_and_start_flow(self) -> None:
         cookie = self._login_fresh("oauth@example.com")
         code, res, _ = self.request("/oauth/providers", method="GET", headers={"Cookie": cookie})

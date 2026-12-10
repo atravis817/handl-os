@@ -1,47 +1,40 @@
-# Handl OS — Full Handoff for Orca.dev
+# Handl OS — Orca.dev Handoff
 
 **Product:** Handl OS (*"You sell. Handl the rest."*)  
-**Repository:** `https://github.com/atravis817/handl-os` (`main`)  
-**Local Workspace:** `/Users/at914/Desktop/Handl`  
-**Live Production URL:** `https://handl-os-production.up.railway.app/`  
-**Owner Command Center:** `https://handl-os-production.up.railway.app/owner` (and `🛡️ Command Center` tab in-app)
+**Repo:** `/Users/at914/Desktop/Handl` (`origin/main`)  
+**Live URL:** `https://handl-os-production.up.railway.app/` (version bar in-app; `/health.version`)  
+**Command Center:** `https://handl-os-production.up.railway.app/owner`
 
----
+## Architecture
+Zero-dependency Python 3 + vanilla JS (`handl_backend/`):
+- `server.py` — REST API, PWA, UI. Auth is browse-first: signup signs you in, Pro actions gate to Stripe. Owner override + Grant Pro in Command Center.
+- `ai_client.py` — real OpenAI / Anthropic / Gemini / Grok via user API key (one-field connect). Templates always as fallback.
+- `oauth_client.py` — OAuth2 catalog (24 apps: Salesforce, HubSpot, Google, Outlook, Zoho, ServiceTitan, finance, messaging). No API keys for end users. Admin registers client IDs once (`POST /oauth/apps`).
+- `integrations.py` — no-API portal + CSV import; honest health (Connected / Needs re-auth after 14d).
+- `entitlement.py` — tenants with `role` (owner/member), `member_days`, `expires_at`, delete.
+- `approval_queue.py` — autonomous drafts + `followup_touch` cadence, feedback tickets.
+- `triage.py` — deterministic triage + `deal_health` (HubSpot-style) + miner.
 
-## 1. Architecture & Codebase
-Zero-dependency Python 3 backend + vanilla HTML/CSS/JS frontend (`handl_backend/`):
-- `handl_backend/server.py` — Headless REST API, iOS-installable PWA (`/manifest.json`, `/icon.svg`), UI (`Mission Control`, `Sign-Off Queue`, `Relay Helper`, `Pipeline & Stages`, `Opportunity Miner`, `Voice Coaching`, `Tech Stack & Vault`, `Audit & Autonomy Log`, `Account & Billing`, `Command Center`), `/owner`, `/auth/signup`, `/auth/verify`, `/auth/login`, `/auth/logout`, `/billing/webhook`, `/feedback`.
-- `handl_backend/entitlement.py` — `EntitlementKillSwitch` with SQLite persistence (`~/.handl/handl.db` → `tenants` table).
-- `handl_backend/approval_queue.py` — `ApprovalQueue` with SQLite persistence (`queue` & `audit_log` tables), deduplication, and mandatory disclaimer guardrails.
-- `handl_backend/triage.py` — Deterministic CSV triage (`Stage 4 > 14d`, `Track C` / `Missing Docs`, `Open Cases`) + multi-stage `Opportunity Miner`.
-- `handl_backend/integrations.py` — Tech Stack & Vault plugin registry (`~/.handl/connections.json`) with configurable retention days.
-- `handl_backend/model_adapter.py` — Model-agnostic `AgenticModelAdapter` (`DefaultTemplateAdapter` fallback).
-- `handl_backend/mail_intake.py` — macOS AppleScript (`osascript`) local Mail.app inbox reader.
-- `handl_backend/test_handl.py` — Unit & HTTP integration tests (`python3 -m unittest discover -s handl_backend -v`).
+## Production (Railway)
+- Project `cf50a120-8849-4641-9bed-cd4398e75647`, service `handl-os`, env `production`
+- Headless deploy: Railway GraphQL `serviceInstanceDeploy(latestCommit: true)` with token at `~/.config/railway/token` (0600)
+- Secrets at `~/.config/handl/secrets.env` (0600) — never print. Resend key at `~/.config/resend/api_key`.
+- Bump `HANDL_VERSION` in `server.py` on every deploy.
 
----
+## Billing (LIVE)
+- Product Handl Pro $49/mo · Payment link `https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00`
+- Webhook `energetic-celebration` Snapshot, 7 events, secret in `HANDL_STRIPE_WEBHOOK_SECRET`
 
-## 2. Production Infrastructure (Railway)
-- **Project:** `https://railway.com/project/cf50a120-8849-4641-9bed-cd4398e75647`
-- **Service:** `handl-os` (`production`, Port `8080`, `Dockerfile` + `Procfile`)
-- **Persistent Volume:** `/root/.handl` (stores `handl.db` and `connections.json` across deploys)
-- **Environment Variables:**
-  - `HANDL_ADMIN_TOKEN` (set in Railway Variables; rotate in production)
-  - `HANDL_SESSION_SECRET` (set in Railway Variables; rotate in production)
-  - `HANDL_ALLOWED_ORIGIN=https://handl-os-production.up.railway.app`
-  - `HANDL_STRIPE_WEBHOOK_SECRET` *(optional until Live Stripe)*
+## Email (Resend, domain deferred)
+- HTTP API (Railway blocks SMTP 587). Test sender only mails `sivartnala@gmail.com` until a domain is verified. Codes otherwise `delivery: admin`.
 
----
+## Autonomous ops
+- Triage submissions auto-approved (disclaimer lock). Follow-ups auto-queued.
+- Felix (Orca bot) nightly 11pm EST: `GET /admin/feedback?status=open` → fix → redeploy → resolve tickets.
 
-## 3. Stripe Billing (Sandbox / Test Mode)
-- **Product:** `prod_Vlki6yER7wblJg` (**Handl Pro**, `$49.00 USD / month`)
-- **Price:** `price_1UkDDHDdmpbdczjMjhjdRyuB`
-- **Payment Link:** `https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01`
-- **Webhook:** `we_1UkDDIDdmpbdczjMOsmYp1RS` → `https://handl-os-production.up.railway.app/billing/webhook`
+## Tests
+`python3 -m unittest discover -s handl_backend` — 60 passing.
 
----
-
-## 4. Reference Docs
-- [RUNBOOK.md](file:///Users/at914/Desktop/Handl/RUNBOOK.md) — Production & operations runbook
-- [deliverables/](file:///Users/at914/Desktop/Handl/deliverables/README.md) — Product discovery, workflow analysis, PRD, architecture, and security docs
-- [Handl_OS_QA_Audit_Prompt.pdf](file:///Users/at914/Desktop/Handl/Handl_OS_QA_Audit_Prompt.pdf) — Unattended QA & UI audit prompt
+## User rules
+- Never use `capitalcityroofing.net`. Simplicity/UX supersede all. No lost leads, no missed emails, no stale pipeline.
+- Production DB: admin + real subscribers only.

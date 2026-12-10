@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.8.0"
+HANDL_VERSION = "1.9.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -137,6 +137,7 @@ class HandlRuntime:
         self.override_codes: Dict[str, str] = {}
         self.pipelines: Dict[str, str] = {}
         self.last_brief: Dict[str, Dict[str, int]] = {}
+        self.brief_history: Dict[str, List[Dict[str, int]]] = {}
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
         self.admin_sessions: Dict[str, float] = {}
         self.rate = RateLimiter()
@@ -340,7 +341,7 @@ def create_handler(runtime: HandlRuntime):
 
     <div class="flow">
       <div class="step" title="Click to customize"><div class="step-num">Step 1 · Synced Deals</div><div class="step-title">Total Deals Synced</div><div class="step-val" id="kTotal">0</div></div>
-      <div class="step" title="Click to customize"><div class="step-num">Step 2 · Needs Action</div><div class="step-title">Stalled &amp; Missing Docs</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div></div>
+      <div class="step" title="Click to customize"><div class="step-num">Step 2 · Needs Action</div><div class="step-title">Stalled &amp; Missing Docs</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div><div id="kTrend" style="font-size:10px;color:var(--muted);margin-top:4px;"></div></div>
       <div class="step" title="Click to customize"><div class="step-num">Step 3 · Ready to Review</div><div class="step-title">Drafts Awaiting Approval</div><div class="step-val" id="kPending" style="color:var(--accent)">0</div></div>
       <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
@@ -959,7 +960,7 @@ async function loadInAppTenants() {
         <input type="checkbox" class="tenant-check" value="${esc(t.tenant_id)}" onchange="updateTenantSelCount()" />
         <span style="min-width:0;">
           <strong>${esc(maskEmail(t.tenant_id))}</strong>
-          <span style="font-size:11px;color:var(--muted);"> (${esc(t.plan)} · ${esc(t.reason)} · ${esc(String(t.member_days || 0))}d${t.has_login ? ' · login' : ''})</span>
+          <span style="font-size:11px;color:var(--muted);"> (${esc(t.role || 'member')} · ${esc(t.plan)} · ${esc(t.reason)} · ${esc(String(t.member_days || 0))}d${t.has_login ? ' · login' : ''})</span>
         </span>
       </label>
       <span class="tag ${t.active ? 'ok' : ''}">${t.active ? 'Active' : 'Off'}</span>
@@ -1452,6 +1453,12 @@ async function refreshSessionState() {
     if (sumRes.ok) {
       document.getElementById('kTotal').textContent = sum.total_opportunities || 0;
       document.getElementById('kDoFirst').textContent = sum.do_first_count || 0;
+      const tr = sum.trend || [];
+      const trendEl = document.getElementById('kTrend');
+      if (trendEl && tr.length > 1) {
+        const spark = tr.slice(-8).map(x => x.do_first_count).join(' → ');
+        trendEl.textContent = 'Trend: ' + spark;
+      }
     }
   } catch (e) {}
   loadQueue();
@@ -2124,7 +2131,10 @@ loadTenants();
                 return
             if self.path == "/triage/summary":
                 brief = runtime.last_brief.get(tenant, {"total_opportunities": 0, "do_first_count": 0})
-                self._send_json(200, brief)
+                self._send_json(200, {
+                    **brief,
+                    "trend": runtime.brief_history.get(tenant, []),
+                })
                 return
             if self.path == "/mail/intake":
                 if not runtime.config.allow_mail_intake:
@@ -2451,6 +2461,7 @@ loadTenants();
                     data.get("plan", "pro"),
                     reason,
                     expires_at=expires_at,
+                    role=(data.get("role") or "").strip() or None,
                 )
                 resp = {"status": "updated", "tenant_id": tid, "active": bool(data.get("active")), "reason": reason, "expires_at": expires_at}
                 if reason == "owner_override" and data.get("mint_override", True):
@@ -2687,6 +2698,12 @@ loadTenants();
                     "total_opportunities": brief["total_opportunities"],
                     "do_first_count": brief["do_first_count"],
                 }
+                hist = runtime.brief_history.setdefault(tenant, [])
+                hist.append({
+                    "total_opportunities": brief["total_opportunities"],
+                    "do_first_count": brief["do_first_count"],
+                })
+                del hist[:-14]
                 lang = data.get("language") or "en"
                 for opp in brief["do_first"]:
                     reasons = opp["reasons"]
@@ -2782,6 +2799,12 @@ loadTenants();
                     "total_opportunities": brief["total_opportunities"],
                     "do_first_count": brief["do_first_count"],
                 }
+                hist = runtime.brief_history.setdefault(tenant, [])
+                hist.append({
+                    "total_opportunities": brief["total_opportunities"],
+                    "do_first_count": brief["do_first_count"],
+                })
+                del hist[:-14]
                 lang = data.get("language", "en")
                 # Autonomously route diverse pipeline flags to appropriate agentic workflows
                 for opp in brief["do_first"]:
