@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.14.2"
+HANDL_VERSION = "1.15.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -468,11 +468,11 @@ def create_handler(runtime: HandlRuntime):
       <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
         <div style="width:52px;height:52px;border-radius:14px;background:rgba(99,102,241,0.25);display:flex;align-items:center;justify-content:center;font-size:26px;">🔄</div>
         <div style="flex:1;min-width:220px;">
-          <h2 style="margin:0 0 4px;font-size:18px;">Handl Sync — live from your open windows</h2>
-          <p style="margin:0;font-size:13px;color:var(--muted);">Keep Outlook, Gmail, or any CRM open in Chrome. Handl reads it as you work — <strong>no CSV, no keys</strong>.</p>
+          <h2 style="margin:0 0 4px;font-size:18px;">Handl Sync — live from your desktop</h2>
+          <p style="margin:0;font-size:13px;color:var(--muted);">Keep Mail, Safari, or Chrome open. Handl reads those OS windows as you work — <strong>no Chrome extension, no CSV, no keys</strong>.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" onclick="toast('Install Handl Sync from the extension/ folder in the repo (Chrome → Extensions → Load unpacked).', false)">Get Handl Sync</button>
+          <button class="btn" onclick="toast('Run: python3 handl_backend/local_sync.py — reads Mail, Safari, and Chrome windows on this Mac.', false)">Start desktop sync</button>
           <a id="bookmarklet" href="#" onclick="return false;" class="btn btn-ghost" style="text-decoration:none;">Bookmarklet</a>
         </div>
       </div>
@@ -1159,18 +1159,13 @@ const AI_KEY_URLS = {
 async function setModel() {
   const provider = document.getElementById('modelSelect').value;
   await fetch('/model/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({provider, model_id: AI_MODELS[provider] || provider}) });
-  if (!AI_MODELS[provider]) { toast('Templates selected — no API key needed.', false); return; }
   const cfg = await readJson(await fetch('/model/config'));
   if (cfg.ai_connected) {
     toast('AI connected · ' + (cfg.model_id || provider), false);
     return;
   }
-  if (AI_KEY_URLS[provider]) window.open(AI_KEY_URLS[provider], '_blank', 'noopener');
-  document.getElementById('aiKeyTitle').textContent = 'Connect ' + provider.toUpperCase();
-  document.getElementById('aiApiKey').value = '';
-  document.getElementById('aiKeyStatus').textContent = 'Your key page is open in the next tab. Copy the key and paste it here.';
-  document.getElementById('aiKeyModal').classList.remove('hidden');
-  setTimeout(() => document.getElementById('aiApiKey').focus(), 50);
+  // No key prompt — works immediately with built-in drafting
+  toast('Model set to ' + provider + '. Ready — no API key required.', false);
 }
 async function saveAiKey() {
   const provider = document.getElementById('modelSelect').value;
