@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.18.0"
+HANDL_VERSION = "1.18.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -634,7 +634,9 @@ def create_handler(runtime: HandlRuntime):
   </div>
 
   <div id="tab-owner" class="hidden">
-    <div class="top"><div><h1>Owner Command Center</h1><p>Quick view of subscribers, live status, and Kill Switch controls</p></div></div>
+    <div class="top"><div><h1>Owner Command Center</h1><p>Admin only · subscribers, live status, Kill Switch</p></div>
+      <button class="btn btn-ghost" onclick="showTab('mission', document.querySelectorAll('.nav-btn')[0])">← Back to app</button>
+    </div>
     <div class="card admin-gate" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="inAppAdmEmail" type="email" placeholder="Admin Email" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
       <input id="inAppAdmPass" type="password" placeholder="Admin Password" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
@@ -2257,8 +2259,9 @@ refreshSessionState().then(() => {
   .btn-green{background:#10b981;}.btn-amber{background:#f59e0b;}.btn-red{background:#ef4444;}
   input{background:#09090b;color:#fff;border:1px solid rgba(255,255,255,0.12);border-radius:6px;padding:7px 10px;font-size:12px;}
 </style></head><body><div class="wrap">
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;"><img src="/logo.png" width="28" height="28" style="border-radius:7px;" alt="Handl OS" /><h1 style="margin:0;">Owner Command Center</h1></div>
-  <p style="margin:0 0 18px;color:#a1a1aa;font-size:13px;">Private control plane · Kill Switch &amp; Tenant Entitlements</p>
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;"><a href="/"><img src="/logo.png" width="28" height="28" style="border-radius:7px;" alt="Handl OS" /></a><h1 style="margin:0;">Owner Command Center</h1>
+  <a href="/" style="margin-left:auto;color:#6366f1;font-size:12px;text-decoration:none;">← Back to app</a></div>
+  <p style="margin:0 0 18px;color:#a1a1aa;font-size:13px;">Private control plane · Admin only · Kill Switch &amp; Tenant Entitlements</p>
   <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
     <input id="admEmail" type="email" placeholder="Admin Email (admin@handl.os)" />
     <input id="admPass" type="password" placeholder="Admin Password" />
