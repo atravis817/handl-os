@@ -17,6 +17,7 @@ class SubscriptionStatus:
     reason: str = "active"
     created_at: float = 0.0
     expires_at: Optional[float] = None
+    role: str = "member"
 
 
 class EntitlementKillSwitch:
@@ -29,13 +30,13 @@ class EntitlementKillSwitch:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS tenants (tenant_id TEXT PRIMARY KEY, active INTEGER, plan TEXT, reason TEXT, created_at REAL DEFAULT 0, expires_at REAL)"
+            "CREATE TABLE IF NOT EXISTS tenants (tenant_id TEXT PRIMARY KEY, active INTEGER, plan TEXT, reason TEXT, created_at REAL DEFAULT 0, expires_at REAL, role TEXT DEFAULT 'member')"
         )
         self._ensure_cols()
         self._conn.commit()
         self._tenants: Dict[str, SubscriptionStatus] = {}
-        for row in self._conn.execute("SELECT tenant_id, active, plan, reason, created_at, expires_at FROM tenants"):
-            self._tenants[row[0]] = SubscriptionStatus(row[0], bool(row[1]), row[2], row[3], row[4] or 0.0, row[5])
+        for row in self._conn.execute("SELECT tenant_id, active, plan, reason, created_at, expires_at, role FROM tenants"):
+            self._tenants[row[0]] = SubscriptionStatus(row[0], bool(row[1]), row[2], row[3], row[4] or 0.0, row[5], row[6] or "member")
 
     def _ensure_cols(self) -> None:
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(tenants)")}
@@ -43,6 +44,8 @@ class EntitlementKillSwitch:
             self._conn.execute("ALTER TABLE tenants ADD COLUMN created_at REAL DEFAULT 0")
         if "expires_at" not in cols:
             self._conn.execute("ALTER TABLE tenants ADD COLUMN expires_at REAL")
+        if "role" not in cols:
+            self._conn.execute("ALTER TABLE tenants ADD COLUMN role TEXT DEFAULT 'member'")
 
     def set_status(
         self,
@@ -51,16 +54,18 @@ class EntitlementKillSwitch:
         plan: str = "pro",
         reason: str = "active",
         expires_at: Optional[float] = None,
+        role: Optional[str] = None,
     ) -> None:
         tid = tenant_id.strip().lower()
         if not tid:
             return
         existing = self._tenants.get(tid)
         created_at = existing.created_at if existing and existing.created_at else time.time()
-        self._tenants[tid] = SubscriptionStatus(tid, active, plan, reason, created_at, expires_at)
+        role_val = role or (existing.role if existing else "member") or "member"
+        self._tenants[tid] = SubscriptionStatus(tid, active, plan, reason, created_at, expires_at, role_val)
         self._conn.execute(
-            "INSERT OR REPLACE INTO tenants (tenant_id, active, plan, reason, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (tid, int(active), plan, reason, created_at, expires_at),
+            "INSERT OR REPLACE INTO tenants (tenant_id, active, plan, reason, created_at, expires_at, role) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tid, int(active), plan, reason, created_at, expires_at, role_val),
         )
         self._conn.commit()
 
@@ -104,6 +109,7 @@ class EntitlementKillSwitch:
                 "member_days": days,
                 "created_at": s.created_at,
                 "expires_at": s.expires_at,
+                "role": getattr(s, "role", "member") or "member",
             })
         out.sort(key=lambda r: r.get("member_days", 0), reverse=True)
         return out
