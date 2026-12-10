@@ -26,6 +26,7 @@ def triage_pipeline_csv(csv_text: str) -> Dict[str, Any]:
         stage = _get_col(row, "Stage", "Stage Name")
         days_raw = _get_col(row, "Days in Stage", "Days_in_Stage", "Days") or "0"
         days_in_stage = int(days_raw) if days_raw.isdigit() else 0
+        email = _get_col(row, "Email", "Customer Email", "Contact Email", "Email Address")
         track_c = _get_col(row, "Track C", "Missing Docs", "Missing Documents")
         cases_raw = _get_col(row, "Open Cases", "Cases") or "0"
         open_cases = int(cases_raw) if cases_raw.isdigit() else 0
@@ -47,6 +48,7 @@ def triage_pipeline_csv(csv_text: str) -> Dict[str, Any]:
                 "reasons": reasons,
                 "health_score": health_score,
                 "health_band": health_band,
+                "email": email,
             })
 
     return {

@@ -501,6 +501,19 @@ class TestAuthFlows(HttpTestBase):
         row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
         self.assertEqual(row["role"], "owner")
 
+    def test_send_from_handl_requires_recipient(self) -> None:
+        cookie = self._login_fresh("sender@example.com")
+        code, res, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        item = next(i for i in q["items"] if i["status"] == "APPROVED")
+        code, body = self.request_error(
+            "/queue/" + item["id"] + "/send",
+            {},
+            headers={"Cookie": cookie},
+        )
+        self.assertIn(code, (400, 502))
+
     def test_optional_integration_api_key(self) -> None:
         cookie = self._login_fresh("keyuser@example.com")
         code, res, _ = self.request(

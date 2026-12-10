@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.11.7"
+HANDL_VERSION = "1.12.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -798,7 +798,7 @@ async function loadQueue() {
         <span class="tag ${i.status==='APPROVED'?'ok':''}">${esc(i.status)}</span>
       </div>
       <div style="font-size:12px;line-height:1.45;">${esc(i.draft_text)}</div>
-      ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button> <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button></div>` : `<div style="display:flex;gap:6px;"><a class="btn btn-sm" style="text-decoration:none;" href="mailto:?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
+      ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button> <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button></div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" onclick="sendDraft('${esc(i.id)}','${esc(i.to_email || '')}')">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
     </div>`).join('') : `<div class="empty-state" style="text-align:left;padding:14px 8px;">
         <div class="row" style="opacity:0.45;pointer-events:none;border-style:dashed;margin-bottom:8px;">
           <label><input type="checkbox" disabled /> SAMPLE-001 · stage4_followup</label>
@@ -806,6 +806,23 @@ async function loadQueue() {
         </div>
         <p style="margin:0;">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>
       </div>`;
+}
+async function sendDraft(id, toEmail) {
+  if (requirePaywall()) return;
+  let to = toEmail;
+  if (!to) {
+    to = (prompt('Recipient email for this draft:') || '').trim();
+    if (!to) return;
+  }
+  const res = await fetch('/queue/' + encodeURIComponent(id) + '/send', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({to_email: to}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Send failed.'), true); return; }
+  toast('Sent to ' + maskEmail(d.to_email || to) + '.', false);
+  loadQueue();
 }
 async function act(id, action) {
   if (requirePaywall()) return;
@@ -1665,6 +1682,39 @@ refreshSessionState().then(() => {
                 self._send_json(401, {"error": "admin_not_configured"})
             else:
                 self._send_json(401, {"error": "unauthorized_admin"})
+
+        def _send_outreach(self, tenant: str, to_email: str, body_text: str) -> str:
+            """Send a drafted outreach message via Resend HTTP API."""
+            smtp_host = os.environ.get("HANDL_SMTP_HOST", "")
+            smtp_password = os.environ.get("HANDL_SMTP_PASSWORD", "")
+            from_addr = os.environ.get("HANDL_SMTP_FROM", "onboarding@resend.dev")
+            subject = "Update on your solar project"
+            if smtp_host.endswith("resend.com") and smtp_password.startswith("re_"):
+                try:
+                    payload = json.dumps({
+                        "from": from_addr,
+                        "to": [to_email],
+                        "subject": subject,
+                        "text": body_text,
+                    }).encode("utf-8")
+                    req = urlrequest.Request(
+                        "https://api.resend.com/emails",
+                        data=payload,
+                        headers={
+                            "Authorization": f"Bearer {smtp_password}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "HandlOS/1.0",
+                        },
+                        method="POST",
+                    )
+                    with urlrequest.urlopen(req, timeout=15) as resp:
+                        if resp.status in (200, 201):
+                            runtime.queue._log(tenant, to_email, "OUTREACH_SENT")
+                            return "email"
+                except (OSError, URLError, ValueError) as exc:
+                    runtime.queue._log(tenant, to_email, f"OUTREACH_FAIL:{type(exc).__name__}")
+                    return "failed"
+            return "failed"
 
         def _deliver_verify_code(self, email: str, code: str) -> str:
             """Send the code by SMTP when configured; otherwise leave it for the owner."""
@@ -2782,9 +2832,9 @@ loadTenants();
                     else:
                         continue
                     draft = runtime.generate_draft(tenant, task_type, {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft, to_email=opp.get("email") or "")
                     follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "")
                 try:
                     runtime.integrations.mark_imported(source if source != "browser_session" else "salesforce")
                 except KeyError:
@@ -2830,9 +2880,9 @@ loadTenants();
                     else:
                         continue
                     draft = runtime.generate_draft(tenant, task_type, {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft, to_email=opp.get("email") or "")
                     follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "")
                 runtime.queue._log(tenant, plugin_id, f"INTEGRATION_IMPORT:{brief['total_opportunities']}")
                 self._send_json(200, {"plugin": plugin, "brief": brief})
                 return
@@ -2899,7 +2949,7 @@ loadTenants();
                     draft = runtime.generate_draft(tenant, "proposal_recap", {"customer_name": opp["name"]}, language=lang)
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "miner_reengagement", draft)
                     follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "")
                 self._send_json(200, res)
                 return
 
@@ -2936,10 +2986,31 @@ loadTenants();
                         {"customer_name": opp["name"]},
                         language=lang,
                     )
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft, to_email=opp.get("email") or "")
                     follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow)
+                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "")
                 self._send_json(200, brief)
+                return
+
+            if self.path.startswith("/queue/") and self.path.endswith("/send"):
+                item_id = self.path.split("/")[2]
+                data = self._read_json() if self.headers.get("Content-Length") else {}
+                to_email = (data.get("to_email") or "").strip()
+                try:
+                    item = runtime.queue._get(tenant, item_id)
+                except KeyError:
+                    self._send_json(404, {"error": "not_found", "message": "Draft not found."})
+                    return
+                to_email = to_email or (item.to_email or "").strip()
+                if not to_email or "@" not in to_email:
+                    self._send_json(400, {"error": "missing_recipient", "message": "Add a recipient email before sending."})
+                    return
+                sent = self._send_outreach(tenant, to_email, item.draft_text)
+                if sent != "email":
+                    self._send_json(502, {"error": "send_failed", "message": "Could not deliver this message. Try again or open it in Mail."})
+                    return
+                item = runtime.queue.mark_sent(tenant, item_id, to_email)
+                self._send_json(200, {"id": item.id, "status": item.status, "to_email": item.to_email})
                 return
 
             if self.path == "/queue/approve_all":
