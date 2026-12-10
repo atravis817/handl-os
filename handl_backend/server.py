@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.17.1"
+HANDL_VERSION = "1.17.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -2383,6 +2383,56 @@ loadTenants();
                 self._send_json(200, result)
                 return
             tenant = self._tenant()
+            if self.path == "/oauth/providers":
+                items = []
+                for prov in OAUTH_PROVIDERS:
+                    creds = runtime.oauth.get_app_credentials(prov.id)
+                    tok = runtime.oauth.get_token(prov.id, tenant) if tenant else None
+                    items.append({
+                        "id": prov.id,
+                        "name": prov.name,
+                        "category": prov.category,
+                        "auth_mode": "OAuth2 · 1-click · no API key",
+                        "configured": bool(creds.get("client_id")),
+                        "connected": bool(tok and tok.status != "needs_reauth"),
+                        "needs_reauth": bool(tok and tok.status == "needs_reauth"),
+                    })
+                self._send_json(200, {"providers": items, "total": len(items)})
+                return
+
+            if self.path.startswith("/oauth/start/"):
+                pid = self.path.rsplit("/", 1)[-1]
+                prov = PROVIDER_BY_ID.get(pid)
+                if not prov:
+                    self._send_json(404, {"error": "unknown_provider"})
+                    return
+                if not tenant:
+                    self._send_json(401, {"error": "unauthenticated", "message": "Sign in first."})
+                    return
+                creds = runtime.oauth.get_app_credentials(pid)
+                if not creds.get("client_id"):
+                    self._send_json(400, {
+                        "error": "oauth_app_not_configured",
+                        "message": "Admin must add the OAuth app client ID first.",
+                    })
+                    return
+                host = os.environ.get("HANDL_PUBLIC_ORIGIN", "")
+                if not host or host == "*":
+                    host = "https://handl-os-production.up.railway.app"
+                redirect = host + "/oauth/callback"
+                state = secrets.token_urlsafe(24)
+                pkce = new_pkce()
+                runtime.oauth.save_pending(state, {
+                    "provider": pid,
+                    "tenant": tenant,
+                    "verifier": pkce["verifier"],
+                    "redirect": redirect,
+                })
+                url = build_authorize_url(prov, creds["client_id"], redirect, state, pkce)
+                self._send_json(200, {"authorize_url": url, "state": state})
+                return
+
+            tenant = self._tenant()
             try:
                 runtime.kill_switch.assert_active(tenant)
             except PermissionError as exc:
@@ -2441,55 +2491,6 @@ loadTenants();
                 else:
                     ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
                 self._send_json(200, {"answer": ans})
-                return
-
-            if self.path == "/oauth/providers":
-                items = []
-                for prov in OAUTH_PROVIDERS:
-                    creds = runtime.oauth.get_app_credentials(prov.id)
-                    tok = runtime.oauth.get_token(prov.id, tenant) if tenant else None
-                    items.append({
-                        "id": prov.id,
-                        "name": prov.name,
-                        "category": prov.category,
-                        "auth_mode": "OAuth2 · 1-click · no API key",
-                        "configured": bool(creds.get("client_id")),
-                        "connected": bool(tok and tok.status != "needs_reauth"),
-                        "needs_reauth": bool(tok and tok.status == "needs_reauth"),
-                    })
-                self._send_json(200, {"providers": items, "total": len(items)})
-                return
-
-            if self.path.startswith("/oauth/start/"):
-                pid = self.path.rsplit("/", 1)[-1]
-                prov = PROVIDER_BY_ID.get(pid)
-                if not prov:
-                    self._send_json(404, {"error": "unknown_provider"})
-                    return
-                if not tenant:
-                    self._send_json(401, {"error": "unauthenticated", "message": "Sign in first."})
-                    return
-                creds = runtime.oauth.get_app_credentials(pid)
-                if not creds.get("client_id"):
-                    self._send_json(400, {
-                        "error": "oauth_app_not_configured",
-                        "message": "Admin must add the OAuth app client ID first.",
-                    })
-                    return
-                host = os.environ.get("HANDL_PUBLIC_ORIGIN", "")
-                if not host or host == "*":
-                    host = "https://handl-os-production.up.railway.app"
-                redirect = host + "/oauth/callback"
-                state = secrets.token_urlsafe(24)
-                pkce = new_pkce()
-                runtime.oauth.save_pending(state, {
-                    "provider": pid,
-                    "tenant": tenant,
-                    "verifier": pkce["verifier"],
-                    "redirect": redirect,
-                })
-                url = build_authorize_url(prov, creds["client_id"], redirect, state, pkce)
-                self._send_json(200, {"authorize_url": url, "state": state})
                 return
 
             if self.path.startswith("/oauth/callback"):
