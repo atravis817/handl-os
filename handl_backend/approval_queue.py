@@ -25,6 +25,7 @@ class QueueItem:
     draft_text: str
     status: str = "PENDING_APPROVAL"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    to_email: str = ""
 
 
 class ApprovalQueue:
@@ -45,6 +46,8 @@ class ApprovalQueue:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS feedback_tickets (id TEXT PRIMARY KEY, tenant_id TEXT, user TEXT, message TEXT, status TEXT, created_at TEXT, resolved_at TEXT)"
         )
+        if not self._has_column("queue", "to_email"):
+            self._conn.execute("ALTER TABLE queue ADD COLUMN to_email TEXT DEFAULT ''")
         self._conn.execute(
             "ALTER TABLE queue ADD COLUMN touch INTEGER DEFAULT 1"
         ) if not self._has_column("queue", "touch") else None
@@ -54,13 +57,17 @@ class ApprovalQueue:
         self._load()
 
     def _load(self) -> None:
-        for row in self._conn.execute("SELECT id, tenant_id, opportunity_id, task_type, draft_text, status, created_at FROM queue"):
-            item = QueueItem(*row)
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(queue)")]
+        email_sel = "to_email" if "to_email" in cols else "''"
+        for row in self._conn.execute(
+            f"SELECT id, tenant_id, opportunity_id, task_type, draft_text, status, created_at, {email_sel} FROM queue"
+        ):
+            item = QueueItem(row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7] or "")
             self._items[item.id] = item
         for row in self._conn.execute("SELECT timestamp, tenant_id, item_id, action FROM audit_log ORDER BY id DESC LIMIT 100"):
             self.audit_log.append({"timestamp": row[0], "tenant_id": row[1], "item_id": row[2], "action": row[3]})
 
-    def enqueue(self, tenant_id: str, opportunity_id: str, task_type: str, draft_text: str) -> QueueItem:
+    def enqueue(self, tenant_id: str, opportunity_id: str, task_type: str, draft_text: str, to_email: str = "") -> QueueItem:
         for existing in self._items.values():
             if existing.tenant_id == tenant_id and existing.opportunity_id == opportunity_id and existing.task_type == task_type and existing.status == "PENDING_APPROVAL":
                 return existing
@@ -70,19 +77,20 @@ class ApprovalQueue:
             opportunity_id=opportunity_id,
             task_type=task_type,
             draft_text=draft_text,
+            to_email=to_email or "",
         )
         self._items[item.id] = item
         self._conn.execute(
-            "INSERT INTO queue (id, tenant_id, opportunity_id, task_type, draft_text, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (item.id, item.tenant_id, item.opportunity_id, item.task_type, item.draft_text, item.status, item.created_at),
+            "INSERT INTO queue (id, tenant_id, opportunity_id, task_type, draft_text, status, created_at, to_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (item.id, item.tenant_id, item.opportunity_id, item.task_type, item.draft_text, item.status, item.created_at, item.to_email),
         )
         self._conn.commit()
         self._log(tenant_id, item.id, "ENQUEUED")
         return item
 
-    def enqueue_autonomous(self, tenant_id: str, opportunity_id: str, task_type: str, draft_text: str) -> QueueItem:
+    def enqueue_autonomous(self, tenant_id: str, opportunity_id: str, task_type: str, draft_text: str, to_email: str = "") -> QueueItem:
         """Enqueue and let the agent handle it immediately (disclaimer still mandatory)."""
-        item = self.enqueue(tenant_id, opportunity_id, task_type, draft_text)
+        item = self.enqueue(tenant_id, opportunity_id, task_type, draft_text, to_email=to_email)
         try:
             return self.approve(tenant_id, item.id, autonomous=True)
         except ValueError:
@@ -97,6 +105,7 @@ class ApprovalQueue:
                 "draft_text": i.draft_text,
                 "status": i.status,
                 "created_at": i.created_at,
+                "to_email": i.to_email,
             }
             for i in self._items.values()
             if i.tenant_id == tenant_id
@@ -204,6 +213,16 @@ class ApprovalQueue:
         self._conn.execute("UPDATE queue SET status = ? WHERE id = ?", (item.status, item.id))
         self._conn.commit()
         self._log(tenant_id, item_id, "AUTONOMOUS_APPROVED" if autonomous else "APPROVED")
+        return item
+
+    def mark_sent(self, tenant_id: str, item_id: str, to_email: str = "") -> QueueItem:
+        item = self._get(tenant_id, item_id)
+        if to_email:
+            item.to_email = to_email
+        item.status = "SENT"
+        self._conn.execute("UPDATE queue SET status = ?, to_email = ? WHERE id = ?", (item.status, item.to_email, item.id))
+        self._conn.commit()
+        self._log(tenant_id, item.id, f"SENT:{item.to_email}")
         return item
 
     def reject(self, tenant_id: str, item_id: str) -> QueueItem:
