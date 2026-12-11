@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.7"
+HANDL_VERSION = "1.19.8"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -592,10 +592,13 @@ def create_handler(runtime: HandlRuntime):
       <div id="oauthGrid" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
     </div>
     <div class="card">
-      <table>
-        <thead><tr><th>System</th><th>Category</th><th>How it connects</th><th>Retention</th><th>Status</th><th>Live sync</th><th>Offline (rare)</th></tr></thead>
-        <tbody id="pluginTable"></tbody>
-      </table>
+      <div id="pluginLocked" class="hidden"></div>
+      <div id="pluginTableWrap">
+        <table>
+          <thead><tr><th>System</th><th>Category</th><th>How it connects</th><th>Retention</th><th>Status</th><th>Live sync</th><th>Offline (rare)</th></tr></thead>
+          <tbody id="pluginTable"></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -679,11 +682,11 @@ def create_handler(runtime: HandlRuntime):
     <div class="card">
       <div class="row">
         <div><strong>Handl Pro — Single Paid Plan</strong><br><span style="font-size:12px;color:var(--muted);">$49/month · Full Autonomous Pipeline, Relay, Voice Coaching &amp; Vault</span></div>
-        <span class="tag ok" id="planStatusTag">Checking…</span>
+        <span class="tag" id="planStatusTag">Checking…</span>
       </div>
       <div class="row">
         <div><strong>Backend Kill Switch</strong><br><span style="font-size:12px;color:var(--muted);">Suspends all autonomous execution if subscription is unpaid</span></div>
-        <span class="tag ok" id="killSwitchTag">Checking…</span>
+        <span class="tag" id="killSwitchTag">Checking…</span>
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn" id="subscribeBtn" onclick="openCheckout()">Subscribe ($49/mo · Stripe)</button>
@@ -875,8 +878,18 @@ function friendlyError(payload, fallback) {
 function lockedEmpty(feature) {
   return '<div class="empty-state" style="text-align:left;padding:14px 8px;"><p style="margin:0 0 8px;"><strong>Handl Pro locks ' + esc(feature) + '.</strong></p><p style="margin:0 0 10px;">You are in Browse mode. Complete checkout on Account & Billing to unlock Sync & Run Pipeline, queues, Relay automation, and audit exports.</p><button class="btn btn-sm" onclick="showTab(\'account\', document.querySelectorAll(\'.nav-btn\')[9])">Open Account & Billing</button></div>';
 }
+function lockedMsg(feature) {
+  return 'Handl Pro locks ' + feature + '. You are in Browse mode — complete checkout on Account & Billing to unlock it.';
+}
 function isPaywalled(res, data) {
-  return res && res.status === 402;
+  return (res && res.status === 402) || (data && (data.error === 'sign_in_required' || /KILL_SWITCH_ACTIVE|subscription_not_found|Handl Pro/i.test(String(data.error || data.message || ''))));
+}
+function relayReply(res, data, targetEl, html) {
+  const locked = isPaywalled(res, data);
+  const body = res && res.ok ? (data.answer || '') : (locked ? lockedMsg('Relay') : friendlyError(data, 'Relay is unavailable.'));
+  if (!targetEl) return body;
+  if (html) targetEl.innerHTML = `<span style="color:var(--text);">${esc(body)}</span>`;
+  else targetEl.textContent = body;
 }
 async function readJson(res) {
   try { return await res.json(); } catch (e) { return {}; }
@@ -1133,12 +1146,17 @@ function toggleRelayMic() {
   __relayRec = rec;
   rec.start();
 }
-async function askDockRelay() {
+async async function askDockRelay() {
+  if (requirePaywall()) {
+    const dockReply = document.getElementById('dockReply');
+    if (dockReply) dockReply.textContent = lockedMsg('Relay');
+    return;
+  }
   const q = document.getElementById('dockInput').value.trim();
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
   const data = await readJson(res);
-  document.getElementById('dockReply').textContent = res.ok ? (data.answer || '') : friendlyError(data, 'Relay is unavailable.');
+  relayReply(res, data, document.getElementById('dockReply'), false);
 }
 let inAppAdmTok = localStorage.getItem('handl_admin_tok') || '';
 function isCommandCenterAdmin() {
@@ -1283,6 +1301,12 @@ async function loadPlugins() {
   try {
     const res = await fetch('/integrations');
     const data = await readJson(res);
+    if (isPaywalled(res, data)) {
+      window.__pluginsLocked = true;
+      renderPlugins();
+      return;
+    }
+    window.__pluginsLocked = false;
     if (res.ok && data.plugins && data.plugins.length) __loadedPlugins = data.plugins;
     const health = data.health || {};
     window.__integrationHealth = health;
@@ -1312,6 +1336,10 @@ async function loadOAuthProviders() {
   const data = await readJson(res);
   const grid = document.getElementById('oauthGrid');
   if (!grid) return;
+  if (isPaywalled(res, data)) {
+    grid.innerHTML = '<p class="empty-state">' + esc(lockedMsg('Tech Stack & Vault')) + '</p>';
+    return;
+  }
   const providers = data.providers || [];
   grid.innerHTML = providers.map(p => `
     <button class="btn btn-sm ${p.needs_reauth ? 'btn-red' : (p.connected ? 'btn-green' : 'btn-ghost')}" onclick="startOAuth('${esc(p.id)}')" title="${esc(p.category)}">
@@ -1356,6 +1384,21 @@ function installBookmarklet() {
 }
 installBookmarklet();
 function renderPlugins() {
+  const lockedHost = document.getElementById('pluginLocked');
+  const tableWrap = document.getElementById('pluginTableWrap');
+  if (window.__pluginsLocked) {
+    if (lockedHost) {
+      lockedHost.innerHTML = lockedEmpty('Tech Stack & Vault');
+      lockedHost.classList.remove('hidden');
+    }
+    if (tableWrap) tableWrap.classList.add('hidden');
+    return;
+  }
+  if (lockedHost) {
+    lockedHost.classList.add('hidden');
+    lockedHost.innerHTML = '';
+  }
+  if (tableWrap) tableWrap.classList.remove('hidden');
   const q = (document.getElementById('pluginSearch')?.value || '').trim().toLowerCase();
   const cat = document.getElementById('pluginCatFilter')?.value || 'ALL';
   const st = document.getElementById('pluginStatusFilter')?.value || 'ALL';
@@ -1548,7 +1591,12 @@ async function askMinerRelay() {
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: 'email ' + q}) });
   const data = await readJson(res);
-  document.getElementById('minerRelayReply').innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
+  const minerReply = document.getElementById('minerRelayReply');
+  if (isPaywalled(res, data)) {
+    if (minerReply) minerReply.innerHTML = lockedEmpty('Relay');
+    return;
+  }
+  minerReply.innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
 }
 function updateVoiceCta() {
   const btn = document.getElementById('voiceUploadBtn');
@@ -1576,13 +1624,21 @@ async function analyzeVoice() {
     ${data.scorecard ? `<div class="row"><div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted);">Discovery ${data.scorecard.discovery}/10 · Clarity ${data.scorecard.clarity}/10 · Next step ${data.scorecard.next_step}/10 · Compliance ${data.scorecard.compliance}/10</div></div>` : ''}
     <div style="font-size:13px;line-height:1.5;margin-top:8px;"><strong>Development Notes:</strong> ${esc(data.notes)}<br><strong>Next Tactic:</strong> ${esc(data.tweak)}</div>`;
 }
-async function askHelper() {
-  if (requirePaywall()) return;
+async async function askHelper() {
+  const replyEl = document.getElementById('helperReply');
+  if (requirePaywall()) {
+    if (replyEl) replyEl.innerHTML = lockedEmpty('Relay');
+    return;
+  }
   const q = document.getElementById('helperInput').value.trim();
   if (!q) return;
   const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
   const data = await readJson(res);
-  document.getElementById('helperReply').innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
+  if (isPaywalled(res, data)) {
+    if (replyEl) replyEl.innerHTML = lockedEmpty('Relay');
+    return;
+  }
+  if (replyEl) replyEl.innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
 }
 async function runMiner() {
   if (requirePaywall()) return;
@@ -1902,7 +1958,14 @@ async function refreshSessionState() {
   try {
     const sumRes = await fetch('/triage/summary');
     const sum = await readJson(sumRes);
-    if (sumRes.ok) {
+    if (isPaywalled(sumRes, sum)) {
+      const kt = document.getElementById('kTotal');
+      const kd = document.getElementById('kDoFirst');
+      const trendEl = document.getElementById('kTrend');
+      if (kt) kt.textContent = '—';
+      if (kd) kd.textContent = '—';
+      if (trendEl) trendEl.textContent = 'Browse mode · Handl Pro required';
+    } else if (sumRes.ok) {
       document.getElementById('kTotal').textContent = sum.total_opportunities || 0;
       document.getElementById('kDoFirst').textContent = sum.do_first_count || 0;
       const tr = sum.trend || [];
@@ -2038,6 +2101,9 @@ function setupNavToggle() {
   const aside = document.querySelector('aside');
   if (!toggle || !aside) return;
   toggle.addEventListener('click', () => aside.classList.toggle('open'));
+  aside.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => aside.classList.remove('open'));
+  });
 }
 window.__checkoutUrl = '';
 window.__handlActive = null;
