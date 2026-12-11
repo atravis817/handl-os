@@ -39,6 +39,7 @@ class TempDirMixin:
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.mkdtemp(prefix="handl-test-")
         os.environ["HANDL_DATA_DIR"] = cls._tmp
+        os.environ.setdefault("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_handl_unit")
 
     @classmethod
     def tearDownClass(cls) -> None:
