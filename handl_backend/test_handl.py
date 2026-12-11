@@ -1057,6 +1057,23 @@ class TestBrowseModeLockedUx(HttpTestBase):
         self.assertIn("function lockedEmpty", text)
         self.assertIn("isPaywalled", text)
 
+    def test_client_js_has_no_syntax_error(self) -> None:
+        import re
+        import subprocess
+        code, raw, _ = self._raw_get("/")
+        text = raw.decode("utf-8")
+        m = re.search(r"<script>(.*)</script>", text, re.S)
+        self.assertIsNotNone(m)
+        js_path = os.path.join(self._tmp, "handl_client.js")
+        with open(js_path, "w") as fh:
+            fh.write(m.group(1))
+        try:
+            proc = subprocess.run(["node", "--check", js_path], capture_output=True, text=True, timeout=10)
+        except FileNotFoundError:
+            self.skipTest("node not installed")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("async async", m.group(1))
+
     def test_helper_ask_unpaid_is_402_kill_switch(self) -> None:
         cookie = self._login_unpaid("browse-relay@example.com")
         code, body = self.request_error("/helper/ask", {"question": "What is stuck in Stage 4?"}, headers={"Cookie": cookie})
