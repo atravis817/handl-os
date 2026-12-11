@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.4"
+HANDL_VERSION = "1.19.5"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -791,8 +791,12 @@ function toggleLang() {
   document.getElementById('langBtn').textContent = 'Lang: ' + currentLang.toUpperCase();
 }
 function showTab(tab, el) {
+  if (tab === 'owner' && !(window.__signedIn === true && (window.__isAdmin === true || !!inAppAdmTok))) {
+    tab = 'mission';
+    el = document.querySelectorAll('.nav-btn')[0];
+  }
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-  el.classList.add('active');
+  if (el) el.classList.add('active');
   ['mission', 'queue', 'inbox', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', tab !== t);
   });
@@ -1035,13 +1039,17 @@ async function askDockRelay() {
 }
 let inAppAdmTok = localStorage.getItem('handl_admin_tok') || '';
 function updateAdminPanels() {
-  const adminOk = window.__isAdmin === true || !!inAppAdmTok;
+  const adminOk = window.__signedIn === true && (window.__isAdmin === true || !!inAppAdmTok);
   document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !adminOk));
   document.querySelectorAll('.admin-gate').forEach(el => el.classList.toggle('hidden', adminOk));
   const navOwner = document.getElementById('navOwnerBtn');
   const acctOwner = document.getElementById('acctOwnerBtn');
   if (navOwner) navOwner.classList.toggle('hidden', !adminOk);
   if (acctOwner) acctOwner.classList.toggle('hidden', !adminOk);
+  const ownerTab = document.getElementById('tab-owner');
+  if (!adminOk && ownerTab && !ownerTab.classList.contains('hidden')) {
+    showTab('mission', document.querySelectorAll('.nav-btn')[0]);
+  }
 }
 async function inAppAdminLogin() {
   if (requirePaywall()) return;
@@ -1498,7 +1506,7 @@ async function signIn() {
   if (!r.ok) { toast(friendlyError(d, 'Could not sign in.'), true); return; }
   localStorage.setItem('handl_user', email);
   if (d.admin_token) {
-    localStorage.setItem('handl_admin_token', d.admin_token);
+    localStorage.setItem('handl_admin_tok', d.admin_token);
     inAppAdmTok = d.admin_token;
     document.getElementById('navOwnerBtn')?.classList.remove('hidden');
     document.getElementById('acctOwnerBtn')?.classList.remove('hidden');
@@ -1619,7 +1627,7 @@ async function signUp() {
   }
   localStorage.setItem('handl_user', email);
   if (d.admin_token) {
-    localStorage.setItem('handl_admin_token', d.admin_token);
+    localStorage.setItem('handl_admin_tok', d.admin_token);
     inAppAdmTok = d.admin_token;
     document.getElementById('navOwnerBtn')?.classList.remove('hidden');
     document.getElementById('acctOwnerBtn')?.classList.remove('hidden');
@@ -1649,6 +1657,11 @@ async function verifyEmail() {
 async function signOut() {
   await fetch('/auth/logout', { method: 'POST' });
   localStorage.removeItem('handl_user');
+  localStorage.removeItem('handl_admin_tok');
+  localStorage.removeItem('handl_admin_token');
+  inAppAdmTok = '';
+  window.__signedIn = false;
+  window.__isAdmin = false;
   document.getElementById('authModal').classList.remove('hidden');
   await refreshSessionState();
 }
@@ -1707,7 +1720,8 @@ async function refreshSessionState() {
     killDot.style.boxShadow = '0 0 8px ' + dotColor;
   }
   signOutBtn.classList.toggle('hidden', !signedIn);
-  window.__isAdmin = !!st.is_admin;
+  window.__signedIn = signedIn;
+  window.__isAdmin = signedIn && !!st.is_admin;
   window.__publicApiKeyMasked = st.public_api_key_masked || '';
   if (!window.__keyRevealed) window.__publicApiKey = '';
   const keyEl = document.getElementById('publicApiKey');
@@ -1716,11 +1730,12 @@ async function refreshSessionState() {
   const acctOwner = document.getElementById('acctOwnerBtn');
   const subscribeBtn = document.getElementById('subscribeBtn');
   const manageBillingBtn = document.getElementById('manageBillingBtn');
-  if (navOwner) navOwner.classList.toggle('hidden', !st.is_admin);
-  if (acctOwner) acctOwner.classList.toggle('hidden', !st.is_admin);
+  const adminOk = signedIn && (window.__isAdmin || !!inAppAdmTok);
+  if (navOwner) navOwner.classList.toggle('hidden', !adminOk);
+  if (acctOwner) acctOwner.classList.toggle('hidden', !adminOk);
   if (subscribeBtn) subscribeBtn.classList.toggle('hidden', !!(signedIn && st.active));
   if (manageBillingBtn) manageBillingBtn.classList.toggle('hidden', !(signedIn && st.active));
-  if (!st.is_admin) {
+  if (!adminOk) {
     const ownerTab = document.getElementById('tab-owner');
     if (ownerTab && !ownerTab.classList.contains('hidden')) {
       showTab('mission', document.querySelectorAll('.nav-btn')[0]);
@@ -2272,6 +2287,13 @@ refreshSessionState().then(() => {
                 self.end_headers()
                 return
             if self.path == "/owner":
+                user = (self._session_user() or "").strip().lower()
+                if not user or not ct_eq(user, runtime.config.admin_email.lower()):
+                    self.send_response(302)
+                    self.send_header("Location", "/")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
                 owner_html = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <title>Handl — Owner Command Center</title>
