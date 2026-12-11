@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.3"
+HANDL_VERSION = "1.19.4"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -258,7 +258,7 @@ def create_handler(runtime: HandlRuntime):
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
   aside { width: 224px; background: rgba(12,12,15,0.92); backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); border-right: 1px solid var(--border); padding: 16px 10px; display: flex; flex-direction: column; justify-content: space-between; }
-  .logo { font-size: 18px; font-weight: 700; letter-spacing: -0.4px; padding: 0 10px 18px; display: flex; align-items: center; gap: 8px; }
+  .logo { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; padding: 0 10px 18px; display: flex; align-items: center; gap: 10px; }
   .logo-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
   .nav-btn { width: 100%; text-align: left; background: transparent; color: var(--muted); border: none; padding: 9px 12px; border-radius: 10px; font-size: 14px; font-weight: 500; cursor: pointer; margin-bottom: 2px; transition: 0.15s; }
   .nav-btn:hover, .nav-btn.active { background: rgba(255,255,255,0.06); color: var(--text); }
@@ -331,7 +331,7 @@ def create_handler(runtime: HandlRuntime):
 <aside>
   <div>
     <div class="logo">
-    <img src="/logo.png" width="26" height="26" style="border-radius:8px;" alt="Handl OS" />
+    <img src="/logo.png" width="38" height="38" style="border-radius:10px;" alt="Handl OS" />
     Handl OS
   </div>
     <button class="nav-btn active" onclick="showTab('mission', this)">⚡ Mission Control</button>
