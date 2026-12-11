@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.5"
+HANDL_VERSION = "1.19.6"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -49,6 +49,49 @@ def checkout_url_for(email: str) -> str:
     """Payment Link with the payer's email prefilled so the webhook can resolve the tenant."""
     sep = "&" if "?" in CHECKOUT_URL else "?"
     return f"{CHECKOUT_URL}{sep}prefilled_email={quote(email)}"
+
+
+def relay_rule_answer(question: str, opps: List[Dict[str, Any]], pending_count: int, connected: List[str], plugin_count: int) -> str:
+    """Deterministic Relay answer for pipeline / Stage 4 / queue questions."""
+    q = (question or "").lower()
+    pending = int(pending_count or 0)
+    opps = list(opps or [])
+
+    def _name(o: Dict[str, Any]) -> str:
+        return f"{o.get('name') or o.get('Opportunity Name') or ''} ({o.get('opportunity_id') or o.get('Opportunity ID') or ''})".strip()
+
+    stage4 = []
+    for o in opps:
+        stage = str(o.get("stage") or o.get("Stage") or "")
+        reasons = " ".join(str(r) for r in (o.get("reasons") or []))
+        if "stage 4" in stage.lower() or "stage 4" in reasons.lower() or "stalled" in reasons.lower():
+            stage4.append(o)
+
+    if "login" in q or "connect" in q or "plugin" in q:
+        return f"Connected systems ({len(connected)}/{plugin_count}): {', '.join(connected) or 'None'}. All connected systems sync into the autonomous pipeline."
+    if "disclaimer" in q or "rule" in q or "compliance" in q:
+        return "Compliance Guardrail: Every proposal/estimate draft must retain mandatory site-survey and AHJ approval disclaimers before approval."
+
+    wants_stage4 = ("stage 4" in q or "stage4" in q or ("stage" in q and "4" in q) or "stuck" in q)
+    wants_queue = "queue" in q or "pending" in q or "sign-off" in q or "signoff" in q or "approval" in q
+
+    if wants_stage4:
+        if stage4:
+            names = ", ".join(_name(o) for o in stage4[:8])
+            ans = f"Stage 4 pipeline: {len(stage4)} deal(s) — {names}."
+        else:
+            ans = "Stage 4 pipeline: 0 deals currently in Stage 4."
+        if wants_queue or pending:
+            ans += f" {pending} item(s) awaiting human sign-off in the Approval Queue."
+        return ans
+
+    if wants_queue:
+        stalled = [_name(o) for o in opps if any("stalled" in str(r).lower() for r in (o.get("reasons") or []))]
+        if stalled:
+            return f"Stuck in Stage 4 (>14d): {', '.join(stalled)}. {pending} items awaiting sign-off."
+        return f"There are currently {pending} items awaiting human sign-off in the Approval Queue."
+
+    return f"Handl OS is active ({len(connected)} connected plugins, {pending} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
 
 
 class HandlConfig:
@@ -255,6 +298,30 @@ def create_handler(runtime: HandlRuntime):
   html[data-theme="light"] input,
   html[data-theme="light"] select,
   html[data-theme="light"] textarea { background: #fff; color: var(--text); border-color: var(--border); }
+  .relay-dock { background: rgba(18,18,23,0.78); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 12px 32px rgba(0,0,0,0.35); color: var(--text); }
+  .field { background: #09090b; color: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+  html[data-theme="light"] .field { background: #fff; color: var(--text); border-color: var(--border); }
+  html[data-theme="light"] .field::placeholder { color: var(--muted); }
+  html[data-theme="light"] #relayDock,
+  html[data-theme="light"] #relayBar {
+    background: rgba(255,255,255,0.94) !important;
+    border-color: rgba(15,17,23,0.12) !important;
+    box-shadow: 0 12px 32px rgba(16,24,40,0.12) !important;
+    color: var(--text);
+  }
+  html[data-theme="light"] #relayDock .dock-title { color: var(--accent); }
+  html[data-theme="light"] #relayDock .dock-label { color: var(--muted); }
+  html[data-theme="light"] #relayDock #dockReply { color: var(--muted); }
+  html[data-theme="light"] #relayDock input,
+  html[data-theme="light"] #relayDock select { background: #fff !important; color: var(--text) !important; border-color: var(--border) !important; }
+  html[data-theme="light"] .nav-btn:hover,
+  html[data-theme="light"] .nav-btn.active { background: rgba(15,17,23,0.06); }
+  html[data-theme="light"] .file-label { background: rgba(15,17,23,0.04); }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+  .table-wrap table { min-width: 100%; }
+  .card { overflow: hidden; }
+  .card > table { display: table; width: 100%; }
+  .subPillActions { display: flex; flex-wrap: wrap; gap: 4px; }
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
   aside { width: 224px; background: rgba(12,12,15,0.92); backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); border-right: 1px solid var(--border); padding: 16px 10px; display: flex; flex-direction: column; justify-content: space-between; }
@@ -271,6 +338,7 @@ def create_handler(runtime: HandlRuntime):
   .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 20px; background: rgba(18,18,23,0.92); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); color: var(--text); border: 1px solid var(--border); border-radius: 14px; padding: 11px 16px; font-size: 12.5px; max-width: 520px; z-index: 300; opacity: 0; pointer-events: none; transition: opacity 0.25s; box-shadow: var(--shadow-lift); }
   .toast.show { opacity: 1; }
   .toast.err { border-color: var(--red); }
+  #mobileThemeBtn { display: none; }
   .nav-toggle { display: none; position: fixed; top: 12px; left: 12px; z-index: 150; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 16px; cursor: pointer; }
   .file-label { display: inline-flex; align-items: center; gap: 8px; background: rgba(255,255,255,0.06); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 12px; cursor: pointer; color: var(--text); }
   .file-label input { display: none; }
@@ -323,6 +391,12 @@ def create_handler(runtime: HandlRuntime):
     .btn, .btn-sm, .nav-btn, select, input[type="number"], input[type="text"], input[type="password"], input[type="email"], .file-label, .theme-toggle { min-height: 44px; }
     .btn-sm { padding: 12px 14px; }
     label:has(input[type="checkbox"]) { min-height: 44px; }
+    .card { overflow-x: auto; }
+    .card > table { min-width: 320px; }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    #relayBar { bottom: 12px; left: 12px; z-index: 80; }
+    #relayDock { width: calc(100vw - 24px); right: 12px; left: 12px; bottom: 56px; }
+    #mobileThemeBtn { display: inline-flex; }
   }
 </style>
 </head>
@@ -354,6 +428,7 @@ def create_handler(runtime: HandlRuntime):
       <div class="subPillActions">
         <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
         <button class="btn btn-ghost btn-sm" title="Send QA feedback to Handl" onclick="sendFeedback()">💬</button>
+        <button class="btn btn-ghost btn-sm" id="mobileThemeBtn" title="Switch light / dark" onclick="toggleTheme()">Theme</button>
       </div>
     </div>
     <button id="signOutBtn" class="btn btn-ghost btn-sm hidden signOutRow" onclick="signOut()">Sign Out</button>
@@ -369,7 +444,7 @@ def create_handler(runtime: HandlRuntime):
         <p>AI-driven deal triage, compliance guardrails, and autonomous follow-up</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
-        <select id="modelSelect" aria-label="AI model provider" onchange="setModel()" style="background:#121217;color:#fff;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;">
+        <select id="modelSelect" aria-label="AI model provider" onchange="setModel()" class="field" style="padding:7px 10px;font-size:12px;">
           <option value="auto-router">Model: Any (Auto-Router)</option>
           <option value="openai">Model: OpenAI</option>
           <option value="anthropic">Model: Anthropic</option>
@@ -445,7 +520,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Relay · Authoritative Helper</h1><p>Grounded in live pipeline, compliance rules &amp; local email context</p></div></div>
     <div class="card">
       <div style="display:flex;gap:8px;">
-        <input id="helperInput" type="text" placeholder="Ask Relay or search email context (e.g. 'email: Alex Rivera', 'What is stuck in Stage 4?')" style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;" />
+        <input id="helperInput" type="text" placeholder="Ask Relay or search email context (e.g. 'email: Alex Rivera', 'What is stuck in Stage 4?')" class="field" style="flex:1;padding:9px 12px;font-size:13px;" />
         <button class="btn" onclick="askHelper()">Ask Relay</button>
       </div>
       <div id="helperReply" style="margin-top:14px;font-size:13px;color:var(--muted);"></div>
@@ -525,10 +600,12 @@ def create_handler(runtime: HandlRuntime):
   <div id="tab-pipeline" class="hidden">
     <div class="top"><div><h1>Pipeline &amp; All Stages</h1><p>Full lifecycle visibility from Appointment Set through PTO</p></div></div>
     <div class="card">
-      <table>
-        <thead><tr><th>Opportunity</th><th>Stage</th><th>Flags / Status</th></tr></thead>
-        <tbody id="fullPipelineTable"><tr><td colspan="3" class="empty-state">No pipeline loaded yet. Run Sync &amp; Run Pipeline to populate stages.</td></tr></tbody>
-      </table>
+      <div class="table-wrap">
+        <table style="min-width:320px;">
+          <thead><tr><th>Opportunity</th><th>Stage</th><th>Flags / Status</th></tr></thead>
+          <tbody id="fullPipelineTable"><tr><td colspan="3" class="empty-state">No pipeline loaded yet. Run Sync &amp; Run Pipeline to populate stages.</td></tr></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -600,14 +677,14 @@ def create_handler(runtime: HandlRuntime):
     <div class="card">
       <div class="row">
         <div><strong>Handl Pro — Single Paid Plan</strong><br><span style="font-size:12px;color:var(--muted);">$49/month · Full Autonomous Pipeline, Relay, Voice Coaching &amp; Vault</span></div>
-        <span class="tag ok">Active</span>
+        <span class="tag ok" id="planStatusTag">Checking…</span>
       </div>
       <div class="row">
         <div><strong>Backend Kill Switch</strong><br><span style="font-size:12px;color:var(--muted);">Suspends all autonomous execution if subscription is unpaid</span></div>
-        <span class="tag ok">Armed &amp; Verified</span>
+        <span class="tag ok" id="killSwitchTag">Checking…</span>
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn" id="subscribeBtn" onclick="window.open(window.__checkoutUrl || 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00', '_blank', 'noopener')">Subscribe ($49/mo · Stripe)</button>
+        <button class="btn" id="subscribeBtn" onclick="openCheckout()">Subscribe ($49/mo · Stripe)</button>
         <button class="btn btn-ghost hidden" id="manageBillingBtn" onclick="toast('Billing is active. Use your Stripe receipt or contact support to manage.', false)">Manage billing</button>
         <button class="btn btn-ghost hidden" id="acctOwnerBtn" onclick="showTab('owner', document.getElementById('navOwnerBtn'))">Manage Subscription (Command Center)</button>
       </div>
@@ -742,21 +819,32 @@ def create_handler(runtime: HandlRuntime):
 </div>
 
 <div id="relayBar" title="Click to expand Relay" style="position:fixed;left:10px;bottom:10px;height:34px;padding:0 18px;background:rgba(99,102,241,0.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.2);border-radius:17px;cursor:pointer;z-index:120;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;letter-spacing:0.8px;user-select:none;box-shadow:0 12px 32px rgba(0,0,0,0.42);" onclick="expandRelay()">⚡ RELAY</div>
-<div id="relayDock" style="position:fixed;bottom:16px;right:20px;width:340px;background:rgba(18,18,23,0.78);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid rgba(255,255,255,0.12);border-radius:16px;padding:10px 12px;box-shadow:0 12px 32px rgba(0,0,0,0.35);z-index:99;">
+<div id="relayDock" class="relay-dock" style="position:fixed;bottom:16px;right:20px;width:340px;border-radius:16px;padding:10px 12px;z-index:99;">
   <div id="relayDrag" style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;cursor:move;user-select:none;">
-    <div style="font-size:11px;font-weight:700;color:var(--accent);">⚡ RELAY · QUICK ASK</div>
+    <div class="dock-title" style="font-size:11px;font-weight:700;color:var(--accent);">⚡ RELAY · QUICK ASK</div>
     <div style="display:flex;gap:4px;align-items:center;">
-      <span style="font-size:10px;color:var(--muted);">Theme</span>
+      <span class="dock-label" style="font-size:10px;color:var(--muted);">Theme</span>
       <button id="themeToggle" class="btn btn-sm btn-ghost" aria-label="Switch light or dark theme" onclick="event.stopPropagation();toggleTheme()" title="Switch light / dark">☾</button>
       <button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();collapseRelay()" title="Collapse">—</button>
     </div>
   </div>
   <div style="display:flex;gap:6px;">
-    <input id="dockInput" type="text" placeholder="Ask Relay on any page..." style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;" />
+    <input id="dockInput" class="field" type="text" placeholder="Ask Relay on any page..." style="flex:1;padding:6px 8px;font-size:12px;" />
     <button id="micBtn" class="btn btn-sm btn-ghost" onclick="toggleRelayMic()" title="Talk to Relay" aria-label="Talk to Relay">🎤</button>
     <button class="btn btn-sm" onclick="askDockRelay()">Ask</button>
   </div>
-  <div id="dockReply" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
+  <div id="dockReply" class="dock-label" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
+</div>
+<div id="feedbackModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;">
+  <div class="card" style="width:min(420px,100%);padding:16px;">
+    <div class="card-head"><h2>Send feedback</h2><button class="btn btn-ghost btn-sm" onclick="closeFeedback()">✕</button></div>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Blockers, nits, or delight — it lands in Handl triage.</p>
+    <textarea id="feedbackText" class="field" style="width:100%;min-height:110px;resize:vertical;"></textarea>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+      <button class="btn btn-ghost" onclick="closeFeedback()">Cancel</button>
+      <button class="btn" onclick="submitFeedback()">Send</button>
+    </div>
+  </div>
 </div>
 <div id="toast" class="toast" role="status"></div>
 
@@ -782,6 +870,12 @@ function toast(message, isError) {
 function friendlyError(payload, fallback) {
   return (payload && payload.message) || fallback || 'Something went wrong. Try again.';
 }
+function lockedEmpty(feature) {
+  return '<div class="empty-state" style="text-align:left;padding:14px 8px;"><p style="margin:0 0 8px;"><strong>Handl Pro locks ' + esc(feature) + '.</strong></p><p style="margin:0 0 10px;">You are in Browse mode. Complete checkout on Account & Billing to unlock Sync & Run Pipeline, queues, Relay automation, and audit exports.</p><button class="btn btn-sm" onclick="showTab(\'account\', document.querySelectorAll(\'.nav-btn\')[9])">Open Account & Billing</button></div>';
+}
+function isPaywalled(res, data) {
+  return res && res.status === 402;
+}
 async function readJson(res) {
   try { return await res.json(); } catch (e) { return {}; }
 }
@@ -791,12 +885,15 @@ function toggleLang() {
   document.getElementById('langBtn').textContent = 'Lang: ' + currentLang.toUpperCase();
 }
 function showTab(tab, el) {
-  if (tab === 'owner' && !(window.__signedIn === true && (window.__isAdmin === true || !!inAppAdmTok))) {
+  const adminOk = window.__signedIn === true && window.__isAdmin === true;
+  if (tab === 'owner' && !adminOk) {
     tab = 'mission';
     el = document.querySelectorAll('.nav-btn')[0];
   }
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   if (el) el.classList.add('active');
+  const asideEl = document.querySelector('aside');
+  if (asideEl) asideEl.classList.remove('open');
   ['mission', 'queue', 'inbox', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', tab !== t);
   });
@@ -909,7 +1006,11 @@ async function loadAudit() {
     sum.innerHTML = '<div class="card-head"><h2>Compliance summary</h2><span style="font-size:11px;color:var(--muted);">Immutable log · ' + log.length + ' events</span></div><div>' + (chips || '<span style="font-size:12px;color:var(--muted);">No events yet.</span>') + '</div>';
   }
   document.getElementById('auditTable').innerHTML = log.length ? log.map(l => `
-    <tr><td style="color:var(--muted);white-space:nowrap;">${esc(formatAuditTs(l.timestamp))}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No audit events yet. Actions will appear here as they happen.</td></tr>';
+    <tr><td style="color:var(--muted);white-space:nowrap;">${esc(formatAuditTs(l.timestamp))}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('')
+    : (res.status === 402 ? '<tr><td colspan="3">' + lockedEmpty('Audit & Autonomy Log') + '</td></tr>' : '<tr><td colspan="3" class="empty-state">No audit events yet. Actions will appear here as they happen.</td></tr>');
+  if (sum && res.status === 402) {
+    sum.innerHTML = lockedEmpty('Audit exports');
+  }
 }
 function formatAuditTs(ts) {
   if (!ts) return '';
@@ -935,9 +1036,9 @@ async function loadQueue() {
       </div>
       <div style="font-size:12px;line-height:1.45;">${esc(i.draft_text)}</div>
       ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button> <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button></div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" onclick="sendDraft('${esc(i.id)}','${esc(i.to_email || '')}')">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
-    </div>`).join('') : `<div class="empty-state" style="text-align:left;padding:14px 8px;">
+    </div>`).join('') : (res.status === 402 ? lockedEmpty('Sign-Off Queue') : `<div class="empty-state" style="text-align:left;padding:14px 8px;">
         <p style="margin:0;">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>
-      </div>`;
+      </div>`);
 }
 async function sendDraft(id, toEmail) {
   if (requirePaywall()) return;
@@ -1038,8 +1139,11 @@ async function askDockRelay() {
   document.getElementById('dockReply').textContent = res.ok ? (data.answer || '') : friendlyError(data, 'Relay is unavailable.');
 }
 let inAppAdmTok = localStorage.getItem('handl_admin_tok') || '';
+function isCommandCenterAdmin() {
+  return window.__signedIn === true && window.__isAdmin === true;
+}
 function updateAdminPanels() {
-  const adminOk = window.__signedIn === true && (window.__isAdmin === true || !!inAppAdmTok);
+  const adminOk = isCommandCenterAdmin();
   document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !adminOk));
   document.querySelectorAll('.admin-gate').forEach(el => el.classList.toggle('hidden', adminOk));
   const navOwner = document.getElementById('navOwnerBtn');
@@ -1519,8 +1623,8 @@ async function signIn() {
     toast('Signed in. Ready for sync.', false);
     if (!localStorage.getItem('handl_tour_done')) startTour();
   } else {
-    toast(d.message || 'Browse mode. Complete checkout to unlock Pro actions.', false);
-    if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
+    toast(d.message || 'Browse mode. Open Subscribe on Account & Billing to unlock Pro actions.', false);
+    showTab('account', document.querySelectorAll('.nav-btn')[9]);
   }
 }
 function maskApiKey(key) {
@@ -1581,6 +1685,14 @@ async function copyAgentKey() {
     toast('Copy failed — key is shown above.', true);
   }
 }
+function openCheckout() {
+  const url = window.__checkoutUrl || '';
+  if (!url) {
+    toast('Checkout link is not configured. Ask the owner to refresh HANDL_CHECKOUT_URL.', true);
+    return;
+  }
+  window.open(url, '_blank', 'noopener');
+}
 function requirePaywall() {
   if (!localStorage.getItem('handl_user')) {
     document.getElementById('authModal').classList.remove('hidden');
@@ -1588,9 +1700,8 @@ function requirePaywall() {
     return true;
   }
   if (window.__handlActive !== false) return false;
-  toast('Complete checkout to unlock Handl Pro.', false);
-  if (window.__checkoutUrl) window.open(window.__checkoutUrl, '_blank', 'noopener');
-  else showTab('account', document.querySelectorAll('.nav-btn')[9]);
+  toast('Handl Pro unlocks Sync & Run Pipeline, Sign-Off Queue, Relay automation, and Audit exports. Complete checkout on Account & Billing to continue.', false);
+  showTab('account', document.querySelectorAll('.nav-btn')[9]);
   return true;
 }
 async function applyOverrideCode() {
@@ -1640,8 +1751,8 @@ async function signUp() {
     toast('Account activated. Ready for sync.', false);
     return;
   }
-  toast(d.message || 'You are in. Complete checkout to unlock Pro actions.', false);
-  if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
+  toast(d.message || 'You are in. Open Subscribe on Account & Billing to unlock Pro actions.', false);
+  showTab('account', document.querySelectorAll('.nav-btn')[9]);
 }
 async function verifyEmail() {
   const email = document.getElementById('loginEmail').value.trim();
@@ -1651,8 +1762,8 @@ async function verifyEmail() {
   if (!r.ok) { toast(friendlyError(d, 'That code is not valid.'), true); return; }
   document.getElementById('verifyBtn').textContent = 'Verified ✓';
   document.getElementById('verifyBtn').disabled = true;
-  toast('Email verified. Complete checkout to unlock Pro.', false);
-  if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
+  toast('Email verified. Open Subscribe on Account & Billing to unlock Pro.', false);
+  showTab('account', document.querySelectorAll('.nav-btn')[9]);
 }
 async function signOut() {
   await fetch('/auth/logout', { method: 'POST' });
@@ -1666,10 +1777,29 @@ async function signOut() {
   await refreshSessionState();
 }
 async function sendFeedback() {
-  const msg = prompt('QA feedback (blockers, nits, delight) - it lands in Handl triage:');
-  if (!msg || !msg.trim()) return;
-  await fetch('/feedback', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg.trim(), user: localStorage.getItem('handl_user') || 'anonymous'}) });
-  toast('Feedback sent to Antigravity!', false);
+  const modal = document.getElementById('feedbackModal');
+  if (modal) {
+    modal.classList.remove('hidden');
+    const box = document.getElementById('feedbackText');
+    if (box) box.focus();
+    return;
+  }
+}
+async function submitFeedback() {
+  const box = document.getElementById('feedbackText');
+  const msg = (box && box.value || '').trim();
+  if (!msg) { toast('Write a short note first.', true); return; }
+  const res = await fetch('/feedback', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg, user: localStorage.getItem('handl_user') || 'anonymous'}) });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not send feedback.'), true); return; }
+  if (box) box.value = '';
+  const modal = document.getElementById('feedbackModal');
+  if (modal) modal.classList.add('hidden');
+  toast('Feedback sent to Handl triage. Thank you!', false);
+}
+function closeFeedback() {
+  const modal = document.getElementById('feedbackModal');
+  if (modal) modal.classList.add('hidden');
 }
 async function refreshSessionState() {
   const res = await fetch('/billing/status');
@@ -1730,11 +1860,23 @@ async function refreshSessionState() {
   const acctOwner = document.getElementById('acctOwnerBtn');
   const subscribeBtn = document.getElementById('subscribeBtn');
   const manageBillingBtn = document.getElementById('manageBillingBtn');
-  const adminOk = signedIn && (window.__isAdmin || !!inAppAdmTok);
+  const adminOk = signedIn && window.__isAdmin === true;
   if (navOwner) navOwner.classList.toggle('hidden', !adminOk);
   if (acctOwner) acctOwner.classList.toggle('hidden', !adminOk);
   if (subscribeBtn) subscribeBtn.classList.toggle('hidden', !!(signedIn && st.active));
   if (manageBillingBtn) manageBillingBtn.classList.toggle('hidden', !(signedIn && st.active));
+  const planTag = document.getElementById('planStatusTag');
+  const killTag = document.getElementById('killSwitchTag');
+  if (planTag) {
+    if (!signedIn) { planTag.textContent = 'Not signed in'; planTag.className = 'tag'; }
+    else if (st.active) { planTag.textContent = 'Active'; planTag.className = 'tag ok'; }
+    else { planTag.textContent = 'Browse mode · unpaid'; planTag.className = 'tag stall'; }
+  }
+  if (killTag) {
+    if (!signedIn) { killTag.textContent = 'Standby'; killTag.className = 'tag'; }
+    else if (st.active) { killTag.textContent = 'Armed & Verified'; killTag.className = 'tag ok'; }
+    else { killTag.textContent = 'Locked until checkout'; killTag.className = 'tag stall'; }
+  }
   if (!adminOk) {
     const ownerTab = document.getElementById('tab-owner');
     if (ownerTab && !ownerTab.classList.contains('hidden')) {
@@ -1838,7 +1980,7 @@ async function loadMailbox() {
         <div style="font-size:12px;line-height:1.45;">${esc(m.row)}</div>
         <div style="font-size:10px;color:var(--muted);margin-top:3px;">${esc(m.created_at || '')} · ${esc(m.title || m.source || '')}</div>
       </div>
-    </div>`).join('') : '<p class="empty-state">Open Handl.app on your Mac with Mail running — messages appear here.</p>';
+    </div>`).join('') : (res && res.status === 402 ? lockedEmpty('Inbox') : '<p class="empty-state">Open Handl.app on your Mac with Mail running — messages appear here.</p>');
 }
 async function loadPipelineRows() {
   const res = await fetch('/pipeline');
@@ -1848,7 +1990,7 @@ async function loadPipelineRows() {
   if (!el) return;
   el.innerHTML = rows.length ? rows.map(r => `
     <tr><td colspan="3" style="font-size:12px;">${esc(r.row)}</td></tr>`).join('')
-    : '<tr><td colspan="3" class="empty-state">No pipeline rows yet. Open Handl.app so it can read your CRM windows.</td></tr>';
+    : (res.status === 402 ? '<tr><td colspan="3">' + lockedEmpty('Pipeline & Stages') + '</td></tr>' : '<tr><td colspan="3" class="empty-state">No pipeline rows yet. Open Handl.app so it can read your CRM windows.</td></tr>');
 }
 function setupRelayDrag() {
   const dock = document.getElementById('relayDock');
@@ -1894,7 +2036,7 @@ function setupNavToggle() {
   if (!toggle || !aside) return;
   toggle.addEventListener('click', () => aside.classList.toggle('open'));
 }
-window.__checkoutUrl = 'https://buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00';
+window.__checkoutUrl = '';
 window.__handlActive = null;
 // Browse-first: do not block the app with the auth modal on load.
 document.getElementById('authModal').addEventListener('click', (e) => {
@@ -2560,19 +2702,8 @@ loadTenants();
                         ans = "Email context matches: " + " | ".join(f"{m['subject']} (from {m['sender']})" for m in matches)
                     else:
                         ans = f"Checked local inbox ({len(msgs)} recent messages). No exact keyword match; {len(pending)} follow-up drafts are ready in the queue."
-                elif "login" in q or "connect" in q or "plugin" in q:
-                    ans = f"Connected systems ({len(connected)}/{len(plugins)}): {', '.join(connected) or 'None'}. All connected systems sync into the autonomous pipeline."
-                elif "disclaimer" in q or "rule" in q or "compliance" in q:
-                    ans = "Compliance Guardrail: Every proposal/estimate draft must retain mandatory site-survey and AHJ approval disclaimers before approval."
-                elif "queue" in q or "pending" in q or "stage" in q or "stuck" in q:
-                    opps = runtime.synced_opps.get(tenant, [])
-                    stalled = [f"{o['name']} ({o['opportunity_id']})" for o in opps if any("stalled" in r for r in o.get("reasons", []))]
-                    if stalled:
-                        ans = f"Stuck in Stage 4 (>14d): {', '.join(stalled)}. {len(pending)} items awaiting sign-off."
-                    else:
-                        ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue."
                 else:
-                    ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
+                    ans = relay_rule_answer(data.get("question", ""), runtime.synced_opps.get(tenant, []), len(pending), connected, len(plugins))
                 self._send_json(200, {"answer": ans})
                 return
 
@@ -3156,19 +3287,8 @@ loadTenants();
                         ans = "Email context matches: " + " | ".join(f"{m['subject']} (from {m['sender']})" for m in matches)
                     else:
                         ans = f"Checked local inbox ({len(msgs)} recent messages). No exact keyword match; {len(pending)} follow-up drafts are ready in the queue."
-                elif "login" in q or "connect" in q or "plugin" in q:
-                    ans = f"Connected systems ({len(connected)}/{len(plugins)}): {', '.join(connected) or 'None'}. All connected systems sync into the autonomous pipeline."
-                elif "disclaimer" in q or "rule" in q or "compliance" in q:
-                    ans = "Compliance Guardrail: Every proposal/estimate draft must retain mandatory site-survey and AHJ approval disclaimers before approval."
-                elif "queue" in q or "pending" in q or "stage" in q or "stuck" in q:
-                    opps = runtime.synced_opps.get(tenant, [])
-                    stalled = [f"{o['name']} ({o['opportunity_id']})" for o in opps if any("stalled" in r for r in o.get("reasons", []))]
-                    if stalled:
-                        ans = f"Stuck in Stage 4 (>14d): {', '.join(stalled)}. {len(pending)} items awaiting sign-off."
-                    else:
-                        ans = f"There are currently {len(pending)} items awaiting human sign-off in the Approval Queue."
                 else:
-                    ans = f"Handl OS is active ({len(connected)} connected plugins, {len(pending)} pending approvals). Any agentic runtime can drive /triage/csv, /queue, /integrations, and /helper/ask."
+                    ans = relay_rule_answer(data.get("question", ""), runtime.synced_opps.get(tenant, []), len(pending), connected, len(plugins))
                 self._send_json(200, {"answer": ans})
                 return
 

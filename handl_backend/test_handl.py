@@ -1015,6 +1015,43 @@ class TestStaticRoutes(HttpTestBase):
         self.assertIn("Sub active", text)
         self.assertIn("Signed out", text)
 
+    def test_index_hides_command_center_for_non_admin(self) -> None:
+        code, body, _ = self._raw_get("/")
+        text = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn("isCommandCenterAdmin", text)
+        self.assertIn("window.__isAdmin === true", text)
+        self.assertIn("id=\"planStatusTag\"", text)
+        self.assertIn("id=\"killSwitchTag\"", text)
+        self.assertIn("feedbackModal", text)
+        self.assertNotIn("prompt('QA feedback", text)
+        self.assertNotIn("buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00", text)
+
+
+class TestRelayStage4Answers(unittest.TestCase):
+    def test_stage4_question_reports_pipeline_not_approval_queue_only(self) -> None:
+        from server import relay_rule_answer
+
+        opps = [
+            {"name": "Alex Rivera", "opportunity_id": "OPP-001", "stage": "Stage 4", "reasons": ["Stage 4 stalled (18d > 14d)"]},
+        ]
+        ans = relay_rule_answer("What is stuck in Stage 4?", opps, 0, [], 0)
+        self.assertIn("Stage 4 pipeline", ans)
+        self.assertIn("Alex Rivera", ans)
+        self.assertNotIn("0 items awaiting human sign-off in the Approval Queue", ans)
+
+    def test_stage4_empty_still_reports_stage4(self) -> None:
+        from server import relay_rule_answer
+
+        ans = relay_rule_answer("What is stuck in Stage 4?", [], 0, [], 0)
+        self.assertIn("Stage 4 pipeline: 0 deals", ans)
+
+    def test_queue_question_still_reports_approval_queue(self) -> None:
+        from server import relay_rule_answer
+
+        ans = relay_rule_answer("how many pending approvals?", [], 3, [], 0)
+        self.assertIn("3 items awaiting human sign-off", ans)
+
 
 if __name__ == "__main__":
     unittest.main()
