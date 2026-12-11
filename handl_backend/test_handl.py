@@ -155,6 +155,11 @@ class HttpTestBase(TempDirMixin, unittest.TestCase):
     def url(self, path: str) -> str:
         return f"http://127.0.0.1:{self.port}{path}"
 
+    def _raw_get(self, path: str):
+        req = urllib.request.Request(self.url(path), method="GET")
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, resp.read(), resp.headers
+
     def request(self, path: str, body: dict = None, method: str = "POST", headers: dict = None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         hdrs = {"Content-Type": "application/json"}
@@ -1027,6 +1032,35 @@ class TestStaticRoutes(HttpTestBase):
         self.assertIn("feedbackModal", text)
         self.assertNotIn("prompt('QA feedback", text)
         self.assertNotIn("buy.stripe.com/28E28rg0e9hU4Eu2WT3ks00", text)
+        self.assertIn("id=\"pluginLocked\"", text)
+        self.assertIn("aside.classList.remove('open')", text)
+        self.assertIn("lockedMsg", text)
+        self.assertIn("Browse mode · Handl Pro required", text)
+
+
+class TestBrowseModeLockedUx(HttpTestBase):
+    def _login_unpaid(self, email: str) -> str:
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "")
+
+    def test_unpaid_billing_status_marks_browse_and_kill_locked(self) -> None:
+        cookie = self._login_unpaid("browse-ux@example.com")
+        code, res, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(res.get("active"))
+        self.assertIn(res.get("reason"), ("pending_payment", "pending_verification", "subscription_not_found", "unpaid_subscription", "past_due", "expired"))
+        code, page, _ = self._raw_get("/")
+        text = page.decode("utf-8") if isinstance(page, bytes) else str(page)
+        self.assertIn("function lockedEmpty", text)
+        self.assertIn("isPaywalled", text)
+
+    def test_helper_ask_unpaid_is_402_kill_switch(self) -> None:
+        cookie = self._login_unpaid("browse-relay@example.com")
+        code, body = self.request_error("/helper/ask", {"question": "What is stuck in Stage 4?"}, headers={"Cookie": cookie})
+        self.assertIn(code, (401, 402, 403))
 
 
 class TestRelayStage4Answers(unittest.TestCase):
