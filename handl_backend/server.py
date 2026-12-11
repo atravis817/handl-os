@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.2"
+HANDL_VERSION = "1.19.3"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
 _LAST_DELIVERY_ERROR = ""
 
@@ -260,10 +260,10 @@ def create_handler(runtime: HandlRuntime):
   aside { width: 224px; background: rgba(12,12,15,0.92); backdrop-filter: blur(20px) saturate(130%); -webkit-backdrop-filter: blur(20px) saturate(130%); border-right: 1px solid var(--border); padding: 16px 10px; display: flex; flex-direction: column; justify-content: space-between; }
   .logo { font-size: 18px; font-weight: 700; letter-spacing: -0.4px; padding: 0 10px 18px; display: flex; align-items: center; gap: 8px; }
   .logo-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
-  .nav-btn { width: 100%; text-align: left; background: transparent; color: var(--muted); border: none; padding: 8px 11px; border-radius: 10px; font-size: 12.5px; font-weight: 500; cursor: pointer; margin-bottom: 2px; transition: 0.15s; }
+  .nav-btn { width: 100%; text-align: left; background: transparent; color: var(--muted); border: none; padding: 9px 12px; border-radius: 10px; font-size: 14px; font-weight: 500; cursor: pointer; margin-bottom: 2px; transition: 0.15s; }
   .nav-btn:hover, .nav-btn.active { background: rgba(255,255,255,0.06); color: var(--text); }
   .nav-btn.active { border-left: 2px solid var(--accent); }
-  .kill-box { background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.22); border-radius: var(--r-md); padding: 9px 10px; font-size: 11px; }
+  .kill-box { background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.22); border-radius: var(--r-md); padding: 9px 10px; font-size: 12px; }
   .kill-box strong { color: var(--green); display: block; margin-bottom: 2px; }
   .kill-box.warn { background: rgba(245,158,11,0.10); border-color: rgba(245,158,11,0.30); }
   .kill-box.muted { background: rgba(255,255,255,0.04); border-color: var(--border); }
@@ -358,7 +358,7 @@ def create_handler(runtime: HandlRuntime):
     </div>
     <button id="signOutBtn" class="btn btn-ghost btn-sm hidden signOutRow" onclick="signOut()">Sign Out</button>
   </div>
-  <div id="versionBar" title="Handl OS build" style="margin-top:8px;padding:0 10px;font-size:10px;color:var(--muted);opacity:0.55;letter-spacing:0.3px;">v__HANDL_VERSION__</div>
+  <div id="versionBar" title="Handl OS build" style="margin-top:8px;padding:0 12px;font-size:11px;color:var(--muted);opacity:0.55;letter-spacing:0.3px;">v__HANDL_VERSION__</div>
 </aside>
 
 <main>
