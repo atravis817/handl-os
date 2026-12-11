@@ -35,8 +35,8 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.6"
-CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_28EaEX296cwtbQd9AXb3q01")
+HANDL_VERSION = "1.19.7"
+CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
 
@@ -47,6 +47,8 @@ def ct_eq(a: str, b: str) -> bool:
 
 def checkout_url_for(email: str) -> str:
     """Payment Link with the payer's email prefilled so the webhook can resolve the tenant."""
+    if not CHECKOUT_URL:
+        return ""
     sep = "&" if "?" in CHECKOUT_URL else "?"
     return f"{CHECKOUT_URL}{sep}prefilled_email={quote(email)}"
 
@@ -1853,6 +1855,7 @@ async function refreshSessionState() {
   window.__signedIn = signedIn;
   window.__isAdmin = signedIn && !!st.is_admin;
   window.__publicApiKeyMasked = st.public_api_key_masked || '';
+  if (st.checkout_url) window.__checkoutUrl = st.checkout_url;
   if (!window.__keyRevealed) window.__publicApiKey = '';
   const keyEl = document.getElementById('publicApiKey');
   if (keyEl && !window.__keyRevealed) keyEl.textContent = st.public_api_key_masked || 'Sign in to see your key';
@@ -2549,6 +2552,7 @@ loadTenants();
                     "is_admin": is_admin,
                     "public_api_key_masked": masked,
                     "public_api_key_last4": full_key[-4:] if full_key else "",
+                    "checkout_url": checkout_url_for(tenant) if tenant else "",
                 })
                 return
             if self.path == "/billing/api_key":
