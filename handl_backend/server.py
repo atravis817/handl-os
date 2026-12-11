@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.8"
+HANDL_VERSION = "1.19.9"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -390,8 +390,10 @@ def create_handler(runtime: HandlRuntime):
     main { padding: 16px; padding-top: 60px; }
     .flow, .grid { grid-template-columns: 1fr; }
     .top { flex-direction: column; align-items: flex-start; gap: 10px; }
-    .btn, .btn-sm, .nav-btn, select, input[type="number"], input[type="text"], input[type="password"], input[type="email"], .file-label, .theme-toggle { min-height: 44px; }
+    .btn, .btn-sm, .nav-btn, select, input[type="number"], input[type="text"], input[type="password"], input[type="email"], .file-label, .theme-toggle, #navToggle, #themeToggle, #micBtn, #relayBar { min-height: 44px; min-width: 44px; }
     .btn-sm { padding: 12px 14px; }
+    #relayDock { max-width: calc(100vw - 24px); bottom: 64px !important; }
+    #relayBar { bottom: 12px; }
     label:has(input[type="checkbox"]) { min-height: 44px; }
     .card { overflow-x: auto; }
     .card > table { min-width: 320px; }
@@ -752,7 +754,10 @@ def create_handler(runtime: HandlRuntime):
 
 <div id="authModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:200;">
   <div class="card" style="width:360px;box-shadow:0 24px 60px rgba(0,0,0,0.5);border-radius:20px;">
-    <h2 style="margin:0 0 6px;" id="authTitle">Sign in to Handl OS</h2>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 6px;">
+      <h2 style="margin:0;" id="authTitle">Sign in to Handl OS</h2>
+      <button type="button" class="btn btn-ghost btn-sm" id="authCloseBtn" aria-label="Close sign in">✕</button>
+    </div>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
     <form id="authForm" autocomplete="on" onsubmit="event.preventDefault();signIn();">
       <input id="loginEmail" type="email" name="email" autocomplete="username" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
@@ -876,8 +881,12 @@ function friendlyError(payload, fallback) {
   return (payload && payload.message) || fallback || 'Something went wrong. Try again.';
 }
 function lockedEmpty(feature) {
-  return '<div class="empty-state" style="text-align:left;padding:14px 8px;"><p style="margin:0 0 8px;"><strong>Handl Pro locks ' + esc(feature) + '.</strong></p><p style="margin:0 0 10px;">You are in Browse mode. Complete checkout on Account & Billing to unlock Sync & Run Pipeline, queues, Relay automation, and audit exports.</p><button class="btn btn-sm" onclick="showTab(\'account\', document.querySelectorAll(\'.nav-btn\')[9])">Open Account & Billing</button></div>';
+  return '<div class="empty-state" style="text-align:left;padding:14px 8px;"><p style="margin:0 0 8px;"><strong>Handl Pro locks ' + esc(feature) + '.</strong></p><p style="margin:0 0 10px;">You are in Browse mode. Complete checkout on Account & Billing to unlock Sync & Run Pipeline, queues, Relay automation, and audit exports.</p><button type="button" class="btn btn-sm locked-account-btn">Open Account & Billing</button></div>';
 }
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.locked-account-btn');
+  if (b) showTab('account', document.querySelectorAll('.nav-btn')[9]);
+});
 function lockedMsg(feature) {
   return 'Handl Pro locks ' + feature + '. You are in Browse mode — complete checkout on Account & Billing to unlock it.';
 }
@@ -1146,7 +1155,7 @@ function toggleRelayMic() {
   __relayRec = rec;
   rec.start();
 }
-async async function askDockRelay() {
+async function askDockRelay() {
   if (requirePaywall()) {
     const dockReply = document.getElementById('dockReply');
     if (dockReply) dockReply.textContent = lockedMsg('Relay');
@@ -1624,7 +1633,7 @@ async function analyzeVoice() {
     ${data.scorecard ? `<div class="row"><div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted);">Discovery ${data.scorecard.discovery}/10 · Clarity ${data.scorecard.clarity}/10 · Next step ${data.scorecard.next_step}/10 · Compliance ${data.scorecard.compliance}/10</div></div>` : ''}
     <div style="font-size:13px;line-height:1.5;margin-top:8px;"><strong>Development Notes:</strong> ${esc(data.notes)}<br><strong>Next Tactic:</strong> ${esc(data.tweak)}</div>`;
 }
-async async function askHelper() {
+async function askHelper() {
   const replyEl = document.getElementById('helperReply');
   if (requirePaywall()) {
     if (replyEl) replyEl.innerHTML = lockedEmpty('Relay');
@@ -2100,9 +2109,17 @@ function setupNavToggle() {
   const toggle = document.getElementById('navToggle');
   const aside = document.querySelector('aside');
   if (!toggle || !aside) return;
-  toggle.addEventListener('click', () => aside.classList.toggle('open'));
+  toggle.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const open = aside.classList.toggle('open');
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
   aside.querySelectorAll('.nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => aside.classList.remove('open'));
+    btn.addEventListener('click', () => {
+      aside.classList.remove('open');
+      toggle.setAttribute('aria-expanded', 'false');
+    });
   });
 }
 window.__checkoutUrl = '';
@@ -2110,6 +2127,15 @@ window.__handlActive = null;
 // Browse-first: do not block the app with the auth modal on load.
 document.getElementById('authModal').addEventListener('click', (e) => {
   if (e.target.id === 'authModal') e.target.classList.add('hidden');
+});
+document.getElementById('authCloseBtn')?.addEventListener('click', () => {
+  document.getElementById('authModal').classList.add('hidden');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const m = document.getElementById('authModal');
+    if (m && !m.classList.contains('hidden')) m.classList.add('hidden');
+  }
 });
 let deferredInstall = null;
 const isIosPwa = /iphone|ipad|ipod/i.test(navigator.userAgent);
@@ -2152,6 +2178,18 @@ window.addEventListener('focus', () => {
 });
 setupNavToggle();
 setupRelayDrag();
+(function applyQueryTab() {
+  try {
+    const tab = new URLSearchParams(location.search).get('tab');
+    if (!tab) return;
+    const labels = ['mission','queue','inbox','relay','pipeline','miner','voice','plugins','audit','account','owner'];
+    const idx = labels.indexOf(tab);
+    if (idx >= 0) {
+      const btn = document.querySelectorAll('.nav-btn')[idx];
+      showTab(tab, btn);
+    }
+  } catch (e) {}
+})();
 applyTheme(localStorage.getItem('handl_theme') || 'dark');
 const __relayPref = localStorage.getItem('handl_relay');
 const __narrow = window.matchMedia('(max-width: 768px)').matches;
@@ -2401,7 +2439,7 @@ refreshSessionState().then(() => {
             return "dev" if runtime.config.dev_mode else "admin"
 
         def do_GET(self) -> None:
-            if self.path == "/":
+            if self.path == "/" or self.path.startswith("/?"):
                 body = INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
