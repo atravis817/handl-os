@@ -2,7 +2,13 @@ FROM python:3.11.11-slim
 WORKDIR /app
 COPY handl_backend/ ./handl_backend/
 ENV PYTHONUNBUFFERED=1
-ENV HANDL_DATA_DIR=/root/.handl
+# HSEC-09: non-root runtime. Data lives under the app user's home so a named
+# volume can be mounted at /home/handl/.handl (migrate any old /root/.handl once).
+ENV HANDL_DATA_DIR=/home/handl/.handl
+RUN useradd --create-home --uid 1000 handl \
+    && mkdir -p /home/handl/.handl \
+    && chown -R handl:handl /home/handl/.handl /app
+USER handl
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4).status==200 else 1)"

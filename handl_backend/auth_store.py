@@ -140,6 +140,12 @@ class AuthStore:
         self._conn.commit()
         return session_id
 
+    def rotate_session(self, email: str) -> str:
+        """HSEC-11: drop prior session ids for this account and issue a fresh one."""
+        self._conn.execute("DELETE FROM sessions WHERE email = ?", (email,))
+        self._conn.commit()
+        return self.create_session(email)
+
     def get_session_email(self, session_id: str) -> str:
         row = self._conn.execute(
             "SELECT email, expires_at FROM sessions WHERE session_id = ?", (session_id,)

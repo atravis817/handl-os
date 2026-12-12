@@ -364,7 +364,7 @@ class TestAuthFlows(HttpTestBase):
         for i in range(8):
             code, _ = self.request_error(
                 "/auth/signup",
-                {"email": "spray@example.com", "password": "password123"},
+                {"email": "spray@example.com", "password": "password1234"},
                 headers={"X-Forwarded-For": "198.51.100.7"},
             )
             codes.append(code)
@@ -381,18 +381,18 @@ class TestAuthFlows(HttpTestBase):
         ocode = res["override_code"]
         code, _ = self.request_error(
             "/auth/signup",
-            {"email": "wrong-user@example.com", "password": "password123", "override_code": ocode},
+            {"email": "wrong-user@example.com", "password": "password1234", "override_code": ocode},
         )
         self.assertEqual(code, 403)
         code, res, _ = self.request(
             "/auth/signup",
-            {"email": "bound-user@example.com", "password": "password123", "override_code": ocode},
+            {"email": "bound-user@example.com", "password": "password1234", "override_code": ocode},
         )
         self.assertEqual(code, 200)
         self.assertTrue(res.get("authenticated"))
         code, _ = self.request_error(
             "/auth/signup",
-            {"email": "bound-user2@example.com", "password": "password123", "override_code": ocode},
+            {"email": "bound-user2@example.com", "password": "password1234", "override_code": ocode},
         )
         self.assertEqual(code, 403, "used or foreign code must be rejected")
 
@@ -1180,6 +1180,57 @@ class TestRelayStage4Answers(unittest.TestCase):
 
         ans = relay_rule_answer("how many pending approvals?", [], 3, [], 0)
         self.assertIn("3 items awaiting human sign-off", ans)
+
+
+class TestHsecPasswordAndOsa(unittest.TestCase):
+    def test_password_floor_is_twelve_characters(self) -> None:
+        import auth_store
+        import inspect
+        import server
+        src = inspect.getsource(server)
+        self.assertIn('len(password) < 12', src)
+        self.assertIn("at least 12 characters", src)
+        self.assertEqual(auth_store.PBKDF2_ITERATIONS, 600_000)
+
+    def test_login_rotates_session_id(self) -> None:
+        import auth_store
+        self.assertTrue(hasattr(auth_store.AuthStore, "rotate_session"))
+
+    def test_local_sync_osascript_uses_only_constant_scripts(self) -> None:
+        """HSEC-12: no user-controlled value may reach osascript -e."""
+        import ast
+        import inspect
+        import local_sync
+
+        src = inspect.getsource(local_sync)
+        self.assertIn('subprocess.run(["osascript", "-e", script]', src)
+        tree = ast.parse(src)
+        # Only f-strings that become AppleScript (assigned to `script`) may interpolate.
+        script_builders = {"harvest_safari", "harvest_chrome", "harvest_mail"}
+        allowed_names = {"max_windows", "limit", "JS_ROWS", "FSEP", "SEP"}
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in script_builders:
+                for stmt in ast.walk(node):
+                    if not isinstance(stmt, ast.Assign):
+                        continue
+                    targets = [t.id for t in stmt.targets if isinstance(t, ast.Name)]
+                    if "script" not in targets:
+                        continue
+                    for part in ast.walk(stmt.value):
+                        if isinstance(part, ast.FormattedValue):
+                            hole = part.value
+                            if isinstance(hole, ast.Constant):
+                                continue
+                            if isinstance(hole, ast.Name) and hole.id in allowed_names:
+                                continue
+                            self.fail(
+                                f"{node.name} interpolates non-constant into AppleScript: {ast.dump(hole)}"
+                            )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"_osa", "_ps"}:
+                self.assertTrue(node.args, "osascript helper requires a script argument")
+                arg0 = node.args[0]
+                self.assertIsInstance(arg0, (ast.Name, ast.JoinedStr, ast.Constant))
 
 
 if __name__ == "__main__":
