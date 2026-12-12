@@ -1,5 +1,6 @@
 """Minimalist headless REST API for Handl (decoupled for custom frontend masking)."""
 
+import base64
 import hashlib
 import hmac
 import json
@@ -35,7 +36,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.20.0"
+HANDL_VERSION = "1.21.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -2237,15 +2238,26 @@ refreshSessionState().then(() => {
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Permissions-Policy", "camera=(), geolocation=()")
+            nonce = getattr(self, "_csp_nonce", "") or ""
+            if nonce:
+                script_src = f"script-src 'self' 'nonce-{nonce}'"
+            else:
+                script_src = "script-src 'self'"
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
                 "base-uri 'none'; object-src 'none'; form-action 'self'",
             )
             if runtime.config.secure_cookies:
                 self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
             super().end_headers()
+
+        def _html_with_nonce(self, html: str) -> bytes:
+            nonce = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
+            self._csp_nonce = nonce
+            tagged = html.replace("<script>", f'<script nonce="{nonce}">')
+            return tagged.encode("utf-8")
 
         def _origin_allowed(self) -> bool:
             if self.headers.get("Sec-Fetch-Site", "") == "cross-site":
@@ -2485,7 +2497,7 @@ refreshSessionState().then(() => {
 
         def do_GET(self) -> None:
             if self.path == "/" or self.path.startswith("/?"):
-                body = INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).encode("utf-8")
+                body = self._html_with_nonce(INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -2588,7 +2600,7 @@ refreshSessionState().then(() => {
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     return
-                owner_html = """<!DOCTYPE html>
+                owner_html = self._html_with_nonce("""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <title>Handl — Owner Command Center</title>
 <style>
@@ -2652,7 +2664,7 @@ async function setEnt(tenant_id, active, reason){
   loadTenants();
 }
 loadTenants();
-</script></body></html>""".encode("utf-8")
+</script></body></html>""")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(owner_html)))
