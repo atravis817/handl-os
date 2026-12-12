@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from auth_store import data_dir
+from token_seal import seal, unseal
 
 USER_AGENT = "HandlOS/1.0"
 
@@ -107,7 +108,7 @@ class OAuthStore:
     def set_app_credentials(self, provider: str, client_id: str, client_secret: str = "") -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO oauth_apps (provider, client_id, client_secret) VALUES (?, ?, ?)",
-            (provider, client_id, client_secret),
+            (provider, client_id, seal(client_secret) if client_secret else ""),
         )
         self._conn.commit()
 
@@ -119,7 +120,8 @@ class OAuthStore:
             "SELECT client_id, client_secret FROM oauth_apps WHERE provider = ?", (provider,)
         ).fetchone()
         if row and row[0]:
-            return {"client_id": row[0], "client_secret": row[1] or csec}
+            stored_secret = unseal(row[1]) if row[1] else ""
+            return {"client_id": row[0], "client_secret": stored_secret or csec}
         return {"client_id": cid, "client_secret": csec}
 
     def save_pending(self, state: str, payload: Dict[str, str]) -> None:
@@ -136,12 +138,12 @@ class OAuthStore:
             (
                 tok.provider,
                 tok.tenant_id.strip().lower(),
-                tok.access_token,
-                tok.refresh_token,
+                seal(tok.access_token),
+                seal(tok.refresh_token),
                 tok.expires_at,
                 tok.scope,
                 tok.status,
-                json.dumps(tok.raw or {}),
+                seal(json.dumps(tok.raw or {})),
             ),
         )
         self._conn.commit()
@@ -154,10 +156,12 @@ class OAuthStore:
         if not row:
             return None
         try:
-            raw = json.loads(row[7] or "{}")
-        except json.JSONDecodeError:
+            raw = json.loads(unseal(row[7]) or "{}")
+        except (json.JSONDecodeError, ValueError):
             raw = {}
-        return OAuthToken(row[0], row[1], row[2], row[3], row[4] or 0.0, row[5] or "", row[6] or "connected", raw)
+        return OAuthToken(
+            row[0], row[1], unseal(row[2]), unseal(row[3]), row[4] or 0.0, row[5] or "", row[6] or "connected", raw
+        )
 
     def list_tokens(self, tenant_id: str) -> List[OAuthToken]:
         rows = self._conn.execute(
@@ -167,10 +171,12 @@ class OAuthStore:
         out = []
         for row in rows:
             try:
-                raw = json.loads(row[7] or "{}")
-            except json.JSONDecodeError:
+                raw = json.loads(unseal(row[7]) or "{}")
+            except (json.JSONDecodeError, ValueError):
                 raw = {}
-            out.append(OAuthToken(row[0], row[1], row[2], row[3], row[4] or 0.0, row[5] or "", row[6] or "connected", raw))
+            out.append(
+                OAuthToken(row[0], row[1], unseal(row[2]), unseal(row[3]), row[4] or 0.0, row[5] or "", row[6] or "connected", raw)
+            )
         return out
 
     def disconnect(self, provider: str, tenant_id: str) -> bool:
