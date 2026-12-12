@@ -1,0 +1,11 @@
+name: security
+on: [push, pull_request]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: python3 handl_backend/test_handl.py
+      - run: pip install bandit pip-audit && bandit -q -r handl_backend -x handl_backend/test_handl.py -ll

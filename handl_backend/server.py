@@ -110,10 +110,18 @@ class HandlConfig:
         allowed_origin: str = "",
         dev_mode: bool = False,
         allow_mail_intake: bool = False,
+        override_code: str = "",
+        trusted_proxies: int = 1,
+        allow_token_password: bool = False,
     ) -> None:
         self.admin_token = admin_token
         self.admin_email = admin_email
-        self.admin_password = admin_password or admin_token
+        # HSEC-02: the admin token no longer doubles as the admin password unless explicitly allowed.
+        self.allow_token_password = allow_token_password
+        self.admin_password = admin_password or (admin_token if allow_token_password else "")
+        # HSEC-02: static signup/apply override code is its own secret; empty disables it.
+        self.override_code = override_code
+        self.trusted_proxies = max(0, int(trusted_proxies))
         self.agent_key = agent_key
         self.stripe_webhook_secret = stripe_webhook_secret
         self.session_secret = session_secret
@@ -133,6 +141,9 @@ class HandlConfig:
             allowed_origin=os.environ.get("HANDL_ALLOWED_ORIGIN", ""),
             dev_mode=os.environ.get("HANDL_DEV_MODE", "") == "1",
             allow_mail_intake=os.environ.get("HANDL_ALLOW_MAIL_INTAKE", "") == "1",
+            override_code=os.environ.get("HANDL_OVERRIDE_CODE", ""),
+            trusted_proxies=int(os.environ.get("HANDL_TRUSTED_PROXIES", "1") or 1),
+            allow_token_password=os.environ.get("HANDL_ALLOW_TOKEN_AS_PASSWORD", "") == "1",
         )
 
     def validate(self) -> None:
@@ -146,6 +157,10 @@ class HandlConfig:
             raise SystemExit(
                 "Refusing to start: missing or default secret(s): " + ", ".join(missing)
             )
+        if self.admin_email.strip().lower() == "admin@handl.os":
+            print("WARNING: HANDL_ADMIN_EMAIL is the default admin@handl.os - set a private address.")
+        if not self.admin_password:
+            print("WARNING: HANDL_ADMIN_PASSWORD is not set - admin login is disabled.")
         if self.dev_mode:
             print("WARNING: HANDL_DEV_MODE=1 - verification codes are returned to clients. Never run this in production.")
 
@@ -178,6 +193,10 @@ class HandlRuntime:
         self.db_path = db_path
         self.kill_switch = EntitlementKillSwitch(db_path=db_path)
         self.auth = AuthStore(db_path=db_path)
+        # HSEC-01: the admin identity is config-only; remove any self-registered account squatting on it.
+        _adm = (self.config.admin_email or "").strip().lower()
+        if _adm and self.auth.get_user(_adm) is not None:
+            self.auth.delete_user(_adm)
         self.model = DefaultTemplateAdapter()
         self.model_config: Dict[str, Dict[str, str]] = {}
         self.queue = ApprovalQueue(db_path=db_path)
@@ -1167,7 +1186,7 @@ async function askDockRelay() {
   const data = await readJson(res);
   relayReply(res, data, document.getElementById('dockReply'), false);
 }
-let inAppAdmTok = localStorage.getItem('handl_admin_tok') || '';
+let inAppAdmTok = sessionStorage.getItem('handl_admin_tok') || '';
 function isCommandCenterAdmin() {
   return window.__signedIn === true && window.__isAdmin === true;
 }
@@ -1192,7 +1211,7 @@ async function inAppAdminLogin() {
   const d = await readJson(r);
   if (!r.ok) { toast(friendlyError(d, 'Invalid admin credentials.'), true); return; }
   inAppAdmTok = d.token;
-  localStorage.setItem('handl_admin_tok', inAppAdmTok);
+  sessionStorage.setItem('handl_admin_tok', inAppAdmTok);
   updateAdminPanels();
   loadInAppTenants();
 }
@@ -1677,7 +1696,7 @@ async function signIn() {
   if (!r.ok) { toast(friendlyError(d, 'Could not sign in.'), true); return; }
   localStorage.setItem('handl_user', email);
   if (d.admin_token) {
-    localStorage.setItem('handl_admin_tok', d.admin_token);
+    sessionStorage.setItem('handl_admin_tok', d.admin_token);
     inAppAdmTok = d.admin_token;
     document.getElementById('navOwnerBtn')?.classList.remove('hidden');
     document.getElementById('acctOwnerBtn')?.classList.remove('hidden');
@@ -1805,7 +1824,7 @@ async function signUp() {
   }
   localStorage.setItem('handl_user', email);
   if (d.admin_token) {
-    localStorage.setItem('handl_admin_tok', d.admin_token);
+    sessionStorage.setItem('handl_admin_tok', d.admin_token);
     inAppAdmTok = d.admin_token;
     document.getElementById('navOwnerBtn')?.classList.remove('hidden');
     document.getElementById('acctOwnerBtn')?.classList.remove('hidden');
@@ -1835,7 +1854,7 @@ async function verifyEmail() {
 async function signOut() {
   await fetch('/auth/logout', { method: 'POST' });
   localStorage.removeItem('handl_user');
-  localStorage.removeItem('handl_admin_tok');
+  localStorage.removeItem('handl_admin_tok'); sessionStorage.removeItem('handl_admin_tok');
   localStorage.removeItem('handl_admin_token');
   inAppAdmTok = '';
   window.__signedIn = false;
@@ -2212,7 +2231,25 @@ refreshSessionState().then(() => {
         def version_string(self) -> str:
             return "Handl"
 
+        def end_headers(self) -> None:
+            # HSEC-05: baseline security headers on every response.
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy", "camera=(), geolocation=()")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'none'; object-src 'none'; form-action 'self'",
+            )
+            if runtime.config.secure_cookies:
+                self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            super().end_headers()
+
         def _origin_allowed(self) -> bool:
+            if self.headers.get("Sec-Fetch-Site", "") == "cross-site":
+                return False
             origin = self.headers.get("Origin", "")
             if not origin:
                 return True
@@ -2223,8 +2260,9 @@ refreshSessionState().then(() => {
             body = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Access-Control-Allow-Origin", runtime.config.allowed_origin)
-            self.send_header("Access-Control-Allow-Headers", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             if extra_headers:
                 for k, v in extra_headers.items():
@@ -2246,15 +2284,18 @@ refreshSessionState().then(() => {
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", runtime.config.allowed_origin)
-            self.send_header("Access-Control-Allow-Headers", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.end_headers()
 
         MAX_BODY_BYTES = 2 * 1024 * 1024
 
         def _read_json(self) -> Dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length > self.MAX_BODY_BYTES:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                raise ValueError("invalid_json")
+            if length < 0 or length > self.MAX_BODY_BYTES:
                 raise ValueError("body_too_large")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
@@ -2264,9 +2305,13 @@ refreshSessionState().then(() => {
                 raise ValueError("invalid_json")
 
         def _client_key(self) -> str:
+            # HSEC-04: count hops from the right; the leftmost entries are client-controlled.
             forwarded = self.headers.get("X-Forwarded-For", "")
-            if forwarded:
-                return forwarded.split(",")[0].strip()
+            hops = runtime.config.trusted_proxies
+            if forwarded and hops > 0:
+                parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+                if parts:
+                    return parts[max(0, len(parts) - hops)]
             return self.client_address[0] if self.client_address else "unknown"
 
         def _cookie_value(self, name: str) -> str:
@@ -2570,7 +2615,7 @@ refreshSessionState().then(() => {
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function maskEmail(v){const s=String(v==null?'':v);const at=s.indexOf('@');if(at<=0)return s;return s.slice(0,1)+'•••••'+s.slice(at);}
 function showMsg(text, isErr){const m=document.getElementById('msg');m.style.display='block';m.style.background=isErr?'rgba(239,68,68,0.12)':'rgba(16,185,129,0.12)';m.style.color=isErr?'#ef4444':'#10b981';m.textContent=text;}
-let adminTok = localStorage.getItem('handl_admin_tok') || '';
+let adminTok = sessionStorage.getItem('handl_admin_tok') || '';
 function hdrs(){ return adminTok?{'Content-Type':'application/json','Authorization':'Bearer '+adminTok}:{'Content-Type':'application/json'}; }
 async function adminLogin(){
   const email=document.getElementById('admEmail').value.trim();
@@ -2579,7 +2624,7 @@ async function adminLogin(){
   const d=await r.json().catch(()=>({}));
   if(!r.ok){showMsg(d.message||'Invalid admin credentials.',true);return;}
   adminTok=d.token;
-  localStorage.setItem('handl_admin_tok', adminTok);
+  sessionStorage.setItem('handl_admin_tok', adminTok);
   showMsg('Signed in as admin.',false);
   loadTenants();
 }
@@ -2953,6 +2998,9 @@ loadTenants();
                 if not email or "@" not in email or "." not in email.split("@")[-1]:
                     self._send_json(400, {"error": "invalid_email", "message": "Enter a valid work email."})
                     return
+                if email == runtime.config.admin_email.strip().lower():
+                    self._send_json(403, {"error": "reserved_email", "message": "That email address is reserved."})
+                    return
                 if len(password) < 8:
                     self._send_json(400, {"error": "weak_password", "message": "Password must be at least 8 characters."})
                     return
@@ -2966,7 +3014,7 @@ loadTenants();
                     return
                 entry = runtime.override_codes.get(override_code)
                 bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == email
-                is_override = bool(override_code and ct_eq(override_code, runtime.config.admin_token)) or bound_ok
+                is_override = bool(override_code and runtime.config.override_code and ct_eq(override_code, runtime.config.override_code)) or bound_ok
                 if override_code and not is_override:
                     self._send_json(403, {"error": "invalid_override_code", "message": "That override code is not valid."})
                     return
@@ -3057,7 +3105,7 @@ loadTenants();
                     return
                 entry = runtime.override_codes.get(code)
                 bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == tenant.lower()
-                is_override = bool(ct_eq(code, runtime.config.admin_token)) or bound_ok
+                is_override = bool(runtime.config.override_code and ct_eq(code, runtime.config.override_code)) or bound_ok
                 if not is_override:
                     self._send_json(403, {"error": "invalid_override_code", "message": "That override code is not valid."})
                     return
@@ -3096,6 +3144,9 @@ loadTenants();
                     and ct_eq(email, runtime.config.admin_email.lower())
                     and ct_eq(password, runtime.config.admin_password)
                 )
+                if not is_admin_login and email == runtime.config.admin_email.strip().lower():
+                    self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
+                    return
                 if is_admin_login or runtime.auth.get_user(email) is not None:
                     runtime.kill_switch.issue_api_key(email)
                 if not is_admin_login and not runtime.auth.verify_login(email, password):
@@ -3141,7 +3192,13 @@ loadTenants();
                 return
 
             if self.path == "/billing/webhook":
-                length = int(self.headers.get("Content-Length", "0"))
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    length = -1
+                if length < 0 or length > self.MAX_BODY_BYTES:
+                    self._send_json(413, {"error": "body_too_large"})
+                    return
                 raw_bytes = self.rfile.read(length) if length > 0 else b"{}"
                 if not runtime.config.stripe_webhook_secret:
                     self._send_json(503, {"error": "webhook_not_configured", "message": "Set HANDL_STRIPE_WEBHOOK_SECRET to accept billing events."})
@@ -3171,6 +3228,16 @@ loadTenants();
                 except ValueError:
                     self._send_json(400, {"error": "invalid_json"})
                     return
+                event_id = str(data.get("id") or "")
+                if event_id:
+                    seen = runtime.__dict__.setdefault("_seen_webhook_events", {})
+                    now_ts = time.time()
+                    for k in [k for k, t in seen.items() if now_ts - t > 86400]:
+                        del seen[k]
+                    if event_id in seen:
+                        self._send_json(200, {"received": True, "duplicate": True})
+                        return
+                    seen[event_id] = now_ts
                 event_type = data.get("type", "")
                 if event_type.startswith("v1."):
                     event_type = event_type[3:]
@@ -3768,12 +3835,25 @@ loadTenants();
     return HandlHandler
 
 
+def harden_data_dir() -> None:
+    """HSEC-07: owner-only permissions on the data dir and the files in it (tokens, sessions, DBs)."""
+    try:
+        d = data_dir()
+        os.chmod(d, 0o700)
+        for f in d.iterdir():
+            if f.is_file():
+                os.chmod(f, 0o600)
+    except OSError:
+        pass
+
+
 def run_server(host: str = "", port: int = 0) -> None:
-    bind_host = host or os.environ.get("HOST", "0.0.0.0")
+    bind_host = host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
     bind_port = port or int(os.environ.get("PORT", "8080"))
     config = HandlConfig.from_env()
     config.validate()
     data_dir().mkdir(parents=True, exist_ok=True)
+    harden_data_dir()
     runtime = HandlRuntime(config=config)
     schedule_daily_backup()
     server = HTTPServer((bind_host, bind_port), create_handler(runtime))

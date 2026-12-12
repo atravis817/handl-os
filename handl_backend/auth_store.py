@@ -9,7 +9,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
-PBKDF2_ITERATIONS = 260_000
+PBKDF2_ITERATIONS = 600_000
+LEGACY_PBKDF2_ITERATIONS = 260_000
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 VERIFY_TTL_SECONDS = 15 * 60
 VERIFY_MAX_ATTEMPTS = 5
@@ -22,19 +23,35 @@ def data_dir() -> Path:
 
 
 def hash_secret(value: str, salt: bytes = None, iterations: int = PBKDF2_ITERATIONS) -> str:
+    """Versioned format: pbkdf2$<iterations>$<salt hex>$<digest hex>."""
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", value.encode("utf-8"), salt, iterations)
-    return salt.hex() + "$" + digest.hex()
+    return f"pbkdf2${iterations}${salt.hex()}${digest.hex()}"
+
+
+def _parse_hash(stored: str):
+    parts = stored.split("$")
+    if len(parts) == 4 and parts[0] == "pbkdf2":
+        return int(parts[1]), bytes.fromhex(parts[2]), parts[3]
+    if len(parts) == 2:  # legacy salt$digest
+        return LEGACY_PBKDF2_ITERATIONS, bytes.fromhex(parts[0]), parts[1]
+    raise ValueError("bad hash")
 
 
 def verify_secret(value: str, stored: str) -> bool:
     try:
-        salt_hex, digest_hex = stored.split("$", 1)
-        salt = bytes.fromhex(salt_hex)
+        iterations, salt, digest_hex = _parse_hash(stored)
     except (ValueError, AttributeError):
         return False
-    digest = hashlib.pbkdf2_hmac("sha256", value.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    digest = hashlib.pbkdf2_hmac("sha256", value.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(digest.hex(), digest_hex)
+
+
+def needs_rehash(stored: str) -> bool:
+    try:
+        return _parse_hash(stored)[0] < PBKDF2_ITERATIONS
+    except (ValueError, AttributeError):
+        return False
 
 
 class AuthStore:
@@ -94,7 +111,13 @@ class AuthStore:
                 AuthStore._TIMING_DUMMY = hash_secret("timing-equalizer")
             verify_secret(password, AuthStore._TIMING_DUMMY)
             return False
-        return verify_secret(password, stored)
+        ok = verify_secret(password, stored)
+        if ok and needs_rehash(stored):
+            self._conn.execute(
+                "UPDATE users SET password_hash = ? WHERE email = ?", (hash_secret(password), email)
+            )
+            self._conn.commit()
+        return ok
 
     def set_password(self, email: str, password: str) -> None:
         """Create or replace a user's password (owner reset path)."""

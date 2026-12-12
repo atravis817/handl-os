@@ -25,6 +25,7 @@ OPP-003,Samira Patel,Stage 2,3,,0
 """
 
 ADMIN_TOKEN = "test-admin-token-123"
+OVERRIDE_CODE = "test-override-code-456"
 SESSION_SECRET = "test-session-secret-456"
 STRIPE_SECRET = "whsec_test_789"
 
@@ -135,6 +136,7 @@ class HttpTestBase(TempDirMixin, unittest.TestCase):
             admin_token=ADMIN_TOKEN,
             admin_email="admin@handl.os",
             admin_password="admin-pass-123",
+            override_code=OVERRIDE_CODE,
             stripe_webhook_secret=STRIPE_SECRET,
             session_secret=SESSION_SECRET,
             allowed_origin="http://localhost:9999",
@@ -255,7 +257,7 @@ class TestAuthFlows(HttpTestBase):
         self.assertEqual(code, 403)
         code, body, _ = self.request(
             "/auth/apply_override",
-            {"override_code": ADMIN_TOKEN},
+            {"override_code": OVERRIDE_CODE},
             headers={"Cookie": cookie},
         )
         self.assertEqual(code, 200)
@@ -297,7 +299,7 @@ class TestAuthFlows(HttpTestBase):
     def test_valid_override_code_activates_immediately(self) -> None:
         code, res, hdrs = self.request(
             "/auth/signup",
-            {"email": "vip@example.com", "password": "supersecret1", "override_code": ADMIN_TOKEN},
+            {"email": "vip@example.com", "password": "supersecret1", "override_code": OVERRIDE_CODE},
         )
         self.assertEqual(code, 200)
         self.assertTrue(res["authenticated"])
@@ -664,6 +666,81 @@ class TestAuthFlows(HttpTestBase):
         dest = backup.run_backup(db_path=os.path.join(self._tmp, "http.db"), backup_dir=os.path.join(self._tmp, "backups-perm"))
         mode = os.stat(dest).st_mode & 0o777
         self.assertEqual(mode, 0o600)
+
+
+class TestHardening(HttpTestBase):
+    """Regression tests for HSEC-01/02/04/05/10."""
+
+    def test_admin_email_cannot_be_registered(self) -> None:
+        code, body = self.request_error(
+            "/auth/signup", {"email": "admin@handl.os", "password": "supersecret1"}
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "reserved_email")
+        code, _ = self.request_error("/auth/login", {"email": "admin@handl.os", "password": "supersecret1"})
+        self.assertEqual(code, 401)
+
+    def test_owner_page_requires_admin_session(self) -> None:
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
+        conn.request("GET", "/owner")
+        resp = conn.getresponse()
+        resp.read()
+        self.assertEqual(resp.status, 302)
+
+    def test_admin_token_is_not_the_override_or_password(self) -> None:
+        code, _ = self.request_error(
+            "/auth/signup",
+            {"email": "tok-user@example.com", "password": "supersecret1", "override_code": ADMIN_TOKEN},
+        )
+        self.assertEqual(code, 403)
+        code, _ = self.request_error("/admin/login", {"email": "admin@handl.os", "password": ADMIN_TOKEN})
+        self.assertEqual(code, 401)
+
+    def test_empty_admin_password_never_logs_in(self) -> None:
+        from server import HandlConfig
+        cfg = HandlConfig(admin_token=ADMIN_TOKEN, session_secret=SESSION_SECRET)
+        self.assertEqual(cfg.admin_password, "")
+        cfg2 = HandlConfig(admin_token=ADMIN_TOKEN, session_secret=SESSION_SECRET, allow_token_password=True)
+        self.assertEqual(cfg2.admin_password, ADMIN_TOKEN)
+
+    def test_security_headers_present(self) -> None:
+        _, _, hdrs = self._raw_get("/health")
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+        self.assertIn("frame-ancestors 'none'", hdrs.get("Content-Security-Policy", ""))
+        self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+
+    def test_cross_site_post_rejected(self) -> None:
+        code, _ = self.request_error(
+            "/auth/login", {"email": "a@b.co", "password": "x"}, headers={"Sec-Fetch-Site": "cross-site"}
+        )
+        self.assertEqual(code, 403)
+
+    def test_spoofed_xff_does_not_bypass_ip_rate_limit(self) -> None:
+        statuses = []
+        for i in range(8):
+            code, _ = self.request_error(
+                "/admin/login",
+                {"email": "admin@handl.os", "password": "wrong"},
+                headers={"X-Forwarded-For": f"10.0.0.{i}, 203.0.113.9"},
+            )
+            statuses.append(code)
+        self.assertIn(429, statuses)
+
+    def test_webhook_rejects_bad_content_length(self) -> None:
+        code, _ = self.request_error(
+            "/billing/webhook", {"x": 1}, headers={"Content-Length": "-5"}
+        )
+        self.assertIn(code, (400, 413))
+
+    def test_startup_purges_squatted_admin_account(self) -> None:
+        from server import HandlConfig, HandlRuntime
+        db = os.path.join(self._tmp, "squat.db")
+        from auth_store import AuthStore
+        AuthStore(db_path=db).create_user("admin@handl.os", "attacker-pass-1")
+        rt = HandlRuntime(config=HandlConfig(admin_token=ADMIN_TOKEN, session_secret=SESSION_SECRET), db_path=db)
+        self.assertIsNone(rt.auth.get_user("admin@handl.os"))
 
 
 class TestAdminAuthz(HttpTestBase):
