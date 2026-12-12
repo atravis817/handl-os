@@ -103,7 +103,18 @@ _Scope: this repo only (`handl_backend/`, `extension/`, `Dockerfile`, `Procfile`
 **Suite:** `python3 -m unittest discover -s handl_backend` → 86 tests, OK.
 
 **Still required before / after Railway deploy (owner):**
-1. Set `HANDL_ADMIN_PASSWORD`, private `HANDL_ADMIN_EMAIL`, rotate `HANDL_ADMIN_TOKEN` and `HANDL_SESSION_SECRET`.
-2. Rotate the Google OAuth client secret (treat the file copy as compromised).
-3. Confirm `HANDL_DEV_MODE` unset; migrate the Docker volume path if you use Docker.
-4. After deploy, record receipts: `/owner` 302 signed out, admin signup 403, headers present.
+1. Set `HANDL_ADMIN_PASSWORD`, private `HANDL_ADMIN_EMAIL`, rotate `HANDL_ADMIN_TOKEN` and `HANDL_SESSION_SECRET`. **Done 2026-12-11 (v1.20.0).**
+2. Rotate the Google OAuth client secret (treat the file copy as compromised). **Owner deferred 2026-12-11.**
+3. Confirm `HANDL_DEV_MODE` unset; migrate the Docker volume path if you use Docker. **Dev mode unset; volume still `/root/.handl`.**
+4. After deploy, record receipts: `/owner` 302 signed out, admin signup 403, headers present. **Done v1.20.0 + v1.21.0.**
+
+## 9. A- track (2026-12-11 third pass, v1.21.0)
+
+| ID | Status | What changed |
+|---|---|---|
+| HSEC-07 | Fixed in source + live | `token_seal.py` encrypt-then-MAC seals OAuth access/refresh tokens, raw payloads, and stored client secrets at rest (`seal1:`). Legacy plaintext rows still load; new writes are sealed. Key from `HANDL_TOKEN_KEY` or `HANDL_SESSION_SECRET`. |
+| HSEC-05 scripts | Fixed in source + live | Per-response CSP script nonces; `script-src` no longer includes `'unsafe-inline'`. `style-src` keeps `'unsafe-inline'` because of many inline `style=` attributes. |
+| Google OAuth secret | Owner deferred | Still treat as exposed until rotated in Google Cloud. |
+
+**Suite:** `python3 -m unittest discover -s handl_backend` → 89 tests, OK.
+**Live (v1.21.0):** `script-src 'self' 'nonce-…'` on `/`; index scripts nonced (0 bare `<script>`); admin API 200 with rotated bearer.
