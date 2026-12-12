@@ -3,8 +3,16 @@
   "name": "Handl Sync",
   "version": "1.2.0",
   "description": "Live-capture open CRM and mail tabs into Handl. No CSV, no API keys.",
-  "permissions": ["activeTab", "scripting", "storage", "alarms", "tabs"],
-  "host_permissions": ["https://handl-os-production.up.railway.app/*"],
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "alarms",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://handl-os-production.up.railway.app/*"
+  ],
   "action": {
     "default_title": "Sync this window to Handl now"
   },
@@ -13,8 +21,24 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "https://*.salesforce.com/*",
+        "https://*.force.com/*",
+        "https://*.hubspot.com/*",
+        "https://*.servicetitan.com/*",
+        "https://*.jobnimbus.com/*",
+        "https://*.roofr.com/*",
+        "https://*.pipedrive.com/*",
+        "https://*.close.com/*",
+        "https://*.zoho.com/*",
+        "https://*.dynamics.com/*",
+        "https://outlook.office.com/*",
+        "https://outlook.live.com/*",
+        "https://mail.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]
