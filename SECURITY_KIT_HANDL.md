@@ -3,7 +3,7 @@
 _Prepared 2026-12-11 by Head of Security. Adapted from the MatchLatch handoff format; everything MatchLatch-specific (Supabase, Vercel preview, Neon, Slice/R-packet IDs, pilot expiry) is dropped._
 _Scope: this repo only (`handl_backend/`, `extension/`, `Dockerfile`, `Procfile`, `tools/`, `oauth-apps/`, git history)._
 
-> **Status: HOLD (remediation applied in source, 2026-12-11; 83/83 unit tests pass; not deployed, no runtime receipts).** Source-only review plus the existing unit suite (73 tests, all passing). No live probes, no scanners installed, no exploit payloads, no code changed. Nothing here is a deployment clearance.
+> **Status: HOLD (source remediations through HSEC-12 applied, 2026-12-11 follow-up; 86/86 unit tests pass; not deployed, no runtime receipts).** Source-only review plus the unit suite. No live probes, no scanners installed, no exploit payloads. Nothing here is a deployment clearance.
 
 ## 1. Principles carried over
 1. Non-destructive and source-first. No live probes against `handl-os-production.up.railway.app` without owner sign-off.
@@ -88,3 +88,22 @@ _Scope: this repo only (`handl_backend/`, `extension/`, `Dockerfile`, `Procfile`
 - HSEC-10 now fixed: Stripe event IDs are de-duplicated (in memory, 24 h).
 - HSEC-13 partly fixed: `SECURITY.md` and `.github/workflows/security.yml` (tests, bandit) added.
 - Not doable from this environment: setting Railway variables and rotating the Google secret (no Railway CLI or credentials here).
+
+## 8. Follow-up remediation (2026-12-11 second pass)
+
+| ID | Status | What changed |
+|---|---|---|
+| HSEC-09 | Fixed in source | Dockerfile now runs as non-root user `handl` (uid 1000) with `HANDL_DATA_DIR=/home/handl/.handl`. **Deploy note:** migrate any existing `/root/.handl` volume once to `/home/handl/.handl`. |
+| HSEC-11 | Fixed in source | Password minimum length is 12 (signup, admin set_password, client check). `AuthStore.rotate_session` drops prior session ids and issues a fresh one on login. PBKDF2 remains 600k with rehash-on-login. |
+| HSEC-12 | Fixed in source | Regression test `TestHsecPasswordAndOsa` asserts AppleScript builders interpolate only module constants and int limits. |
+| HSEC-07 | Still open | OAuth tokens remain plaintext at rest. Rotate the Google client secret. |
+| HSEC-05 | Still open (known) | CSP allows `script-src 'unsafe-inline'` / `style-src 'unsafe-inline'` because the UI is one inline page. Nonce CSP is future work. |
+| HSEC-13 | Still open | No `pip-audit` / bandit run in this pass beyond the workflow file that exists. |
+
+**Suite:** `python3 -m unittest discover -s handl_backend` → 86 tests, OK.
+
+**Still required before / after Railway deploy (owner):**
+1. Set `HANDL_ADMIN_PASSWORD`, private `HANDL_ADMIN_EMAIL`, rotate `HANDL_ADMIN_TOKEN` and `HANDL_SESSION_SECRET`.
+2. Rotate the Google OAuth client secret (treat the file copy as compromised).
+3. Confirm `HANDL_DEV_MODE` unset; migrate the Docker volume path if you use Docker.
+4. After deploy, record receipts: `/owner` 302 signed out, admin signup 403, headers present.

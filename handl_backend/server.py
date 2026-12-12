@@ -35,7 +35,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.19.9"
+HANDL_VERSION = "1.20.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -1815,7 +1815,7 @@ async function signUp() {
   const email = document.getElementById('loginEmail').value.trim();
   const password = document.getElementById('loginPass').value;
   if (!email) { toast('Enter your work email to sign up.', true); return; }
-  if (password.length < 8) { toast('Choose a password of at least 8 characters.', true); return; }
+  if (password.length < 12) { toast('Choose a password of at least 12 characters.', true); return; }
   const r = await fetch('/auth/signup', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, password}) });
   const d = await readJson(r);
   if (!r.ok) {
@@ -3001,8 +3001,8 @@ loadTenants();
                 if email == runtime.config.admin_email.strip().lower():
                     self._send_json(403, {"error": "reserved_email", "message": "That email address is reserved."})
                     return
-                if len(password) < 8:
-                    self._send_json(400, {"error": "weak_password", "message": "Password must be at least 8 characters."})
+                if len(password) < 12:
+                    self._send_json(400, {"error": "weak_password", "message": "Password must be at least 12 characters."})
                     return
                 if not runtime.rate.allow(f"signup:{email}", 5, 3600) or not runtime.rate.allow(
                     f"signup-ip:{self._client_key()}", 30, 3600
@@ -3156,7 +3156,7 @@ loadTenants();
                     runtime.kill_switch.set_status(email, True, plan="pro", reason="admin")
                 st = runtime.kill_switch.check(email)
                 runtime.queue._log(email, email, "USER_LOGIN")
-                session_id = runtime.auth.create_session(email)
+                session_id = runtime.auth.rotate_session(email)
                 payload = {
                     "authenticated": True,
                     "email": email,
@@ -3373,8 +3373,8 @@ loadTenants();
                 data = self._read_json()
                 email = (data.get("email") or "").strip().lower()
                 password = data.get("password") or ""
-                if not email or len(password) < 8:
-                    self._send_json(400, {"error": "invalid_request", "message": "email and a password of 8+ characters are required."})
+                if not email or len(password) < 12:
+                    self._send_json(400, {"error": "invalid_request", "message": "email and a password of 12+ characters are required."})
                     return
                 runtime.auth.set_password(email, password)
                 runtime.queue._log("admin", email, "PASSWORD_RESET")
