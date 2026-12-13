@@ -1047,6 +1047,21 @@ class TestStaticRoutes(HttpTestBase):
         self.assertIn("readCsvFile", text)
         self.assertIn("v" + body.get("version", ""), text)
 
+    def test_csp_allows_event_handlers_but_not_inline_script(self) -> None:
+        req = urllib.request.Request(self.url("/"), method="GET")
+        with urllib.request.urlopen(req) as resp:
+            csp = resp.headers.get("Content-Security-Policy", "")
+        self.assertIn("script-src", csp)
+        self.assertIn("script-src-attr 'unsafe-inline'", csp)
+        self.assertIn("nonce-", csp)
+
+    def test_unknown_admin_paths_are_401_not_kill_switch(self) -> None:
+        for path in ("/admin/me", "/admin/audit", "/admin/entitlement", "/admin/nonsense"):
+            code, body = self.request_error(path, method="GET")
+            self.assertEqual(code, 401, path)
+            err = str(body)
+            self.assertNotIn("KILL_SWITCH", err)
+
     def test_server_header_is_generic(self) -> None:
         req = urllib.request.Request(self.url("/health"), method="GET")
         with urllib.request.urlopen(req) as resp:

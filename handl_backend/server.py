@@ -36,7 +36,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.21.0"
+HANDL_VERSION = "1.21.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -319,7 +319,20 @@ def create_handler(runtime: HandlRuntime):
   html[data-theme="light"] .kill-box.muted { background: rgba(15,17,23,0.04); }
   html[data-theme="light"] input,
   html[data-theme="light"] select,
-  html[data-theme="light"] textarea { background: #fff; color: var(--text); border-color: var(--border); }
+  html[data-theme="light"] textarea,
+  html[data-theme="light"] .field,
+  html[data-theme="light"] #publicApiKey { background: #ffffff; color: var(--text); border-color: var(--border); }
+  html[data-theme="light"] input::placeholder,
+  html[data-theme="light"] textarea::placeholder { color: #5c6370; }
+  html[data-theme="light"] #publicApiKey { color: var(--text) !important; }
+  .field, #publicApiKey { background: #09090b; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+  html[data-theme="light"] .field { background: #ffffff; color: var(--text); }
+  .step-num, .tag, .empty-state, label, .field::placeholder { color: inherit; }
+  .step-num { color: var(--accent); }
+  html[data-theme="dark"] .step-num,
+  html[data-theme="light"] .step-num { color: var(--accent); font-weight: 700; }
+  #relayDock .dock-title, #relayDock strong, #relayBar { letter-spacing: 0.4px; }
+  select option { background: var(--card); color: var(--text); }
   .relay-dock { background: rgba(18,18,23,0.78); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 12px 32px rgba(0,0,0,0.35); color: var(--text); }
   .field { background: #09090b; color: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
   html[data-theme="light"] .field { background: #fff; color: var(--text); border-color: var(--border); }
@@ -412,8 +425,13 @@ def create_handler(runtime: HandlRuntime):
     .top { flex-direction: column; align-items: flex-start; gap: 10px; }
     .btn, .btn-sm, .nav-btn, select, input[type="number"], input[type="text"], input[type="password"], input[type="email"], .file-label, .theme-toggle, #navToggle, #themeToggle, #micBtn, #relayBar { min-height: 44px; min-width: 44px; }
     .btn-sm { padding: 12px 14px; }
-    #relayDock { max-width: calc(100vw - 24px); bottom: 64px !important; }
-    #relayBar { bottom: 12px; }
+    input[type="checkbox"] { width: 22px; height: 22px; min-width: 22px; min-height: 22px; }
+    label:has(input[type="checkbox"]) { min-height: 44px; padding: 10px 8px; }
+    select { max-width: 100%; text-overflow: ellipsis; }
+    #modelSelect { max-width: min(100%, 220px); }
+    #relayDock { max-width: calc(100vw - 24px); bottom: 72px !important; left: 12px !important; right: 12px !important; top: auto !important; }
+    #relayBar { bottom: 12px; left: 12px; right: auto; z-index: 110; }
+    #mobileThemeBtn { min-height: 44px; }
     label:has(input[type="checkbox"]) { min-height: 44px; }
     .card { overflow-x: auto; }
     .card > table { min-width: 320px; }
@@ -782,7 +800,7 @@ def create_handler(runtime: HandlRuntime):
     <form id="authForm" autocomplete="on" onsubmit="event.preventDefault();signIn();">
       <input id="loginEmail" type="email" name="email" autocomplete="username" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
       <input id="loginPass" type="password" name="password" autocomplete="current-password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
-      <input id="verifyCode" type="text" maxlength="6" placeholder="6-Digit Email Verification Code" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
+      <input id="verifyCode" type="text" maxlength="6" placeholder="Optional code (only if we emailed you)" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
       <div style="display:flex;gap:8px;">
         <button type="submit" class="btn" style="flex:1;">Sign In</button>
         <button type="button" class="btn btn-ghost" style="flex:1;" id="signUpBtn" onclick="signUp()">Sign Up ($49/mo)</button>
@@ -2243,9 +2261,11 @@ refreshSessionState().then(() => {
                 script_src = f"script-src 'self' 'nonce-{nonce}'"
             else:
                 script_src = "script-src 'self'"
+            # script-src-attr: allow DOM event handlers (onclick/onsubmit) while
+            # keeping inline <script> blocked without a nonce.
             self.send_header(
                 "Content-Security-Policy",
-                f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; "
+                f"default-src 'self'; {script_src}; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
                 "base-uri 'none'; object-src 'none'; form-action 'self'",
             )
@@ -2820,6 +2840,10 @@ loadTenants();
                 })
                 url = build_authorize_url(prov, creds["client_id"], redirect, state, pkce)
                 self._send_json(200, {"authorize_url": url, "state": state})
+                return
+
+            if self.path.split("?")[0].startswith("/admin/"):
+                self._send_unauthorized()
                 return
 
             tenant = self._tenant()
