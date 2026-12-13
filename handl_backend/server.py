@@ -36,7 +36,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.21.1"
+HANDL_VERSION = "1.21.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -2802,7 +2802,7 @@ loadTenants();
                         "id": prov.id,
                         "name": prov.name,
                         "category": prov.category,
-                        "auth_mode": "OAuth2 · 1-click · no API key",
+                        "auth_mode": "OAuth2 · 1-click · no API key" if creds.get("client_id") else "OAuth2 · admin must add client ID",
                         "configured": bool(creds.get("client_id")),
                         "connected": bool(tok and tok.status != "needs_reauth"),
                         "needs_reauth": bool(tok and tok.status == "needs_reauth"),

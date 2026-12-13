@@ -116,6 +116,13 @@ class OAuthStore:
         env = PROVIDER_BY_ID.get(provider)
         cid = os.environ.get(env.client_id_env, "") if env and env.client_id_env else ""
         csec = os.environ.get(env.client_secret_env, "") if env and env.client_secret_env else ""
+        if not cid:
+            key = provider.upper().replace("-", "_")
+            for prefix in ("HANDL_OAUTH_", "HANDL_"):
+                cid = os.environ.get(f"{prefix}{key}_CLIENT_ID", "")
+                if cid:
+                    csec = os.environ.get(f"{prefix}{key}_CLIENT_SECRET", csec)
+                    break
         row = self._conn.execute(
             "SELECT client_id, client_secret FROM oauth_apps WHERE provider = ?", (provider,)
         ).fetchone()
