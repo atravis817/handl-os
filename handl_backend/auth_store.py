@@ -15,6 +15,9 @@ SESSION_TTL_SECONDS = 7 * 24 * 3600
 VERIFY_TTL_SECONDS = 15 * 60
 VERIFY_MAX_ATTEMPTS = 5
 MIN_PASSWORD_LENGTH = 8
+# Failed-login lockout (real, tested). No TOTP here — see entitlement.security_flags.
+FAILED_LOGIN_LIMIT = 5
+FAILED_LOGIN_LOCK_SECONDS = 15 * 60
 
 
 def data_dir() -> Path:
@@ -72,7 +75,16 @@ class AuthStore:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS verify_codes (email TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)"
         )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS login_attempts (email TEXT PRIMARY KEY, failed_count INTEGER NOT NULL DEFAULT 0, locked_until REAL NOT NULL DEFAULT 0, last_failure REAL NOT NULL DEFAULT 0)"
+        )
+        if not self._has_col("users", "role"):
+            self._conn.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'owner'")
         self._conn.commit()
+
+    def _has_col(self, table: str, col: str) -> bool:
+        rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return any(r[1] == col for r in rows)
 
     # ---- passwords ----
 
@@ -101,6 +113,66 @@ class AuthStore:
     def get_user(self, email: str) -> Optional[str]:
         row = self._conn.execute("SELECT password_hash FROM users WHERE email = ?", (email,)).fetchone()
         return row[0] if row else None
+
+    # ---- roles (per login; mirrored on entitlement for billing/account labeling) ----
+
+    def get_user_role(self, email: str) -> str:
+        email = (email or "").strip().lower()
+        if not email:
+            return ""
+        row = self._conn.execute("SELECT role FROM users WHERE email = ?", (email,)).fetchone()
+        return (row[0] if row and row[0] else "") or ""
+
+    def set_user_role(self, email: str, role: str) -> bool:
+        email = (email or "").strip().lower()
+        if not email:
+            return False
+        cur = self._conn.execute("UPDATE users SET role = ? WHERE email = ?", ((role or "").strip().lower(), email))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    # ---- failed-login lockout hooks ----
+
+    def is_locked_out(self, email: str) -> float:
+        """Return remaining lockout seconds (0 when not locked)."""
+        email = (email or "").strip().lower()
+        if not email:
+            return 0.0
+        row = self._conn.execute(
+            "SELECT locked_until FROM login_attempts WHERE email = ?", (email,)
+        ).fetchone()
+        if not row or not row[0]:
+            return 0.0
+        remaining = float(row[0]) - time.time()
+        return remaining if remaining > 0 else 0.0
+
+    def record_login_failure(self, email: str) -> int:
+        """Count a failed password attempt; lock the account after FAILED_LOGIN_LIMIT."""
+        email = (email or "").strip().lower()
+        if not email:
+            return 0
+        row = self._conn.execute(
+            "SELECT failed_count FROM login_attempts WHERE email = ?", (email,)
+        ).fetchone()
+        count = int(row[0] if row else 0) + 1
+        locked_until = 0.0
+        if count >= FAILED_LOGIN_LIMIT:
+            locked_until = time.time() + FAILED_LOGIN_LOCK_SECONDS
+            count = 0
+        self._conn.execute(
+            "INSERT INTO login_attempts (email, failed_count, locked_until, last_failure) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(email) DO UPDATE SET failed_count = excluded.failed_count, locked_until = excluded.locked_until, last_failure = excluded.last_failure",
+            (email, count, locked_until, time.time()),
+        )
+        self._conn.commit()
+        return count
+
+    def clear_login_failures(self, email: str) -> None:
+        email = (email or "").strip().lower()
+        if not email:
+            return
+        self._conn.execute("DELETE FROM login_attempts WHERE email = ?", (email,))
+        self._conn.commit()
 
     _TIMING_DUMMY = None
 
@@ -162,6 +234,27 @@ class AuthStore:
     def delete_session(self, session_id: str) -> None:
         self._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
         self._conn.commit()
+
+    def logout_all(self, email: str) -> int:
+        """Session control: revoke every session for this account. Returns how many died."""
+        email = (email or "").strip().lower()
+        if not email:
+            return 0
+        cur = self._conn.execute("DELETE FROM sessions WHERE email = ?", (email,))
+        self._conn.commit()
+        return int(cur.rowcount or 0)
+
+    def count_sessions(self, email: str) -> int:
+        email = (email or "").strip().lower()
+        if not email:
+            return 0
+        now = time.time()
+        self._conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE email = ?", (email,)
+        ).fetchone()
+        return int(row[0] if row else 0)
 
     # ---- verification codes ----
 

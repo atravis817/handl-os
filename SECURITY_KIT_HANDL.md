@@ -114,7 +114,7 @@ _Scope: this repo only (`handl_backend/`, `extension/`, `Dockerfile`, `Procfile`
 |---|---|---|
 | HSEC-07 | Fixed in source + live | `token_seal.py` encrypt-then-MAC seals OAuth access/refresh tokens, raw payloads, and stored client secrets at rest (`seal1:`). Legacy plaintext rows still load; new writes are sealed. Key from `HANDL_TOKEN_KEY` or `HANDL_SESSION_SECRET`. |
 | HSEC-05 scripts | Fixed in source + live | Per-response CSP script nonces; `script-src` no longer includes `'unsafe-inline'`. `style-src` keeps `'unsafe-inline'` because of many inline `style=` attributes. |
-| Google OAuth secret | Owner deferred | Still treat as exposed until rotated in Google Cloud. |
+| Google OAuth secret | **Rotated 2026-12-11** | New secret set in Railway (`HANDL_OAUTH_GOOGLE_CLIENT_SECRET`) and `oauth-apps/google.json`. Old value retired from env. |
 
 **Suite:** `python3 -m unittest discover -s handl_backend` → 89 tests, OK.
 **Live (v1.21.0):** `script-src 'self' 'nonce-…'` on `/`; index scripts nonced (0 bare `<script>`); admin API 200 with rotated bearer.

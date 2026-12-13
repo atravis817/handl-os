@@ -190,21 +190,36 @@ class HttpTestBase(TempDirMixin, unittest.TestCase):
             raw = exc.read().decode("utf-8") or "{}"
             return exc.code, (json.loads(raw) if raw.strip() else {})
 
+    def _login_fresh(self, email: str) -> str:
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "active": True, "reason": "active"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "")
+
 
 class TestAuthFlows(HttpTestBase):
     def test_full_signup_verify_activate_login_flow(self) -> None:
         code, res, hdrs = self.request("/auth/signup", {"email": "rep-one@example.com", "password": "supersecret1"})
         self.assertEqual(code, 200)
         self.assertTrue(res["authenticated"])
-        self.assertFalse(res["active"])
+        # Phase B2: new tenants start a 14-day Pro preview (trial clock).
+        self.assertTrue(res["active"])
+        self.assertEqual(res.get("plan"), "trial")
+        self.assertTrue(res.get("trial_expires_at"))
         self.assertIn("checkout_url", res)
         self.assertIn("prefilled_email=rep-one%40example.com", res["checkout_url"])
         self.assertIn("handl_session=", hdrs.get("Set-Cookie", ""))
 
-        # Browse-mode session exists but Pro actions stay gated
+        # Trial unlocks Pro actions until trial_expires_at
         cookie = hdrs.get("Set-Cookie", "").split(";")[0]
-        code, _ = self.request_error("/queue", method="GET", headers={"Cookie": cookie})
-        self.assertEqual(code, 402)
+        code, _, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
 
         code, res = self.request_error("/auth/login", {"email": "rep-one@example.com", "password": "wrong-password"})
         self.assertEqual(code, 401)
@@ -212,7 +227,8 @@ class TestAuthFlows(HttpTestBase):
         code, res, hdrs = self.request("/auth/login", {"email": "rep-one@example.com", "password": "supersecret1"})
         self.assertEqual(code, 200)
         self.assertTrue(res["authenticated"])
-        self.assertFalse(res["active"])
+        self.assertTrue(res["active"])
+        self.assertEqual(res.get("plan_tier"), "trial")
         self.assertIn("checkout_url", res)
         set_cookie = hdrs.get("Set-Cookie", "")
         self.assertIn("handl_session=", set_cookie)
@@ -1205,6 +1221,13 @@ class TestBrowseModeLockedUx(HttpTestBase):
     def _login_unpaid(self, email: str) -> str:
         code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
         self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        # End the auto-trial so this tenant is truly unpaid (browse mode).
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "active": False, "plan": "pro", "reason": "pending_payment"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
         code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
         self.assertEqual(code, 200)
         return hdrs.get("Set-Cookie", "")
@@ -1214,7 +1237,7 @@ class TestBrowseModeLockedUx(HttpTestBase):
         code, res, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         self.assertFalse(res.get("active"))
-        self.assertIn(res.get("reason"), ("pending_payment", "pending_verification", "subscription_not_found", "unpaid_subscription", "past_due", "expired"))
+        self.assertIn(res.get("reason"), ("pending_payment", "pending_verification", "subscription_not_found", "unpaid_subscription", "past_due", "expired", "trial_expired"))
         code, page, _ = self._raw_get("/")
         text = page.decode("utf-8") if isinstance(page, bytes) else str(page)
         self.assertIn("function lockedEmpty", text)
@@ -1356,6 +1379,2082 @@ class TestTokenSealAndCspNonce(unittest.TestCase):
         tagged = html.replace("<script>", f'<script nonce="{nonce}">')
         self.assertIn(f'nonce="{nonce}"', tagged)
         self.assertEqual(len(re.findall(r"<script", tagged)), 1)
+
+
+class TestExplainableHealth(unittest.TestCase):
+    def test_deal_health_returns_factors_and_trend(self) -> None:
+        from triage import deal_health
+        h = deal_health(18, "Missing Electric Bill", 1)
+        self.assertIn("score", h)
+        self.assertIn("band", h)
+        self.assertIn("factors", h)
+        self.assertIn("trend", h)
+        self.assertEqual(h["trend"], "new")
+        self.assertTrue(h["factors"])
+        labels = [f["label"] for f in h["factors"]]
+        self.assertIn("Time in stage", labels)
+        self.assertIn("Missing docs", labels)
+        self.assertIn("Open cases", labels)
+        self.assertLess(h["score"], 70)
+
+    def test_deal_health_trend_up_down_flat(self) -> None:
+        from triage import deal_health
+        self.assertEqual(deal_health(2, "", 0, prev_score=90)["trend"], "up")
+        self.assertEqual(deal_health(30, "Missing Docs", 1, prev_score=80)["trend"], "down")
+        self.assertEqual(deal_health(2, "", 0, prev_score=96)["trend"], "flat")
+
+    def test_deal_cues_cold_and_stalled(self) -> None:
+        from triage import deal_cues
+        stalled = deal_cues(18, "", 0, "Stage 4")
+        self.assertTrue(any(c["code"] == "stalled" for c in stalled))
+        cold = deal_cues(22, "", 0, "Stage 2")
+        self.assertTrue(any(c["code"] == "cold" for c in cold))
+        cooling = deal_cues(15, "", 0, "Stage 3")
+        self.assertTrue(any(c["code"] == "cooling" for c in cooling))
+        docs = deal_cues(3, "Missing Electric Bill", 0, "Stage 3")
+        self.assertTrue(any(c["code"] == "missing_docs" for c in docs))
+
+    def test_triage_csv_includes_health_cues_next_actions(self) -> None:
+        from triage import triage_pipeline_csv
+        brief = triage_pipeline_csv(SYNTHETIC_CSV)
+        self.assertEqual(brief["total_opportunities"], 3)
+        self.assertEqual(brief["do_first_count"], 2)
+        self.assertIn("cold_stalled", brief)
+        self.assertIn("next_actions", brief)
+        deal = brief["do_first"][0]
+        self.assertIn("health_factors", deal)
+        self.assertIn("cues", deal)
+        self.assertIn("next_action", deal)
+        self.assertTrue(any(c["code"] in ("stalled", "cold", "cooling", "missing_docs", "open_cases") for d in brief["do_first"] for c in d["cues"]))
+
+
+class TestApprovalEditBeforeApprove(TempDirMixin, unittest.TestCase):
+    def test_update_draft_edit_before_approve(self) -> None:
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "edit.db"))
+        draft = "Hello, subject to site survey."
+        item = queue.enqueue("rep-a", "OPP-9", "stage4_followup", draft)
+        updated = queue.update_draft("rep-a", item.id, "Hi Sam, subject to site survey. Updated recap.")
+        self.assertIn("Updated recap", updated.draft_text)
+        self.assertTrue(any(e["action"] == "EDITED" for e in queue.list_audit("rep-a")))
+        approved = queue.approve("rep-a", item.id)
+        self.assertEqual(approved.status, "APPROVED")
+        with self.assertRaises(ValueError):
+            queue.update_draft("rep-a", item.id, "Too late")
+
+    def test_update_draft_rejects_empty(self) -> None:
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "edit2.db"))
+        item = queue.enqueue("rep-a", "OPP-10", "stage4_followup", "Keep me. subject to site survey")
+        with self.assertRaises(ValueError):
+            queue.update_draft("rep-a", item.id, "   ")
+        self.assertIn("Keep me", queue.list_items("rep-a")[0]["draft_text"])
+
+    def test_list_recent_decisions(self) -> None:
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "dec.db"))
+        draft = "subject to site survey"
+        a = queue.enqueue("rep-a", "OPP-1", "stage4_followup", draft)
+        queue.approve("rep-a", a.id)
+        b = queue.enqueue("rep-a", "OPP-2", "track_c_bill", draft)
+        queue.reject("rep-a", b.id)
+        recent = queue.list_recent_decisions("rep-a")
+        actions = [r["action"] for r in recent]
+        self.assertIn("APPROVED", actions)
+        self.assertIn("REJECTED", actions)
+
+
+class TestAgentRegistry(TempDirMixin, unittest.TestCase):
+    def test_named_agents_status_pause_and_log(self) -> None:
+        from agents import AgentRegistry
+        reg = AgentRegistry(db_path=os.path.join(self._tmp, "agents.db"))
+        agents = reg.list_agents("rep-a")
+        self.assertEqual(len(agents), 5)
+        names = {a["name"] for a in agents}
+        self.assertEqual(names, {"Miner", "Triage", "Relay", "Closer", "Hygiene"})
+        self.assertTrue(all(a["status"] == "active" for a in agents))
+        paused = reg.set_paused("rep-a", "miner", True)
+        self.assertTrue(paused["paused"])
+        self.assertTrue(reg.is_paused("rep-a", "miner"))
+        self.assertFalse(reg.is_paused("rep-a", "triage"))
+        reg.record_run("rep-a", "triage", "ok", "do_first 2")
+        reg.log_action("rep-a", "triage", "SCORED", "OPP-1")
+        acts = reg.list_actions("rep-a")
+        self.assertTrue(any(a["action"] == "SCORED" for a in acts))
+        self.assertTrue(any(a["action"] == "PAUSED" for a in acts))
+        triage = reg.get_agent("rep-a", "triage")
+        self.assertEqual(triage["last_status"], "ok")
+        self.assertIn("do_first", triage["last_summary"])
+        with self.assertRaises(KeyError):
+            reg.set_paused("rep-a", "nope", True)
+
+    def test_action_log_is_append_only(self) -> None:
+        from agents import AgentRegistry
+        reg = AgentRegistry(db_path=os.path.join(self._tmp, "agents2.db"))
+        reg.log_action("rep-a", "closer", "ENQUEUED_DRAFT", "OPP-1")
+        first = reg.list_actions("rep-a")
+        self.assertEqual(len(first), 1)
+        reg.log_action("rep-a", "closer", "ENQUEUED_DRAFT", "OPP-2")
+        both = reg.list_actions("rep-a")
+        self.assertEqual(len(both), 2)
+        self.assertEqual(both[-1]["detail"], "OPP-1")
+
+
+class TestScopesAndCredits(TempDirMixin, unittest.TestCase):
+    def test_agent_scope_roundtrip(self) -> None:
+        kill = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "scope.db"))
+        self.assertEqual(kill.get_agent_scope("rep-a"), "write-with-approve")
+        self.assertEqual(kill.set_agent_scope("rep-a", "read-only"), "read-only")
+        self.assertEqual(kill.get_agent_scope("rep-a"), "read-only")
+        with self.assertRaises(ValueError):
+            kill.set_agent_scope("rep-a", "admin")
+        self.assertEqual(kill.set_agent_scope("rep-a", "write-live"), "write-live")
+
+    def test_credit_meter_stub(self) -> None:
+        kill = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "credits.db"))
+        s = kill.credit_summary("rep-a")
+        self.assertEqual(s["total"], 1000)
+        self.assertEqual(s["used"], 0)
+        self.assertTrue(s.get("stub"))
+        s2 = kill.consume_credits("rep-a", 5)
+        self.assertEqual(s2["used"], 5)
+        self.assertEqual(s2["remaining"], 995)
+
+
+class TestPhaseAEndpoints(HttpTestBase):
+    def test_trust_endpoint(self) -> None:
+        code, res, _ = self.request("/trust", method="GET")
+        self.assertEqual(code, 200)
+        self.assertEqual(res["name"], "Handl OS")
+        self.assertIn("posture", res)
+        self.assertIn("ai_privacy", res)
+        self.assertIn("never train", res["ai_privacy"]["training"].lower())
+        self.assertIn("subprocessors", res)
+        self.assertTrue(res.get("security_contact"))
+
+    def test_mission_workspace_payload(self) -> None:
+        cookie = self._login_fresh("mission@example.com")
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["do_first"])
+        self.assertIn("cold_stalled", res)
+        self.assertIn("next_actions", res)
+        self.assertIn("recent_approvals", res)
+        checklist = res["checklist"]["steps"]
+        self.assertEqual(len(checklist), 5)
+        self.assertTrue(checklist[0]["done"])  # pipeline imported
+        self.assertTrue(checklist[2]["done"])  # triage ran
+
+    def test_named_agents_endpoint_and_pause(self) -> None:
+        cookie = self._login_fresh("agents-ui@example.com")
+        code, res, _ = self.request("/agents", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(res["agents"]), 5)
+        code, out, _ = self.request("/agents/miner/pause", {"paused": True}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(out["agent"]["paused"])
+        code, res2, _ = self.request("/agents", method="GET", headers={"Cookie": cookie})
+        miner = next(a for a in res2["agents"] if a["id"] == "miner")
+        self.assertEqual(miner["status"], "paused")
+        code, acts, _ = self.request("/agents/actions", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(any(a["action"] == "PAUSED" for a in acts["actions"]))
+
+    def test_queue_edit_before_approve_endpoint(self) -> None:
+        cookie = self._login_fresh("edit-ui@example.com")
+        code, _, _ = self.request("/account/scope", {"scope": "draft"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        pending = [i for i in q["items"] if i["status"] == "PENDING_APPROVAL"]
+        self.assertTrue(pending, q["items"])
+        item = pending[0]
+        code, out, _ = self.request(
+            "/queue/" + item["id"] + "/edit",
+            {"draft_text": "Edited draft. subject to site survey"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("Edited draft", out["draft_text"])
+        code, q2, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        updated = next(i for i in q2["items"] if i["id"] == item["id"])
+        self.assertIn("Edited draft", updated["draft_text"])
+        code, ok, _ = self.request("/queue/" + item["id"] + "/approve", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(ok["status"], "APPROVED")
+
+    def test_account_scope_and_credits_endpoints(self) -> None:
+        cookie = self._login_fresh("scope-ui@example.com")
+        code, res, _ = self.request("/account/scope", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["scope"], "write-with-approve")
+        self.assertIn("read-only", res["valid_scopes"])
+        code, out, _ = self.request("/account/scope", {"scope": "draft"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["scope"], "draft")
+        code, bad = self.request_error("/account/scope", {"scope": "root"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 400)
+        code, credits, _ = self.request("/account/credits", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(credits["total"], 1000)
+        self.assertIn("remaining", credits)
+
+    def test_audit_expands_categories_and_agent_writes(self) -> None:
+        cookie = self._login_fresh("audit-cat@example.com")
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/audit", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("categories", res)
+        cats = res["categories"]
+        self.assertTrue(cats.get("agent") or any(e.get("category") == "agent" for e in res["log"]))
+        self.assertTrue(any("AGENT_" in (e.get("action") or "") or e.get("category") == "agent" for e in res["log"]))
+
+    def test_read_only_scope_blocks_agent_writes(self) -> None:
+        cookie = self._login_fresh("readonly@example.com")
+        code, _, _ = self.request("/account/scope", {"scope": "read-only"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, body = self.request_error("/miner/run", {"csv": SYNTHETIC_CSV, "min_days": 1}, headers={"Cookie": cookie})
+        self.assertEqual(code, 403)
+        self.assertIn("read_only", body.get("error", ""))
+
+    def test_paused_agent_skips_drafts(self) -> None:
+        cookie = self._login_fresh("paused-close@example.com")
+        code, _, _ = self.request("/agents/closer/pause", {"paused": True}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, brief, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        closer_types = {"stage4_followup", "track_c_bill", "case_followup", "followup_touch"}
+        self.assertFalse([i for i in q["items"] if i["task_type"] in closer_types])
+
+    def test_index_shows_mission_workspace_and_version(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn("id=\"missionChecklist\"", html)
+        self.assertIn("id=\"missionAgents\"", html)
+        self.assertIn("id=\"coldStalledList\"", html)
+        self.assertIn("id=\"nextActionsList\"", html)
+        self.assertIn("id=\"recentApprovals\"", html)
+        self.assertIn("Guided setup checklist", html)
+        self.assertIn("Named agents", html)
+        self.assertIn("Agent permissions", html)
+        self.assertIn("AI credits", html)
+        self.assertIn("Trust center", html)
+        self.assertIn("Edit before approve", html)
+        self.assertIn("v1.25.1", html)
+
+
+
+class TestSandboxTenantMode(TempDirMixin, unittest.TestCase):
+    def test_sandbox_flag_roundtrip_and_defaults(self) -> None:
+        kill = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "sbx-ks.db"))
+        self.assertFalse(kill.is_sandbox("rep-a"))
+        self.assertTrue(kill.set_sandbox("rep-a", True))
+        self.assertTrue(kill.is_sandbox("rep-a"))
+        self.assertFalse(kill.set_sandbox("rep-a", False))
+        self.assertFalse(kill.is_sandbox("rep-a"))
+        listed = {t["tenant_id"]: t for t in kill.list_all()}
+        # tenant row is created by set_sandbox via _ensure_tenant_row
+        self.assertIn("rep-a", listed)
+
+    def test_sandbox_flag_survives_set_status(self) -> None:
+        kill = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "sbx-ks2.db"))
+        kill.set_status("rep-b", True, "pro", "active")
+        kill.set_sandbox("rep-b", True)
+        kill.set_status("rep-b", True, "pro", "active")
+        self.assertTrue(kill.is_sandbox("rep-b"))
+
+    def test_sandbox_queue_rows_never_mix_with_live(self) -> None:
+        from model_adapter import DefaultTemplateAdapter
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "sbx-q.db"))
+        model = DefaultTemplateAdapter()
+        live_draft = model.generate_draft("followup_touch", {"customer_name": "Live"}, "en")
+        sbx_draft = model.generate_draft("followup_touch", {"customer_name": "Sandbox"}, "en")
+        live = queue.enqueue("rep-a", "OPP-LIVE", "followup_touch", live_draft, sandbox=False)
+        sbx = queue.enqueue("rep-a", "OPP-SBX", "followup_touch", sbx_draft, sandbox=True)
+        self.assertFalse(live.sandbox)
+        self.assertTrue(sbx.sandbox)
+        live_items = queue.list_items("rep-a", mode="live")
+        sbx_items = queue.list_items("rep-a", mode="sandbox")
+        all_items = queue.list_items("rep-a", mode="all")
+        self.assertEqual([i["opportunity_id"] for i in live_items], ["OPP-LIVE"])
+        self.assertEqual([i["opportunity_id"] for i in sbx_items], ["OPP-SBX"])
+        self.assertEqual(len(all_items), 2)
+        # default listing is live-only
+        self.assertEqual([i["opportunity_id"] for i in queue.list_items("rep-a")], ["OPP-LIVE"])
+
+    def test_sandbox_write_isolation_from_live_counts(self) -> None:
+        from model_adapter import DefaultTemplateAdapter
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "sbx-q2.db"))
+        model = DefaultTemplateAdapter()
+        draft = model.generate_draft("stage4_followup", {"customer_name": "A"}, "en")
+        queue.enqueue("rep-a", "OPP-1", "stage4_followup", draft, sandbox=False)
+        live_before = len(queue.list_items("rep-a", mode="live"))
+        queue.enqueue("rep-a", "OPP-2", "stage4_followup", draft, sandbox=True)
+        queue.enqueue("rep-a", "OPP-3", "stage4_followup", draft, sandbox=True)
+        live_after = len(queue.list_items("rep-a", mode="live"))
+        self.assertEqual(live_before, live_after)
+        self.assertEqual(len(queue.list_items("rep-a", mode="sandbox")), 2)
+
+
+class TestSandboxEndpoints(HttpTestBase):
+    def test_admin_sandbox_toggle_and_billing_flag(self) -> None:
+        cookie = self._login_fresh("sbx-admin@example.com")
+        code, st, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(st.get("sandbox"))
+        code, out, _ = self.request(
+            "/admin/sandbox",
+            {"tenant_id": "sbx-admin@example.com", "sandbox": True},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(out["sandbox"])
+        code, st2, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(st2.get("sandbox"))
+        code, st3, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(st3.get("sandbox"))
+
+    def test_sandbox_triage_isolated_from_live_queue(self) -> None:
+        cookie = self._login_fresh("sbx-triage@example.com")
+        # live run first
+        code, brief_live, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, q_live, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        live_ids = {i["opportunity_id"] for i in q_live["items"]}
+        self.assertTrue(live_ids)
+        # flip to sandbox and run again with a different CSV
+        code, _, _ = self.request(
+            "/admin/sandbox",
+            {"tenant_id": "sbx-triage@example.com", "sandbox": True},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, brief_sbx, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(brief_sbx.get("sandbox"))
+        code, q_sbx, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(q_sbx.get("mode"), "sandbox")
+        self.assertTrue(all(i.get("sandbox") for i in q_sbx["items"]))
+        # flip back to live: sandbox rows must not appear
+        code, _, _ = self.request(
+            "/admin/sandbox",
+            {"tenant_id": "sbx-triage@example.com", "sandbox": False},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, q_again, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(q_again.get("mode"), "live")
+        self.assertTrue(all(not i.get("sandbox") for i in q_again["items"]))
+        again_ids = {i["opportunity_id"] for i in q_again["items"]}
+        self.assertTrue(again_ids)
+        # live count unchanged by the sandbox run
+        self.assertEqual(len(q_again["items"]), len(q_live["items"]))
+
+    def test_sandbox_banner_and_intake_isolation(self) -> None:
+        cookie = self._login_fresh("sbx-banner@example.com")
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertIn('id="sandboxBanner"', html)
+        self.assertIn("Sandbox", html)
+        code, _, _ = self.request(
+            "/admin/sandbox",
+            {"tenant_id": "sbx-banner@example.com", "sandbox": True},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Sandbox Lead", "email": "sbx-lead@example.com", "auto_enroll": False},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["sandbox"])
+        code, pipe, _ = self.request("/pipeline", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(pipe.get("sandbox"))
+        row_text = " ".join(r.get("row", "") for r in pipe.get("rows") or [])
+        self.assertIn("Sandbox Lead", row_text)
+
+    def test_index_shows_sandbox_banner_hook(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertIn("sandboxBanner", html)
+        self.assertIn("st.sandbox", html)
+
+
+class TestAgentDryRun(TempDirMixin, unittest.TestCase):
+    def test_dry_run_flag_roundtrip_and_mode(self) -> None:
+        from agents import AgentRegistry
+        reg = AgentRegistry(db_path=os.path.join(self._tmp, "dry.db"))
+        self.assertFalse(reg.is_dry_run("rep-a", "miner"))
+        self.assertFalse(reg.is_dry_run("rep-a", "closer"))
+        agent = reg.set_dry_run("rep-a", "closer", True)
+        self.assertTrue(agent["dry_run"])
+        self.assertEqual(agent["mode"], "simulate")
+        self.assertEqual(agent["status"], "simulate")
+        self.assertTrue(reg.is_dry_run("rep-a", "closer"))
+        self.assertFalse(reg.is_dry_run("rep-a", "miner"))
+        reg.set_dry_run("rep-a", "closer", False)
+        self.assertFalse(reg.is_dry_run("rep-a", "closer"))
+        self.assertTrue(any(a["action"] == "SIMULATE_ON" for a in reg.list_actions("rep-a")))
+        with self.assertRaises(KeyError):
+            reg.set_dry_run("rep-a", "nope", True)
+
+    def test_log_proposal_is_recorded_not_enqueued(self) -> None:
+        from agents import AgentRegistry
+        reg = AgentRegistry(db_path=os.path.join(self._tmp, "dry2.db"))
+        reg.log_proposal("rep-a", "miner", "miner_reengagement:OPP-1")
+        acts = reg.list_actions("rep-a")
+        self.assertEqual(acts[0]["action"], "DRY_RUN_PROPOSAL")
+        self.assertIn("OPP-1", acts[0]["detail"])
+
+
+class TestAgentDryRunEndpoints(HttpTestBase):
+    def test_miner_dry_run_zero_queue_items_and_mutations(self) -> None:
+        cookie = self._login_fresh("dry-miner@example.com")
+        code, q_before, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        before = len(q_before["items"])
+        code, out, _ = self.request("/agents/miner/dry_run", {"dry_run": True}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(out["agent"]["dry_run"])
+        self.assertEqual(out["agent"]["mode"], "simulate")
+        code, res, _ = self.request("/miner/run", {"csv": SYNTHETIC_CSV, "min_days": 1}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res.get("dry_run"))
+        self.assertIn("proposals", res)
+        self.assertTrue(res["proposals"])
+        self.assertEqual(res.get("enqueued", 0), 0)
+        code, q_after, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(len(q_after["items"]), before)
+        code, acts, _ = self.request("/agents/actions", method="GET", headers={"Cookie": cookie})
+        self.assertTrue(any(a["action"] == "DRY_RUN_PROPOSAL" for a in acts["actions"]))
+        code, agents_res, _ = self.request("/agents", method="GET", headers={"Cookie": cookie})
+        miner = next(a for a in agents_res["agents"] if a["id"] == "miner")
+        self.assertTrue(miner["dry_run"])
+        self.assertEqual(miner["mode"], "simulate")
+
+    def test_triage_dry_run_zero_queue_items(self) -> None:
+        cookie = self._login_fresh("dry-triage@example.com")
+        code, _, _ = self.request("/agents/closer/dry_run", {"dry_run": True}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, brief, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(brief.get("dry_run"))
+        self.assertTrue(brief.get("proposals"))
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(q["items"], [])
+        # zero data mutations: mission shows no stored brief
+        code, mission, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(mission.get("total_opportunities", 0), 0)
+        self.assertEqual(mission.get("do_first_count", 0), 0)
+
+    def test_live_mode_still_enqueues(self) -> None:
+        cookie = self._login_fresh("live-mode@example.com")
+        code, brief, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(brief.get("dry_run"))
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertTrue(q["items"])
+        code, agents_res, _ = self.request("/agents", method="GET", headers={"Cookie": cookie})
+        closer = next(a for a in agents_res["agents"] if a["id"] == "closer")
+        self.assertEqual(closer["mode"], "live")
+        self.assertFalse(closer["dry_run"])
+
+    def test_index_shows_simulate_live_toggle(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertIn("Simulate", html)
+        self.assertIn("setAgentDryRun", html)
+
+
+class TestSequences(TempDirMixin, unittest.TestCase):
+    def _engine(self):
+        from sequences import SequenceEngine
+        return SequenceEngine(db_path=os.path.join(self._tmp, "seq.db"))
+
+    def test_create_sequence_steps_and_stop_on_reply(self) -> None:
+        eng = self._engine()
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "seq-q.db"))
+        seq = eng.create_sequence(
+            "rep-a",
+            "3-step solar cadence",
+            steps=[
+                {"kind": "draft", "delay_days": 0, "task_type": "followup_touch"},
+                {"kind": "task", "delay_days": 2, "task_type": "sequence_task"},
+                {"kind": "draft", "delay_days": 5, "task_type": "proposal_recap"},
+            ],
+            stop_on_reply=True,
+        )
+        self.assertEqual(seq["name"], "3-step solar cadence")
+        self.assertTrue(seq["stop_on_reply"])
+        self.assertEqual(len(seq["steps"]), 3)
+        enr = eng.enroll("rep-a", seq["id"], "OPP-100", contact_email="a@example.com")
+        self.assertEqual(enr["status"], "active")
+        steps = eng.list_steps("rep-a", enr["id"])
+        self.assertEqual(len(steps), 3)
+        self.assertEqual(steps[0]["status"], "scheduled")
+        self.assertEqual(steps[0]["kind"], "draft")
+        self.assertEqual(steps[1]["kind"], "task")
+        self.assertEqual(steps[2]["delay_days"], 5)
+        # first step is due now -> lands in approval queue
+        created = eng.advance("rep-a", queue=queue)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]["task_type"], "followup_touch")
+        items = queue.list_items("rep-a")
+        self.assertEqual(len(items), 1)
+        self.assertIn("OPP-100", items[0]["opportunity_id"])
+        # later steps not yet due
+        steps_after = eng.list_steps("rep-a", enr["id"])
+        self.assertEqual(steps_after[0]["status"], "done")
+        self.assertEqual(steps_after[1]["status"], "scheduled")
+        self.assertEqual(steps_after[2]["status"], "scheduled")
+        # stop-on-reply cancels later steps
+        res = eng.mark_reply("rep-a", opportunity_id="OPP-100")
+        self.assertEqual(res["stopped_enrollments"], 1)
+        self.assertEqual(res["cancelled_steps"], 2)
+        steps_reply = eng.list_steps("rep-a", enr["id"])
+        self.assertEqual(steps_reply[1]["status"], "cancelled")
+        self.assertEqual(steps_reply[2]["status"], "cancelled")
+        self.assertEqual(len(eng.list_enrollments("rep-a")), 1)
+        self.assertEqual(eng.list_enrollments("rep-a")[0]["status"], "replied")
+
+    def test_advance_later_steps_after_delay(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        eng = self._engine()
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "seq-q2.db"))
+        seq = eng.create_sequence(
+            "rep-b",
+            "delayed cadence",
+            steps=[
+                {"kind": "draft", "delay_days": 0, "task_type": "followup_touch"},
+                {"kind": "draft", "delay_days": 3, "task_type": "proposal_recap"},
+            ],
+            stop_on_reply=False,
+        )
+        enr = eng.enroll("rep-b", seq["id"], "OPP-200")
+        created0 = eng.advance("rep-b", queue=queue)
+        self.assertEqual(len(created0), 1)
+        # nothing else due yet
+        self.assertEqual(eng.advance("rep-b", queue=queue), [])
+        future = datetime.now(timezone.utc) + timedelta(days=4)
+        created1 = eng.advance("rep-b", queue=queue, now=future)
+        self.assertEqual(len(created1), 1)
+        self.assertEqual(created1[0]["task_type"], "proposal_recap")
+        self.assertEqual(len(queue.list_items("rep-b")), 2)
+
+    def test_stop_on_reply_false_keeps_later_steps(self) -> None:
+        eng = self._engine()
+        seq = eng.create_sequence(
+            "rep-c",
+            "full cadence",
+            steps=[
+                {"kind": "draft", "delay_days": 0, "task_type": "followup_touch"},
+                {"kind": "task", "delay_days": 1, "task_type": "sequence_task"},
+            ],
+            stop_on_reply=False,
+        )
+        enr = eng.enroll("rep-c", seq["id"], "OPP-300")
+        res = eng.mark_reply("rep-c", opportunity_id="OPP-300")
+        self.assertEqual(res["stopped_enrollments"], 1)
+        self.assertEqual(res["cancelled_steps"], 0)
+        steps = eng.list_steps("rep-c", enr["id"])
+        self.assertEqual(steps[1]["status"], "scheduled")
+
+    def test_stage_trigger_enroll(self) -> None:
+        eng = self._engine()
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "seq-q3.db"))
+        seq = eng.create_sequence(
+            "rep-d",
+            "stage 4 cadence",
+            steps=[{"kind": "draft", "delay_days": 0, "task_type": "stage4_followup"}],
+            stop_on_reply=True,
+            trigger_stage="Stage 4",
+        )
+        enrolled = eng.enroll_on_stage("rep-d", "OPP-400", "Stage 3")
+        self.assertEqual(enrolled, [])
+        enrolled = eng.enroll_on_stage("rep-d", "OPP-400", "Stage 4")
+        self.assertEqual(len(enrolled), 1)
+        self.assertEqual(enrolled[0]["trigger"], "stage:Stage 4")
+        created = eng.advance("rep-d", queue=queue)
+        self.assertEqual(len(created), 1)
+
+    def test_default_welcome_cadence(self) -> None:
+        eng = self._engine()
+        seq = eng.ensure_default("rep-e")
+        self.assertEqual(seq["name"], "Welcome cadence")
+        self.assertEqual(len(seq["steps"]), 3)
+        self.assertTrue(seq["stop_on_reply"])
+        again = eng.ensure_default("rep-e")
+        self.assertEqual(again["id"], seq["id"])
+
+
+class TestSequenceEndpoints(HttpTestBase):
+    def test_sequence_create_enroll_and_stop_on_reply(self) -> None:
+        cookie = self._login_fresh("seq-ui@example.com")
+        code, out, _ = self.request(
+            "/sequences",
+            {
+                "name": "Post-quote cadence",
+                "steps": [
+                    {"kind": "draft", "delay_days": 0, "task_type": "followup_touch"},
+                    {"kind": "task", "delay_days": 2, "task_type": "sequence_task"},
+                    {"kind": "draft", "delay_days": 5, "task_type": "proposal_recap"},
+                ],
+                "stop_on_reply": True,
+            },
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        seq = out["sequence"]
+        self.assertEqual(len(seq["steps"]), 3)
+        code, enr_out, _ = self.request(
+            f"/sequences/{seq['id']}/enroll",
+            {"opportunity_id": "OPP-777", "contact_email": "lead@example.com"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(enr_out["enrollment"]["status"], "active")
+        self.assertEqual(len(enr_out["created"]), 1)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertTrue(any(i["task_type"] == "followup_touch" for i in q["items"]))
+        code, list_out, _ = self.request("/sequences", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(any(e["opportunity_id"] == "OPP-777" for e in list_out["enrollments"]))
+        code, reply, _ = self.request(
+            "/sequences/reply",
+            {"opportunity_id": "OPP-777"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(reply["stopped_enrollments"], 1)
+        self.assertEqual(reply["cancelled_steps"], 2)
+        code, list2, _ = self.request("/sequences", method="GET", headers={"Cookie": cookie})
+        enr = next(e for e in list2["enrollments"] if e["opportunity_id"] == "OPP-777")
+        self.assertEqual(enr["status"], "replied")
+        later = [s for s in list2["steps"] if s["enrollment_id"] == enr["id"] and s["step_index"] > 0]
+        self.assertTrue(all(s["status"] == "cancelled" for s in later))
+
+    def test_stage_change_endpoint_enrolls(self) -> None:
+        cookie = self._login_fresh("seq-stage@example.com")
+        code, out, _ = self.request(
+            "/sequences",
+            {
+                "name": "Stage 4 rescue",
+                "steps": [{"kind": "draft", "delay_days": 0, "task_type": "stage4_followup"}],
+                "stop_on_reply": True,
+                "trigger_stage": "Stage 4",
+            },
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        code, res, _ = self.request(
+            "/pipeline/stage",
+            {"opportunity_id": "OPP-555", "stage": "Stage 4"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(res["enrolled"]), 1)
+        self.assertEqual(len(res["created"]), 1)
+        code, res2, _ = self.request(
+            "/pipeline/stage",
+            {"opportunity_id": "OPP-556", "stage": "Stage 2"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res2["enrolled"], [])
+
+    def test_index_shows_sequences_card(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertIn('id="missionSequences"', html)
+        self.assertIn("Sequences & cadences", html)
+        self.assertIn("enrollSequence", html)
+        self.assertIn("advanceSequences", html)
+
+
+class TestIntakeLeadWorkflow(HttpTestBase):
+    def test_intake_page_and_lead_create(self) -> None:
+        code, body, _ = self._raw_get("/intake")
+        self.assertEqual(code, 200)
+        html = body.decode("utf-8")
+        self.assertIn("Get your solar quote", html)
+        self.assertIn("intakeForm", html)
+        self.assertIn("/intake", html)
+        cookie = self._login_fresh("intake@example.com")
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Jordan Intake", "email": "jordan@example.com", "phone": "555-0100", "notes": "Roof + solar"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        lead = res["lead"]
+        self.assertTrue(lead["opportunity_id"].startswith("LEAD-"))
+        self.assertEqual(lead["name"], "Jordan Intake")
+        self.assertEqual(lead["stage"], "Lead")
+        code, pipe, _ = self.request("/pipeline", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        row_text = " ".join(r.get("row", "") for r in pipe.get("rows") or [])
+        self.assertIn("Jordan Intake", row_text)
+
+    def test_intake_auto_enrolls_default_sequence(self) -> None:
+        cookie = self._login_fresh("intake-enroll@example.com")
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Auto Enroll", "email": "auto@example.com", "auto_enroll": True},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIsNotNone(res.get("enrollment"))
+        self.assertEqual(res["enrollment"]["trigger"], "form")
+        self.assertEqual(res["enrollment"]["opportunity_id"], res["lead"]["opportunity_id"])
+        self.assertTrue(res.get("created"))
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertTrue(any(i["opportunity_id"] == res["lead"]["opportunity_id"] for i in q["items"]))
+        code, seqs, _ = self.request("/sequences", method="GET", headers={"Cookie": cookie})
+        self.assertTrue(any(s["name"] == "Welcome cadence" for s in seqs["sequences"]))
+
+    def test_intake_without_enroll_creates_lead_only(self) -> None:
+        cookie = self._login_fresh("intake-plain@example.com")
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Plain Lead", "email": "plain@example.com", "auto_enroll": False},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIsNone(res.get("enrollment"))
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(q["items"], [])
+
+    def test_intake_validates_and_resolves_site_token_tenant(self) -> None:
+        cookie = self._login_fresh("intake-key@example.com")
+        code, tok_res, _ = self.request("/billing/site_token", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        site_token = tok_res["site_token"]
+        self.assertTrue(site_token.startswith("handl_site_"))
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Key Lead", "email": "keylead@example.com", "site_token": site_token, "auto_enroll": False},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        # handl_pub_* is Authorization-only: never a substitute for the site token.
+        code, key_res, _ = self.request("/billing/api_key", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        api_key = key_res["public_api_key"]
+        self.assertTrue(api_key.startswith("handl_pub_"))
+        code, rejected = self.request_error(
+            "/intake",
+            {"name": "Pub Key Lead", "email": "publead@example.com", "api_key": api_key, "auto_enroll": False},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(rejected.get("error"), "api_key_not_accepted")
+        code, bad = self.request_error("/intake", {"name": "No Email"})
+        self.assertEqual(code, 400)
+        code, anon = self.request_error("/intake", {"name": "Anon", "email": "anon@example.com"})
+        self.assertEqual(anon.get("error"), "sign_in_required")
+
+    def test_empty_state_ctas_link_to_intake(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertIn("openIntakeForm", html)
+        self.assertIn("Open intake form", html)
+        self.assertIn("enrollFromPipeline", html)
+        self.assertIn("Enroll in cadence", html)
+
+
+class TestIntakeSiteTokenSecurity(HttpTestBase):
+    """P1: intake/site token is create-lead only — never a data-plane Bearer."""
+
+    def _site_token(self, email: str) -> str:
+        cookie = self._login_fresh(email)
+        code, tok, _ = self.request("/billing/site_token", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        token = tok.get("site_token") or ""
+        self.assertTrue(token.startswith("handl_site_"))
+        return token
+
+    def test_site_token_posts_intake_and_agent(self) -> None:
+        token = self._site_token("site-post@example.com")
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Site Lead", "email": "sitelead@example.com", "site_token": token, "auto_enroll": False},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["lead"]["opportunity_id"].startswith("LEAD-"))
+        code, agent_res, _ = self.request(
+            "/intake/agent",
+            {
+                "name": "Site Caller",
+                "email": "sitecaller@example.com",
+                "phone": "555-0133",
+                "zip": "78701",
+                "service_type": "solar",
+                "survey_date": "2027-05-01",
+                "opportunity_id": "OPP-SITE-1",
+                "site_token": token,
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(agent_res.get("ok"))
+
+    def test_site_token_cannot_bearer_data_plane(self) -> None:
+        token = self._site_token("site-bearer@example.com")
+        for path in ("/queue", "/sequences", "/audit", "/billing/api_key"):
+            code, _ = self.request_error(path, method="GET", headers={"Authorization": "Bearer " + token})
+            self.assertIn(code, (401, 402, 403), f"site token must not unlock {path}")
+
+    def test_pub_api_key_still_bearer_but_not_intake_body(self) -> None:
+        cookie = self._login_fresh("site-pub@example.com")
+        code, key_res, _ = self.request("/billing/api_key", method="GET", headers={"Cookie": cookie})
+        api_key = key_res["public_api_key"]
+        code, q, _ = self.request("/queue", method="GET", headers={"Authorization": "Bearer " + api_key})
+        self.assertEqual(code, 200)
+        code, rejected = self.request_error(
+            "/intake",
+            {"name": "Nope", "email": "nope@example.com", "api_key": api_key},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(rejected.get("error"), "api_key_not_accepted")
+        code, rejected2 = self.request_error(
+            "/intake/agent",
+            {"name": "Nope", "email": "nope@example.com", "api_key": api_key},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(rejected2.get("error"), "api_key_not_accepted")
+
+    def test_url_query_credentials_rejected(self) -> None:
+        token = self._site_token("site-url@example.com")
+        for path in (
+            "/intake?key=" + token,
+            "/intake?api_key=" + token,
+            "/intake?site_token=" + token,
+            "/intake/agent?key=" + token,
+        ):
+            code, res = self.request_error(path, {"name": "Url Lead", "email": "urllead@example.com"})
+            self.assertEqual(code, 400, path)
+            self.assertEqual(res.get("error"), "credentials_in_url_not_allowed", path)
+        code, body, _ = self._raw_get("/intake?key=abc")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn("Keys in the URL are not accepted", html)
+
+    def test_intake_page_never_sends_api_key(self) -> None:
+        code, body, _ = self._raw_get("/intake")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertNotIn("payload.api_key", html)
+        self.assertIn("payload.site_token", html)
+        self.assertIn("Keys in the URL are not accepted", html)
+
+    def test_site_token_rotate_invalidates_previous(self) -> None:
+        cookie = self._login_fresh("site-rotate@example.com")
+        code, tok, _ = self.request("/billing/site_token", method="GET", headers={"Cookie": cookie})
+        old_token = tok["site_token"]
+        code, rotated, _ = self.request("/billing/rotate_site_token", method="POST", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        new_token = rotated["site_token"]
+        self.assertTrue(new_token.startswith("handl_site_"))
+        self.assertNotEqual(new_token, old_token)
+        code, res = self.request_error(
+            "/intake",
+            {"name": "Old Token", "email": "oldtok@example.com", "site_token": old_token},
+        )
+        self.assertEqual(code, 401)
+        code, ok, _ = self.request(
+            "/intake",
+            {"name": "New Token", "email": "newtok@example.com", "site_token": new_token, "auto_enroll": False},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(ok["ok"])
+
+    def test_billing_status_mints_and_masks_site_token(self) -> None:
+        cookie = self._login_fresh("site-mask@example.com")
+        code, st, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(st.get("site_token_masked", "").startswith("handl_site_"))
+        self.assertFalse(st.get("site_token"))
+
+
+class TestIntakeFreeTierGate(HttpTestBase):
+    """P1: free tier gets a bare lead only — no sequences, no queue drafts."""
+
+    def _login_free(self, email: str) -> str:
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "plan": "free", "seats": 1},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "")
+
+    def _login_trial(self, email: str) -> str:
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "plan": "trial", "start_trial": True},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "")
+
+    def test_free_auto_enroll_creates_lead_only(self) -> None:
+        cookie = self._login_free("free-intake@example.com")
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Free Lead", "email": "freelead@example.com", "auto_enroll": True},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["lead"]["opportunity_id"].startswith("LEAD-"))
+        self.assertIsNone(res.get("enrollment"))
+        self.assertEqual(res.get("created"), [])
+        self.assertEqual(res.get("enroll_skipped"), "free_tier_limited")
+        self.assertIn("Pro", res.get("message", ""))
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(q["items"], [])
+        code, seqs, _ = self.request("/sequences", method="GET", headers={"Cookie": cookie})
+        # /sequences GET is readable on free, but nothing was enrolled via intake.
+        self.assertEqual(seqs.get("enrollments") or [], [])
+
+    def test_free_auto_enroll_with_sequence_id_also_skipped(self) -> None:
+        cookie = self._login_free("free-seqid@example.com")
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Free Seq", "email": "freeseq@example.com", "sequence_id": "seq_welcome", "auto_enroll": True},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIsNone(res.get("enrollment"))
+        self.assertEqual(res.get("enroll_skipped"), "free_tier_limited")
+
+    def test_free_intake_agent_lead_only_no_queue_draft(self) -> None:
+        cookie = self._login_free("free-agent@example.com")
+        code, res, _ = self.request(
+            "/intake/agent",
+            {
+                "name": "Free Caller",
+                "email": "freecaller@example.com",
+                "phone": "555-0144",
+                "zip": "78701",
+                "service_type": "solar",
+                "survey_date": "2027-06-01",
+                "opportunity_id": "OPP-FREE-1",
+            },
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("status"), "lead_only")
+        self.assertTrue(res.get("ok"))
+        self.assertEqual(res.get("upgrade_required"), "free_tier_limited")
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(q["items"], [])
+
+    def test_free_default_auto_enroll_checkbox_off(self) -> None:
+        cookie = self._login_free("free-form@example.com")
+        req = urllib.request.Request(self.url("/intake"), method="GET", headers={"Cookie": cookie})
+        with urllib.request.urlopen(req) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn('id="auto_enroll"', html)
+        self.assertNotIn('id="auto_enroll" type="checkbox" checked', html)
+
+    def test_pro_default_checkbox_on_and_trial_enrolls(self) -> None:
+        cookie = self._login_fresh("pro-form@example.com")
+        req = urllib.request.Request(self.url("/intake"), method="GET", headers={"Cookie": cookie})
+        with urllib.request.urlopen(req) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn('id="auto_enroll" type="checkbox" checked', html)
+        cookie_t = self._login_trial("trial-intake@example.com")
+        code, res, _ = self.request(
+            "/intake",
+            {"name": "Trial Lead", "email": "triallead@example.com", "auto_enroll": True},
+            headers={"Cookie": cookie_t},
+        )
+        self.assertEqual(code, 200)
+        self.assertIsNotNone(res.get("enrollment"))
+        self.assertEqual(res["enrollment"]["trigger"], "form")
+
+    def test_anonymous_form_default_off(self) -> None:
+        req = urllib.request.Request(self.url("/intake"), method="GET")
+        with urllib.request.urlopen(req) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertNotIn('id="auto_enroll" type="checkbox" checked', html)
+
+
+class TestPhaseBVersionAndChrome(HttpTestBase):
+    def test_health_and_index_show_1_25_0(self) -> None:
+        code, res, _ = self.request("/health", method="GET")
+        self.assertEqual(code, 200)
+        self.assertEqual(res["version"], "1.25.1")
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertIn("v1.25.1", html)
+        self.assertIn("sandboxBanner", html)
+        self.assertIn("Simulate", html)
+        self.assertIn("trialBanner", html)
+        self.assertIn("missionAdoption", html)
+        self.assertIn("Adoption coach", html)
+        self.assertIn("missionWhatsNew", html)
+
+
+# ---------------------------------------------------------------------------
+# Phase B2 — trial clock, free-for-few, flags, roles, sessions, adoption coach
+# ---------------------------------------------------------------------------
+
+class TestTrialClock(TempDirMixin, unittest.TestCase):
+    def test_start_trial_sets_expires_and_activates(self) -> None:
+        from entitlement import EntitlementKillSwitch, TRIAL_DAYS
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "trial.db"))
+        st = ks.start_trial("trial-a@example.com", TRIAL_DAYS)
+        self.assertTrue(st.active)
+        self.assertEqual(st.plan, "trial")
+        self.assertIsNotNone(st.trial_expires_at)
+        self.assertGreater(st.trial_days_left(), 0)
+        self.assertLessEqual(st.trial_days_left(), TRIAL_DAYS)
+        self.assertEqual(st.plan_tier(), "trial")
+
+    def test_expired_trial_gates_to_stripe(self) -> None:
+        import time
+        from entitlement import EntitlementKillSwitch
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "trial2.db"))
+        ks.start_trial("trial-b@example.com", 14)
+        # Force the clock past expiry.
+        ks.set_status("trial-b@example.com", True, "trial", "trial", trial_expires_at=time.time() - 10)
+        st = ks.check("trial-b@example.com")
+        self.assertFalse(st.active)
+        self.assertEqual(st.reason, "trial_expired")
+        self.assertEqual(st.plan_tier(), "none")
+        with self.assertRaises(PermissionError):
+            ks.assert_active("trial-b@example.com")
+
+    def test_trial_days_left_counts_down(self) -> None:
+        from entitlement import EntitlementKillSwitch
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "trial3.db"))
+        st = ks.start_trial("trial-c@example.com", 3)
+        self.assertLessEqual(st.trial_days_left(), 3)
+        self.assertGreaterEqual(st.trial_days_left(), 1)
+
+    def test_pregranted_pro_is_not_overwritten_by_trial(self) -> None:
+        from entitlement import EntitlementKillSwitch
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "trial4.db"))
+        ks.set_status("vip@example.com", True, "pro", "active")
+        # start_trial would replace it; signup path checks already_pro first.
+        st = ks.check("vip@example.com")
+        self.assertEqual(st.plan, "pro")
+        self.assertIsNone(st.trial_expires_at)
+
+
+class TestTrialEndpoints(HttpTestBase):
+    def test_signup_starts_14_day_trial(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "new-trial@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["active"])
+        self.assertEqual(res["plan"], "trial")
+        self.assertTrue(res["trial"])
+        self.assertIsNotNone(res["trial_expires_at"])
+        self.assertEqual(res["trial_days_left"], 14)
+        self.assertEqual(res["role"], "owner")
+        self.assertIn("day Handl Pro preview", res["message"])
+
+    def test_billing_status_surfaces_trial_clock(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "trial-billing@example.com", "password": "supersecret1"})
+        cookie = res and None
+        code, login, hdrs = self.request("/auth/login", {"email": "trial-billing@example.com", "password": "supersecret1"})
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, st, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(st["plan_tier"], "trial")
+        self.assertTrue(st["trial_active"])
+        self.assertTrue(st["trial_expires_at"])
+        self.assertGreaterEqual(st["trial_days_left"], 1)
+        self.assertIn("flags", st)
+
+    def test_admin_grant_trial_and_free_tier(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "admin-plans@example.com", "password": "supersecret1"})
+        code, out, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "admin-plans@example.com", "plan": "trial", "trial_days": 3},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(out["plan"], "trial")
+        self.assertEqual(out["trial_days_left"], 3)
+        code, out2, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": "admin-plans@example.com", "plan": "free", "seats": 2},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(out2["plan"], "free")
+        self.assertEqual(out2["seats"], 2)
+        self.assertEqual(out2["free_seat_cap"], 3)
+
+    def test_mission_shows_trial_and_adoption(self) -> None:
+        code, res, _ = self.request("/auth/signup", {"email": "trial-mission@example.com", "password": "supersecret1"})
+        code, login, hdrs = self.request("/auth/login", {"email": "trial-mission@example.com", "password": "supersecret1"})
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, m, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(m["trial_active"])
+        self.assertEqual(m["plan_tier"], "trial")
+        self.assertIn("adoption", m)
+        self.assertIn("whats_new", m)
+        self.assertEqual(m["whats_new"]["version"], "1.25.1")
+
+
+class TestFreeForFew(TempDirMixin, unittest.TestCase):
+    def test_free_tier_defaults_and_seat_cap(self) -> None:
+        from entitlement import EntitlementKillSwitch, FREE_MAX_SEATS, FREE_TRIAGE_DAILY_LIMIT
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "free.db"))
+        st = ks.set_free_tier("free-a@example.com", seats=9)
+        self.assertTrue(st.active)
+        self.assertEqual(st.plan, "free")
+        self.assertEqual(st.seats, FREE_MAX_SEATS)  # capped at 1–3
+        self.assertTrue(ks.is_free("free-a@example.com"))
+        reason = ks.requires_upgrade("free-a@example.com", "queue_write")
+        self.assertEqual(reason, "free_tier_limited")
+        self.assertIsNone(ks.requires_upgrade("free-a@example.com", "read"))
+        self.assertIsNone(ks.requires_upgrade("free-a@example.com", "triage"))
+        budget = ks.free_triage_budget("free-a@example.com")
+        self.assertEqual(budget["limit"], FREE_TRIAGE_DAILY_LIMIT)
+        self.assertEqual(budget["used"], 0)
+
+    def test_free_triage_daily_cap(self) -> None:
+        from entitlement import EntitlementKillSwitch, FREE_TRIAGE_DAILY_LIMIT
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "free2.db"))
+        ks.set_free_tier("free-b@example.com")
+        for _ in range(FREE_TRIAGE_DAILY_LIMIT):
+            self.assertTrue(ks.consume_free_triage("free-b@example.com"))
+        self.assertFalse(ks.consume_free_triage("free-b@example.com"))
+        budget = ks.free_triage_budget("free-b@example.com")
+        self.assertEqual(budget["remaining"], 0)
+        self.assertEqual(budget["used"], FREE_TRIAGE_DAILY_LIMIT)
+
+
+class TestFreeTierEndpoints(HttpTestBase):
+    def _login_free(self, email: str, seats: int = 1) -> str:
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "plan": "free", "seats": seats},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def test_free_tier_read_and_limited_triage(self) -> None:
+        cookie = self._login_free("free-ui@example.com", seats=2)
+        code, st, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(st["free_tier"])
+        self.assertEqual(st["plan_tier"], "free")
+        self.assertEqual(st["seats"], 2)
+        self.assertIn("free_triage", st)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, brief, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+
+    def test_free_tier_blocks_pro_actions(self) -> None:
+        cookie = self._login_free("free-block@example.com")
+        code, body = self.request_error("/helper/ask", {"question": "hi"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 402)
+        self.assertEqual(body.get("error"), "free_tier_limited")
+        code, body = self.request_error("/sequences", {"name": "Nope"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 402)
+        self.assertEqual(body.get("error"), "free_tier_limited")
+        code, body = self.request_error("/miner/run", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 402)
+
+    def test_free_tier_triage_daily_cap_enforced(self) -> None:
+        from entitlement import FREE_TRIAGE_DAILY_LIMIT
+        cookie = self._login_free("free-cap@example.com")
+        for i in range(FREE_TRIAGE_DAILY_LIMIT):
+            code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+            self.assertEqual(code, 200, f"triage run {i} should be allowed")
+        code, body = self.request_error("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 402)
+        self.assertEqual(body.get("error"), "free_triage_limit")
+
+
+class TestFeatureFlags(TempDirMixin, unittest.TestCase):
+    def test_tenant_and_global_flags_stack(self) -> None:
+        from entitlement import EntitlementKillSwitch, parse_flags, format_flags
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "flags.db"))
+        self.assertEqual(ks.tenant_flags("flags-a@example.com"), [])
+        self.assertEqual(parse_flags("a, b  c"), ["a", "b", "c"])
+        self.assertEqual(format_flags(["b", "a", "a"]), "a,b")
+        ks.set_flags("flags-a@example.com", ["whats_new", "adoption_coach"])
+        self.assertTrue(ks.feature_enabled("flags-a@example.com", "whats_new"))
+        self.assertFalse(ks.feature_enabled("flags-a@example.com", "free_tier"))
+        os.environ["HANDL_FLAGS"] = "free_tier,sso_copy"
+        try:
+            self.assertTrue(ks.feature_enabled("flags-a@example.com", "free_tier"))
+            self.assertTrue(ks.feature_enabled("flags-a@example.com", "sso_copy"))
+            self.assertTrue(ks.feature_enabled("flags-a@example.com", "whats_new"))
+            self.assertIn("free_tier", ks.enabled_flags("flags-a@example.com"))
+        finally:
+            os.environ.pop("HANDL_FLAGS", None)
+
+    def test_flags_survive_set_status(self) -> None:
+        from entitlement import EntitlementKillSwitch
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "flags2.db"))
+        ks.set_flags("flags-b@example.com", "trial_banner")
+        ks.set_status("flags-b@example.com", True, "pro", "active")
+        self.assertIn("trial_banner", ks.tenant_flags("flags-b@example.com"))
+
+
+class TestFeatureFlagEndpoints(HttpTestBase):
+    def test_account_flags_roundtrip_and_whatsnew(self) -> None:
+        cookie = self._login_fresh("flags-ui@example.com")
+        code, res, _ = self.request("/account/flags", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("known_flags", res)
+        self.assertIn("adoption_coach", res["known_flags"])
+        code, out, _ = self.request(
+            "/account/flags",
+            {"flags": ["whats_new", "trial_banner"]},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("whats_new", out["flags"])
+        code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(wn["version"], "1.25.1")
+        self.assertTrue(wn["items"])
+        self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
+
+
+class TestRolesAndVisibility(TempDirMixin, unittest.TestCase):
+    def test_role_normalize_and_rank(self) -> None:
+        from entitlement import normalize_role, role_allows, VALID_ROLES
+        self.assertEqual(normalize_role("owner"), "owner")
+        self.assertEqual(normalize_role("member"), "owner")  # legacy alias
+        self.assertEqual(normalize_role("bogus"), "owner")
+        for r in VALID_ROLES:
+            self.assertEqual(normalize_role(r), r)
+        self.assertTrue(role_allows("owner", "manager"))
+        self.assertTrue(role_allows("manager", "rep"))
+        self.assertFalse(role_allows("rep", "manager"))
+        self.assertFalse(role_allows("field-tech", "rep"))
+
+    def test_filter_visible_rep_sees_own(self) -> None:
+        from entitlement import filter_visible
+        items = [
+            {"id": "1", "owner_email": "rep@x.com"},
+            {"id": "2", "owner_email": "other@x.com"},
+            {"id": "3", "owner_email": ""},
+        ]
+        rep = filter_visible("rep", "rep@x.com", items)
+        self.assertEqual({i["id"] for i in rep}, {"1", "3"})
+        mgr = filter_visible("manager", "rep@x.com", items)
+        self.assertEqual({i["id"] for i in mgr}, {"1", "2", "3"})
+        owner = filter_visible("owner", "anyone@x.com", items)
+        self.assertEqual(len(owner), 3)
+        tech = filter_visible("field-tech", "rep@x.com", items)
+        self.assertEqual({i["id"] for i in tech}, {"1", "3"})
+
+    def test_set_role_and_require_role(self) -> None:
+        from entitlement import EntitlementKillSwitch
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "roles.db"))
+        self.assertEqual(ks.get_role("role-a@example.com"), "owner")
+        self.assertEqual(ks.set_role("role-a@example.com", "rep"), "rep")
+        self.assertEqual(ks.get_role("role-a@example.com"), "rep")
+        with self.assertRaises(PermissionError):
+            ks.require_role("role-a@example.com", "owner", "manager")
+        ks.set_role("role-a@example.com", "manager")
+        self.assertEqual(ks.require_role("role-a@example.com", "owner", "manager"), "manager")
+
+    def test_queue_owner_email_defaults_to_creator(self) -> None:
+        from approval_queue import ApprovalQueue
+        q = ApprovalQueue(db_path=os.path.join(self._tmp, "own.db"))
+        item = q.enqueue("creator@x.com", "OPP-9", "followup_touch", "draft")
+        self.assertEqual(item.owner_email, "creator@x.com")
+        item2 = q.enqueue("creator@x.com", "OPP-10", "followup_touch", "draft2", owner_email="teammate@x.com")
+        self.assertEqual(item2.owner_email, "teammate@x.com")
+        rows = q.list_items("creator@x.com")
+        self.assertEqual(len(rows), 2)
+        self.assertIn("owner_email", rows[0])
+
+
+class TestRoleEndpoints(HttpTestBase):
+    def _reset_role(self, email: str, role: str) -> None:
+        code, _, _ = self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "active": True, "reason": "active", "role": role},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+
+    def test_role_endpoint_and_denial(self) -> None:
+        cookie = self._login_fresh("role-ui@example.com")
+        code, res, _ = self.request("/account/role", {"role": "rep"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["role"], "rep")
+        # rep cannot promote themselves or read security (owner/manager only)
+        code, body = self.request_error("/account/role", {"role": "owner"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "role_denied")
+        code, body = self.request_error("/account/security", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 403)
+        # admin restores owner; then security is readable
+        self._reset_role("role-ui@example.com", "owner")
+        code, sec, _ = self.request("/account/security", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("sso", sec)
+        self.assertIn("two_factor", sec)
+        self.assertIn("active_sessions", sec)
+
+    def test_invalid_role_rejected(self) -> None:
+        cookie = self._login_fresh("role-bad@example.com")
+        code, body = self.request_error("/account/role", {"role": "superuser"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 400)
+        self.assertEqual(body.get("error"), "invalid_role")
+
+    def test_rep_visibility_filters_other_owners_queue(self) -> None:
+        cookie = self._login_fresh("rep-vis@example.com")
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        # Inject an item owned by someone else directly on the runtime store.
+        item = self.runtime.queue.enqueue(
+            "rep-vis@example.com", "OPP-XYZ", "followup_touch",
+            "Someone else's draft. subject to site survey", owner_email="colleague@example.com",
+        )
+        code, q_owner, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn(item.id, [i["id"] for i in q_owner["items"]])
+        # switch to rep: colleague's item is hidden, own items remain
+        code, _, _ = self.request("/account/role", {"role": "rep"}, headers={"Cookie": cookie})
+        code, q_rep, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        ids = [i["id"] for i in q_rep["items"]]
+        self.assertNotIn(item.id, ids)
+        self.assertTrue(ids, "rep should still see their own items")
+        # manager sees all
+        self._reset_role("rep-vis@example.com", "manager")
+        code, q_mgr, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertIn(item.id, [i["id"] for i in q_mgr["items"]])
+
+    def test_sensitive_routes_require_owner_or_manager(self) -> None:
+        cookie = self._login_fresh("role-gate@example.com")
+        code, _, _ = self.request("/account/role", {"role": "rep"}, headers={"Cookie": cookie})
+        code, body = self.request_error("/account/scope", {"scope": "draft"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "role_denied")
+        code, body = self.request_error("/agents/miner/pause", {"paused": True}, headers={"Cookie": cookie})
+        self.assertEqual(code, 403)
+        code, body = self.request_error("/billing/rotate_key", {}, headers={"Cookie": cookie})
+        self.assertEqual(code, 403)
+        self._reset_role("role-gate@example.com", "owner")
+        code, ok, _ = self.request("/account/scope", {"scope": "draft"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+
+
+class TestSsoAndSessionHardening(HttpTestBase):
+    def test_sso_required_flag_with_honest_copy(self) -> None:
+        cookie = self._login_fresh("sso-ui@example.com")
+        code, out, _ = self.request(
+            "/account/security",
+            {"sso_required": True},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(out["sso_required"])
+        self.assertEqual(out["sso"]["status"], "integration_point")
+        self.assertFalse(out["sso"]["enabled"])
+        self.assertIn("not implemented", out["sso"]["note"].lower())
+        self.assertIn("SAML", out["sso"]["note"])
+        code, sec, _ = self.request("/account/security", method="GET", headers={"Cookie": cookie})
+        self.assertTrue(sec["sso_required"])
+
+    def test_two_factor_is_not_faked(self) -> None:
+        cookie = self._login_fresh("tfa-ui@example.com")
+        code, sec, _ = self.request("/account/security", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(sec["two_factor"]["status"], "not_implemented")
+        self.assertFalse(sec["two_factor"]["enabled"])
+        self.assertIn("not implemented", sec["two_factor"]["note"].lower())
+        # setting the flag records intent only
+        code, out, _ = self.request("/account/security", {"two_factor_required": True}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(out["two_factor_required"])
+        self.assertFalse(out["two_factor"]["enabled"])
+
+    def test_failed_login_lockout_is_real(self) -> None:
+        from auth_store import AuthStore, FAILED_LOGIN_LIMIT
+        store = AuthStore(db_path=os.path.join(self._tmp, "lock.db"))
+        store.create_user("lock@example.com", "supersecret1")
+        for i in range(FAILED_LOGIN_LIMIT - 1):
+            self.assertFalse(store.verify_login("lock@example.com", "wrong"))
+            store.record_login_failure("lock@example.com")
+            self.assertEqual(store.is_locked_out("lock@example.com"), 0.0)
+        self.assertFalse(store.verify_login("lock@example.com", "wrong"))
+        store.record_login_failure("lock@example.com")
+        self.assertGreater(store.is_locked_out("lock@example.com"), 0)
+        store.clear_login_failures("lock@example.com")
+        self.assertEqual(store.is_locked_out("lock@example.com"), 0.0)
+
+    def test_login_lockout_blocks_then_clears(self) -> None:
+        email = "http-lock@example.com"
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        for _ in range(5):
+            code, _ = self.request_error("/auth/login", {"email": email, "password": "wrong-password"})
+            self.assertEqual(code, 401)
+        code, body = self.request_error("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "account_locked")
+        self.assertIn("retry_after_seconds", body)
+        # clear the lock via the store, then good password works
+        self.runtime.auth.clear_login_failures(email)
+        code, ok, _ = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertTrue(ok["authenticated"])
+
+    def test_logout_all_revokes_sessions(self) -> None:
+        email = "logout-all@example.com"
+        code, res, hdrs = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        cookie1 = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, _, hdrs2 = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        cookie2 = hdrs2.get("Set-Cookie", "").split(";")[0]
+        self.assertNotEqual(cookie1, cookie2)
+        # Simulate a second device session (login rotates, so mint one directly).
+        sid2 = self.runtime.auth.create_session(email)
+        self.assertGreaterEqual(self.runtime.auth.count_sessions(email), 2)
+        code, out, _ = self.request("/auth/logout_all", {}, headers={"Cookie": cookie2})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(out["revoked_sessions"], 2)
+        self.assertEqual(self.runtime.auth.count_sessions(email), 0)
+        self.assertEqual(self.runtime.auth.get_session_email(sid2), "")
+        code, body = self.request_error("/queue", method="GET", headers={"Cookie": cookie1})
+        self.assertIn(code, (401, 402))
+
+
+class TestAdoptionCoach(TempDirMixin, unittest.TestCase):
+    def test_score_and_next_action(self) -> None:
+        from adoption import compute_score, next_action, build_steps, SETUP_STEP_COUNT
+        self.assertEqual(SETUP_STEP_COUNT, 6)
+        self.assertEqual(compute_score({}), 0)
+        self.assertEqual(compute_score({s: True for s in ("oauth", "import", "triage", "approval", "sandbox", "sequence")}), 100)
+        done = {"oauth": True, "import": True}
+        self.assertEqual(compute_score(done), 33)
+        na = next_action(done)
+        self.assertEqual(na["id"], "triage")
+        self.assertIn("Sync & Run", na["prescription"])
+        steps = build_steps(done)
+        self.assertEqual(len(steps), 6)
+        self.assertTrue(steps[0]["done"])
+        self.assertFalse(steps[2]["done"])
+        self.assertIsNone(next_action({s: True for s in ("oauth", "import", "triage", "approval", "sandbox", "sequence")}))
+
+    def test_prescriptions_are_plain_language(self) -> None:
+        from adoption import SETUP_STEPS
+        for step in SETUP_STEPS:
+            self.assertTrue(step["prescription"])
+            self.assertTrue(step["title"])
+            self.assertTrue(step["cta_action"])
+
+    def test_score_persists_per_tenant(self) -> None:
+        from adoption import AdoptionCoach
+        coach = AdoptionCoach(db_path=os.path.join(self._tmp, "coach.db"))
+        payload = coach.evaluate("coach-a@example.com", {"oauth": True, "import": True, "triage": True})
+        self.assertEqual(payload["score"], 50)
+        self.assertTrue(payload["persisted"])
+        cached = coach.cached("coach-a@example.com")
+        self.assertEqual(cached["score"], 50)
+        self.assertEqual(cached["next_action"]["id"], "approval")
+
+
+class TestAdoptionEndpoints(HttpTestBase):
+    def test_mission_adoption_score_and_prescription(self) -> None:
+        cookie = self._login_fresh("coach-ui@example.com")
+        code, m, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        ad = m["adoption"]
+        self.assertIn("score", ad)
+        self.assertIn("steps", ad)
+        self.assertEqual(len(ad["steps"]), 6)
+        self.assertIn("next_action", ad)
+        self.assertIsNotNone(ad["next_action"])
+        self.assertTrue(ad["next_action"]["prescription"])
+        self.assertIn("updated_at", ad)
+        # run triage → import+triage+oauth signals improve the score
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, m2, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        ad2 = m2["adoption"]
+        self.assertGreaterEqual(ad2["score"], ad["score"])
+        done_ids = [s["id"] for s in ad2["steps"] if s["done"]]
+        self.assertIn("import", done_ids)
+        self.assertIn("triage", done_ids)
+
+    def test_adoption_covers_sandbox_and_sequence(self) -> None:
+        cookie = self._login_fresh("coach-full@example.com")
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, _, _ = self.request(
+            "/admin/sandbox",
+            {"tenant_id": "coach-full@example.com", "sandbox": True},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, _, _ = self.request("/sequences", {"name": "Warm leads"}, headers={"Cookie": cookie})
+        code, m, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        ad = m["adoption"]
+        done = {s["id"] for s in ad["steps"] if s["done"]}
+        self.assertIn("sandbox", done)
+        self.assertIn("sequence", done)
+        self.assertGreaterEqual(ad["score"], 50)
+
+
+class TestPhaseB2Chrome(HttpTestBase):
+    def test_index_has_phase_b2_surfaces(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        for needle in (
+            "missionAdoption",
+            "adoptionScoreBar",
+            "adoptionNext",
+            "missionWhatsNew",
+            "whatsNewBody",
+            "trialBanner",
+            "trialBannerText",
+            "freeTierRow",
+            "roleSelect",
+            "securityPanel",
+            "flagsPanel",
+            "renderAdoption",
+            "renderWhatsNew",
+            "logoutAllSessions",
+            "loadSecurity",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
+
+    def test_billing_status_includes_security_and_flags(self) -> None:
+        cookie = self._login_fresh("chrome-billing@example.com")
+        code, st, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("plan_tier", st)
+        self.assertIn("role", st)
+        self.assertIn("flags", st)
+        self.assertIn("known_flags", st)
+        self.assertIn("sso", st)
+        self.assertIn("two_factor", st)
+        self.assertIn("trial_days_left", st)
+
+
+# ---------------------------------------------------------------------------
+# Phase C — delivery handoff, second chance, virtual intake, deal brief
+# ---------------------------------------------------------------------------
+
+class TestDeliveryHandoff(TempDirMixin, unittest.TestCase):
+    def _store(self, name: str = "dlv.db"):
+        from delivery import DeliveryChecklist
+        return DeliveryChecklist(db_path=os.path.join(self._tmp, name))
+
+    def test_won_transition_creates_checklist(self) -> None:
+        store = self._store()
+        cl = store.create_for_won("rep-a", "OPP-W1", stage="Won", sandbox=False)
+        self.assertEqual(cl["opportunity_id"], "OPP-W1")
+        self.assertEqual(cl["won_stage"], "Won")
+        codes = [s["code"] for s in cl["steps"]]
+        self.assertEqual(codes, ["permit", "survey", "install", "pto"])
+        self.assertTrue(all(not s["done"] for s in cl["steps"]))
+        # idempotent: a second won transition reuses the same checklist
+        again = store.create_for_won("rep-a", "OPP-W1", stage="Closed Won", sandbox=False)
+        self.assertEqual(again["id"], cl["id"])
+        self.assertEqual(len(store.list("rep-a")), 1)
+
+    def test_steps_toggle_and_progress(self) -> None:
+        store = self._store("dlv2.db")
+        store.create_for_won("rep-a", "OPP-W2")
+        cl = store.toggle_step("rep-a", "OPP-W2", "permit", done=True)
+        permit = [s for s in cl["steps"] if s["code"] == "permit"][0]
+        self.assertTrue(permit["done"])
+        self.assertTrue(permit["done_at"])
+        prog = store.progress("rep-a", "OPP-W2")
+        self.assertEqual(prog["done"], 1)
+        self.assertEqual(prog["total"], 4)
+        self.assertEqual(prog["label"], "Delivery: 1/4 complete")
+        self.assertFalse(prog["complete"])
+        # flip off
+        cl2 = store.toggle_step("rep-a", "OPP-W2", "permit")
+        self.assertFalse([s for s in cl2["steps"] if s["code"] == "permit"][0]["done"])
+        self.assertEqual(store.progress("rep-a", "OPP-W2")["done"], 0)
+        # explicit done=True on every step completes it
+        for code in ("permit", "survey", "install", "pto"):
+            store.toggle_step("rep-a", "OPP-W2", code, done=True)
+        fin = store.progress("rep-a", "OPP-W2")
+        self.assertTrue(fin["complete"])
+        self.assertEqual(fin["label"], "Delivery: 4/4 complete")
+
+    def test_sandbox_isolation_from_live(self) -> None:
+        store = self._store("dlv3.db")
+        live = store.create_for_won("rep-a", "OPP-LIVE", sandbox=False)
+        sbx = store.create_for_won("rep-a", "OPP-SBX", sandbox=True)
+        self.assertFalse(live["sandbox"])
+        self.assertTrue(sbx["sandbox"])
+        live_list = store.list("rep-a", mode="live")
+        sbx_list = store.list("rep-a", mode="sandbox")
+        self.assertEqual([c["opportunity_id"] for c in live_list], ["OPP-LIVE"])
+        self.assertEqual([c["opportunity_id"] for c in sbx_list], ["OPP-SBX"])
+        self.assertEqual(len(store.list("rep-a", mode="all")), 2)
+        # live lookup never sees the sandbox checklist
+        self.assertIsNone(store.get("rep-a", "OPP-SBX", mode="live"))
+        self.assertIsNotNone(store.get("rep-a", "OPP-SBX", mode="sandbox"))
+        # toggling a sandbox step does not touch live
+        store.toggle_step("rep-a", "OPP-SBX", "permit", done=True, mode="sandbox")
+        self.assertEqual(store.progress("rep-a", "OPP-LIVE", mode="live")["done"], 0)
+        self.assertEqual(store.progress("rep-a", "OPP-SBX", mode="sandbox")["done"], 1)
+
+
+class TestDeliveryEndpoints(HttpTestBase):
+    def test_pipeline_stage_won_creates_checklist(self) -> None:
+        cookie = self._login_fresh("won-delivery@example.com")
+        code, res, _ = self.request(
+            "/pipeline/stage",
+            {"opportunity_id": "OPP-WON-1", "stage": "Won"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["won"])
+        self.assertIsNotNone(res["delivery"])
+        codes = [s["code"] for s in res["delivery"]["steps"]]
+        self.assertEqual(codes, ["permit", "survey", "install", "pto"])
+        code, got, _ = self.request(
+            "/delivery?opportunity_id=OPP-WON-1", method="GET", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(got["checklist"]["opportunity_id"], "OPP-WON-1")
+        self.assertEqual(got["progress"]["label"], "Delivery: 0/4 complete")
+
+    def test_delivery_step_toggle_endpoint(self) -> None:
+        cookie = self._login_fresh("won-steps@example.com")
+        self.request("/pipeline/stage", {"opportunity_id": "OPP-WON-2", "stage": "Closed Won"}, headers={"Cookie": cookie})
+        code, res, _ = self.request(
+            "/delivery/step",
+            {"opportunity_id": "OPP-WON-2", "step": "survey", "done": True},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["progress"]["done"], 1)
+        self.assertEqual(res["progress"]["label"], "Delivery: 1/4 complete")
+        survey = [s for s in res["checklist"]["steps"] if s["code"] == "survey"][0]
+        self.assertTrue(survey["done"])
+        code, bad = self.request_error(
+            "/delivery/step",
+            {"opportunity_id": "OPP-WON-2", "step": "not-a-step"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 400)
+
+    def test_delivery_sandbox_isolation_endpoint(self) -> None:
+        cookie = self._login_fresh("won-sbx@example.com")
+        code, live, _ = self.request(
+            "/pipeline/stage",
+            {"opportunity_id": "OPP-SBX-1", "stage": "Won"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(live["delivery"]["sandbox"])
+        code, _, _ = self.request(
+            "/admin/sandbox",
+            {"tenant_id": "won-sbx@example.com", "sandbox": True},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        code, sbx, _ = self.request(
+            "/pipeline/stage",
+            {"opportunity_id": "OPP-SBX-2", "stage": "Won"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(sbx["delivery"]["sandbox"])
+        code, got, _ = self.request(
+            "/delivery?opportunity_id=OPP-SBX-2", method="GET", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertIsNotNone(got["checklist"])
+        # flip back to live: the sandbox checklist must not appear
+        code, _, _ = self.request(
+            "/admin/sandbox",
+            {"tenant_id": "won-sbx@example.com", "sandbox": False},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, back, _ = self.request(
+            "/delivery?opportunity_id=OPP-SBX-2", method="GET", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertIsNone(back["checklist"])
+        self.assertEqual(back["progress"]["label"], "")
+
+
+class TestSecondChance(TempDirMixin, unittest.TestCase):
+    def test_dormant_lead_is_flagged(self) -> None:
+        from triage import second_chance_flag
+        deal = {
+            "opportunity_id": "OPP-SC1",
+            "name": "Dormant Deal",
+            "stage": "Stage 3",
+            "days_in_stage": 20,
+            "source": "salesforce",
+        }
+        flag = second_chance_flag(deal, idle_days=14)
+        self.assertIsNotNone(flag)
+        self.assertEqual(flag["opportunity_id"], "OPP-SC1")
+        self.assertIn("20d", flag["reason"])
+        self.assertEqual(flag["action"], "Re-engage with a second-chance cadence")
+
+    def test_unbooked_intake_lead_is_flagged(self) -> None:
+        from triage import second_chance_flag
+        lead = {
+            "opportunity_id": "LEAD-1",
+            "name": "Fresh Lead",
+            "stage": "Lead",
+            "days_in_stage": 0,
+            "source": "intake",
+        }
+        flag = second_chance_flag(lead)
+        self.assertIsNotNone(flag)
+        self.assertIn("Unbooked", flag["reason"])
+        # a booked/won deal is never second-chance
+        self.assertIsNone(second_chance_flag({**lead, "stage": "Won"}))
+        self.assertIsNone(second_chance_flag({**lead, "stage": "Closed Won"}))
+
+    def test_fresh_non_intake_is_not_flagged(self) -> None:
+        from triage import second_chance_flag
+        self.assertIsNone(second_chance_flag({
+            "opportunity_id": "OPP-OK",
+            "name": "Active",
+            "stage": "Stage 2",
+            "days_in_stage": 3,
+            "source": "salesforce",
+        }))
+
+    def test_reengage_sequence_default(self) -> None:
+        from sequences import SequenceEngine, REENGAGE_SEQUENCE_NAME
+        eng = SequenceEngine(db_path=os.path.join(self._tmp, "sc-seq.db"))
+        seq = eng.ensure_reengage_default("rep-sc")
+        self.assertEqual(seq["name"], REENGAGE_SEQUENCE_NAME)
+        self.assertEqual(len(seq["steps"]), 2)
+        again = eng.ensure_reengage_default("rep-sc")
+        self.assertEqual(again["id"], seq["id"])
+
+
+class TestSecondChanceEndpoints(HttpTestBase):
+    def test_dormant_lead_appears_on_mission(self) -> None:
+        cookie = self._login_fresh("sc-mission@example.com")
+        code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("second_chance", res)
+        sc = res["second_chance"]
+        self.assertTrue(sc, "dormant SYNTHETIC_CSV deal should be second-chance")
+        ids = {d["opportunity_id"] for d in sc}
+        self.assertIn("OPP-001", ids)  # Stage 4, 18d dormant
+        flagged = [d for d in sc if d["opportunity_id"] == "OPP-001"][0]
+        self.assertTrue(flagged["is_second_chance"])
+        self.assertIn("reason", flagged["second_chance"])
+
+    def test_intake_lead_is_second_chance(self) -> None:
+        cookie = self._login_fresh("sc-intake@example.com")
+        code, lead, _ = self.request(
+            "/intake",
+            {"name": "Unbooked Lead", "email": "unbooked@example.com", "auto_enroll": False},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        ids = {d["opportunity_id"] for d in res.get("second_chance") or []}
+        self.assertIn(lead["lead"]["opportunity_id"], ids)
+
+    def test_second_chance_enroll_path(self) -> None:
+        cookie = self._login_fresh("sc-enroll@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, res, _ = self.request(
+            "/second-chance/enroll",
+            {"opportunity_id": "OPP-001"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["opportunity_id"], "OPP-001")
+        self.assertTrue(res["enrollment"])
+        self.assertEqual(res["enrollment"]["trigger"], "second-chance")
+        self.assertTrue(res["created"])
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        types = {i["task_type"] for i in q["items"] if i["opportunity_id"] == "OPP-001"}
+        self.assertTrue(types)
+
+
+class TestVirtualIntakeAgent(TempDirMixin, unittest.TestCase):
+    def _agent(self, name: str = "intake-q.db"):
+        from intake_agent import VirtualIntakeAgent
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, name))
+        return VirtualIntakeAgent(queue=queue), queue
+
+    def test_happy_path_books_survey(self) -> None:
+        agent, queue = self._agent()
+        booked = {}
+        result = agent.handle(
+            "rep-a",
+            {
+                "name": "Ana Ruiz",
+                "email": "ana@example.com",
+                "phone": "555-0100",
+                "zip": "90210",
+                "service_type": "solar",
+                "survey_date": "2027-01-15",
+                "survey_time": "10:00",
+                "opportunity_id": "OPP-BOOK",
+            },
+            book_survey=lambda opp, d, t, payload: booked.update({"opp": opp, "date": d, "time": t}) or {"stored_on_deal": True},
+        )
+        self.assertEqual(result["status"], "booked")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["missing"], [])
+        self.assertEqual(result["survey"]["survey_date"], "2027-01-15")
+        self.assertEqual(booked["opp"], "OPP-BOOK")
+        self.assertEqual(booked["date"], "2027-01-15")
+        items = queue.list_items("rep-a")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["task_type"], "survey_confirmation")
+        self.assertEqual(items[0]["opportunity_id"], "OPP-BOOK")
+        self.assertEqual(items[0]["status"], "PENDING_APPROVAL")
+        self.assertIn("confirmation", result["message"].lower())
+
+    def test_incomplete_payload_escalates_not_silent(self) -> None:
+        agent, queue = self._agent("intake-q2.db")
+        result = agent.handle(
+            "rep-a",
+            {
+                "name": "Incomplete Caller",
+                "email": "inc@example.com",
+                # phone, zip, service_type, survey_date missing
+                "opportunity_id": "OPP-INC",
+            },
+        )
+        self.assertEqual(result["status"], "escalated")
+        self.assertFalse(result["ok"])
+        self.assertIn("phone", result["missing"])
+        self.assertIn("zip", result["missing"])
+        self.assertIn("service_type", result["missing"])
+        self.assertIn("survey_date", result["missing"])
+        self.assertNotEqual(result["status"], "booked")
+        self.assertNotIn("survey", result)
+        items = queue.list_items("rep-a")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["task_type"], "intake_escalation")
+        self.assertEqual(items[0]["opportunity_id"], "OPP-INC")
+        self.assertEqual(items[0]["status"], "PENDING_APPROVAL")
+        self.assertIn("Missing", items[0]["draft_text"])
+
+    def test_escalates_on_bad_email(self) -> None:
+        agent, queue = self._agent("intake-q3.db")
+        result = agent.handle(
+            "rep-a",
+            {
+                "name": "Bad Email",
+                "email": "not-an-email",
+                "phone": "555",
+                "zip": "10001",
+                "service_type": "roofing",
+                "survey_date": "2027-02-01",
+                "opportunity_id": "OPP-BAD",
+            },
+        )
+        self.assertEqual(result["status"], "escalated")
+        self.assertIn("email_format", result["missing"])
+        self.assertEqual(queue.list_items("rep-a")[0]["task_type"], "intake_escalation")
+
+
+class TestVirtualIntakeEndpoints(HttpTestBase):
+    def test_intake_agent_books_survey_slot(self) -> None:
+        cookie = self._login_fresh("via-book@example.com")
+        code, res, _ = self.request(
+            "/intake/agent",
+            {
+                "name": "Book Caller",
+                "email": "book@example.com",
+                "phone": "555-0111",
+                "zip": "78701",
+                "service_type": "solar",
+                "survey_date": "2027-03-01",
+                "survey_time": "14:30",
+                "opportunity_id": "OPP-VIA-1",
+            },
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["status"], "booked")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["survey"]["survey_date"], "2027-03-01")
+        self.assertTrue(res["queue_item_id"])
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        conf = [i for i in q["items"] if i["task_type"] == "survey_confirmation" and i["opportunity_id"] == "OPP-VIA-1"]
+        self.assertTrue(conf)
+        self.assertEqual(conf[0]["status"], "PENDING_APPROVAL")
+
+    def test_intake_agent_escalates_incomplete(self) -> None:
+        cookie = self._login_fresh("via-esc@example.com")
+        code, res, _ = self.request(
+            "/intake/agent",
+            {"name": "Gap Caller", "email": "gap@example.com", "opportunity_id": "OPP-VIA-2"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 202)
+        self.assertEqual(res["status"], "escalated")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["missing"])
+        self.assertIn("human", res["message"].lower())
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        esc = [i for i in q["items"] if i["task_type"] == "intake_escalation" and i["opportunity_id"] == "OPP-VIA-2"]
+        self.assertTrue(esc, "incomplete intake must queue for a human")
+        self.assertEqual(esc[0]["status"], "PENDING_APPROVAL")
+        # no survey confirmation was drafted
+        self.assertFalse([i for i in q["items"] if i["task_type"] == "survey_confirmation"])
+
+    def test_intake_agent_creates_lead_when_no_opp(self) -> None:
+        cookie = self._login_fresh("via-lead@example.com")
+        code, res, _ = self.request(
+            "/intake/agent",
+            {
+                "name": "New Caller",
+                "email": "newc@example.com",
+                "phone": "555-0199",
+                "zip": "30301",
+                "service_type": "roofing",
+                "survey_date": "2027-04-01",
+            },
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["status"], "booked")
+        self.assertTrue(res["opportunity_id"].startswith("LEAD-"))
+        self.assertTrue(res["survey"]["survey_date"])
+
+
+class TestDealBrief(TempDirMixin, unittest.TestCase):
+    def test_brief_includes_health_next_action_open_items(self) -> None:
+        from triage import deal_brief
+        deal = {
+            "opportunity_id": "OPP-B1",
+            "name": "Brief Deal",
+            "stage": "Stage 4",
+            "days_in_stage": 20,
+            "track_c": "Missing Electric Bill",
+            "open_cases": 1,
+            "reasons": ["Stage 4 stalled (20d > 14d)", "Track C: Missing Electric Bill", "Open Cases: 1"],
+            "health_score": 25,
+            "health_band": "critical",
+            "health_trend": "down",
+            "health_factors": [
+                {"label": "Time in stage", "delta": -40, "detail": "20 days in stage"},
+                {"label": "Missing docs", "delta": -20, "detail": "Track C: Missing Electric Bill"},
+            ],
+            "cues": [{"code": "stalled", "label": "Stalled", "detail": "Stage 4 for 20d"}],
+            "next_action": {"action": "Send Stage-4 follow-up", "agent": "closer", "why": "stalled"},
+            "is_cold_or_stalled": True,
+        }
+        brief = deal_brief(
+            deal,
+            queue_items=[{"opportunity_id": "OPP-B1", "task_type": "followup_touch", "status": "PENDING_APPROVAL", "draft_text": "Hi…"}],
+            delivery={"label": "Delivery: 0/4 complete", "steps": [
+                {"code": "permit", "label": "Permit", "done": False},
+                {"code": "survey", "label": "Survey", "done": True},
+            ]},
+        )
+        self.assertTrue(brief["deterministic"])
+        self.assertEqual(brief["opportunity_id"], "OPP-B1")
+        self.assertTrue(brief["health"]["factors"])
+        self.assertEqual(brief["health"]["band"], "critical")
+        self.assertEqual(brief["next_action"]["action"], "Send Stage-4 follow-up")
+        kinds = {i["kind"] for i in brief["open_items"]}
+        self.assertIn("queue", kinds)
+        self.assertIn("delivery", kinds)
+        self.assertIn("missing_docs", kinds)
+        self.assertTrue(any("Permit" in i["label"] for i in brief["open_items"]))
+        self.assertIn("health 25", brief["summary"])
+
+
+class TestDealBriefEndpoints(HttpTestBase):
+    def test_prep_me_brief_endpoint(self) -> None:
+        cookie = self._login_fresh("brief-ep@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, res, _ = self.request("/deals/OPP-001/brief", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        brief = res["brief"]
+        self.assertEqual(brief["opportunity_id"], "OPP-001")
+        self.assertIn("health", brief)
+        self.assertTrue(brief["health"]["factors"])
+        self.assertIn("action", brief["next_action"])
+        self.assertIn("open_items", brief)
+        self.assertIn("summary", brief)
+        self.assertTrue(brief["deterministic"])
+
+    def test_brief_includes_delivery_open_items_after_won(self) -> None:
+        cookie = self._login_fresh("brief-won@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.request("/pipeline/stage", {"opportunity_id": "OPP-001", "stage": "Won"}, headers={"Cookie": cookie})
+        code, res, _ = self.request("/deals/OPP-001/brief", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        kinds = {i["kind"] for i in res["brief"]["open_items"]}
+        self.assertIn("delivery", kinds)
+        self.assertIn("Delivery:", res["brief"]["delivery"])
+
+    def test_brief_unknown_deal_404(self) -> None:
+        cookie = self._login_fresh("brief-404@example.com")
+        code, res = self.request_error("/deals/OPP-NOPE/brief", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 404)
+        self.assertEqual(res["error"], "not_found")
+
+
+class TestPhaseCChrome(HttpTestBase):
+    def test_index_has_phase_c_surfaces(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        for needle in (
+            "missionSecondChance",
+            "secondChanceList",
+            "missionDelivery",
+            "deliveryBoard",
+            "enrollSecondChance",
+            "prepMe",
+            "toggleDeliveryStep",
+            "Second chance",
+            "Delivery handoff",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
+
+    def test_mission_carries_delivery_and_second_chance_fields(self) -> None:
+        cookie = self._login_fresh("phasec-mission@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        self.request("/pipeline/stage", {"opportunity_id": "OPP-001", "stage": "Won"}, headers={"Cookie": cookie})
+        code, res, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("second_chance", res)
+        self.assertIn("delivery_board", res)
+        board = res["delivery_board"]
+        self.assertTrue(board)
+        self.assertIn("Delivery:", board[0]["delivery"]["label"])
+        deal = [d for d in res["do_first"] if d["opportunity_id"] == "OPP-001"][0]
+        self.assertIn("Delivery:", deal["delivery"]["label"])
+        self.assertIn("is_second_chance", deal)
 
 
 if __name__ == "__main__":

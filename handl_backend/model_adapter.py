@@ -40,4 +40,15 @@ class DefaultTemplateAdapter(AgenticModelAdapter):
             if language == "es":
                 return f"Hola {name}, damos seguimiento a su proyecto solar. ¿Le gustaría agendar el siguiente paso?{self.DISCLAIMER_ES}"
             return f"Hi {name}, circling back on your solar project. Ready to lock in the next step?{self.DISCLAIMER_EN}"
+        if task_type == "survey_confirmation":
+            when = f"{context.get('survey_date', '')} {context.get('survey_time', '')}".strip() or "the scheduled time"
+            svc = context.get("service_type", "site survey")
+            if language == "es":
+                return f"Hola {name}, confirmamos su inspección de {svc} el {when}. Responda para reprogramar.{self.DISCLAIMER_ES}"
+            return f"Hi {name}, confirming your {svc} survey on {when}. Reply here to reschedule.{self.DISCLAIMER_EN}"
+        if task_type == "intake_escalation":
+            return (
+                f"Intake needs a human touch for {name}. "
+                f"Missing or unclear details: {context.get('missing', 'see intake payload')}."
+            )
         return f"Hi {name}, following up on your solar project.{self.DISCLAIMER_EN}"

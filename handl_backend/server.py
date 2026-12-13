@@ -13,15 +13,34 @@ import time
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 from urllib import request as urlrequest
 from urllib.error import URLError
 
 from approval_queue import ApprovalQueue
+from agents import AgentRegistry
+from adoption import AdoptionCoach, signals_from_runtime, SETUP_STEPS
 from auth_store import AuthStore, data_dir
 from backup import run_backup, schedule_daily_backup
-from entitlement import EntitlementKillSwitch
+from delivery import DeliveryChecklist, is_won_stage
+from entitlement import (
+    EntitlementKillSwitch,
+    VALID_AGENT_SCOPES,
+    DEFAULT_AGENT_SCOPE,
+    VALID_ROLES,
+    ROLE_RANK,
+    normalize_role,
+    role_allows,
+    filter_visible,
+    parse_flags,
+    format_flags,
+    KNOWN_FLAGS,
+    TRIAL_DAYS,
+    FREE_MAX_SEATS,
+    FREE_TRIAGE_DAILY_LIMIT,
+)
 from integrations import IntegrationManager
+from intake_agent import VirtualIntakeAgent
 from mail_intake import fetch_local_inbox
 from ai_client import HttpModelAdapter, adapter_for
 from oauth_client import (
@@ -34,9 +53,15 @@ from oauth_client import (
     new_pkce,
 )
 from model_adapter import DefaultTemplateAdapter
-from triage import mine_opportunities, triage_pipeline_csv
+from sequences import SequenceEngine
+from triage import (
+    deal_brief,
+    mine_opportunities,
+    second_chance_flag,
+    triage_pipeline_csv,
+)
 
-HANDL_VERSION = "1.21.3"
+HANDL_VERSION = "1.25.1"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -201,12 +226,22 @@ class HandlRuntime:
         self.model = DefaultTemplateAdapter()
         self.model_config: Dict[str, Dict[str, str]] = {}
         self.queue = ApprovalQueue(db_path=db_path)
+        self.agents = AgentRegistry(db_path=db_path)
+        self.sequences = SequenceEngine(db_path=db_path)
+        self.delivery = DeliveryChecklist(db_path=db_path)
+        self.intake_agent = VirtualIntakeAgent(queue=self.queue, agents=self.agents)
         self.integrations = IntegrationManager()
+        self.adoption = AdoptionCoach(store=self.kill_switch)
         self.override_codes: Dict[str, str] = {}
+        # Live pipeline state. Sandbox tenants write to the shadow buckets instead so
+        # live Mission/Pipeline counts and billing never mix in sandbox rows.
         self.pipelines: Dict[str, str] = {}
         self.last_brief: Dict[str, Dict[str, int]] = {}
         self.brief_history: Dict[str, List[Dict[str, int]]] = {}
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
+        self.pipelines_sbx: Dict[str, str] = {}
+        self.last_brief_sbx: Dict[str, Dict[str, int]] = {}
+        self.synced_opps_sbx: Dict[str, List[Dict[str, Any]]] = {}
         self.admin_sessions: Dict[str, float] = {}
         self.stripe_customer_tenants: Dict[str, str] = {}
         self.agent_key = getattr(self.config, "agent_key", "") or os.environ.get("HANDL_AGENT_API_KEY", "")
@@ -273,6 +308,83 @@ class HandlRuntime:
 
     def generate_draft(self, tenant: str, task_type: str, context: Dict[str, Any], language: str = "en") -> str:
         return self.model_for(tenant).generate_draft(task_type, context, language)
+
+    def sandbox_on(self, tenant: str) -> bool:
+        return self.kill_switch.is_sandbox(tenant)
+
+    def queue_mode(self, tenant: str) -> str:
+        return "sandbox" if self.sandbox_on(tenant) else "live"
+
+    def store_pipeline(
+        self,
+        tenant: str,
+        csv_str: str,
+        do_first: List[Dict[str, Any]],
+        brief_summary: Dict[str, int],
+    ) -> None:
+        """Persist a triage result into the live or sandbox bucket — never both."""
+        if self.sandbox_on(tenant):
+            self.pipelines_sbx[tenant] = csv_str
+            self.synced_opps_sbx[tenant] = do_first
+            self.last_brief_sbx[tenant] = brief_summary
+            return
+        self.pipelines[tenant] = csv_str
+        self.synced_opps[tenant] = do_first
+        self.last_brief[tenant] = brief_summary
+        hist = self.brief_history.setdefault(tenant, [])
+        hist.append(dict(brief_summary))
+        del hist[:-14]
+
+    def pipeline_state(self, tenant: str) -> Dict[str, Any]:
+        """Current-mode pipeline view: sandbox bucket when sandbox is on, else live."""
+        if self.sandbox_on(tenant):
+            return {
+                "csv": self.pipelines_sbx.get(tenant, ""),
+                "synced_opps": self.synced_opps_sbx.get(tenant, []),
+                "last_brief": self.last_brief_sbx.get(tenant, {}),
+            }
+        return {
+            "csv": self.pipelines.get(tenant, ""),
+            "synced_opps": self.synced_opps.get(tenant, []),
+            "last_brief": self.last_brief.get(tenant, {}),
+        }
+
+    def add_lead(self, tenant: str, name: str, email: str, phone: str = "", notes: str = "", source: str = "intake") -> Dict[str, Any]:
+        """Form -> lead: durable captured row + a visible lead card in the current-mode pipeline."""
+        import uuid as _uuid
+        opp_id = "LEAD-" + str(_uuid.uuid4())[:8].upper()
+        sandbox = self.sandbox_on(tenant)
+        row = {
+            "opportunity_id": opp_id,
+            "name": name or email or "New lead",
+            "email": email or "",
+            "phone": phone or "",
+            "stage": "Lead",
+            "notes": notes or "",
+            "source": source or "intake",
+        }
+        self.queue.save_captured_rows(tenant, "intake", title=row["name"], url="", rows=[row], sandbox=sandbox)
+        lead = {
+            "opportunity_id": opp_id,
+            "name": row["name"],
+            "stage": "Lead",
+            "days_in_stage": 0,
+            "email": row["email"],
+            "reasons": ["New lead from intake"],
+            "health_score": 100,
+            "health_band": "healthy",
+            "health_factors": [{"label": "New lead", "delta": 0, "detail": f"Source: {row['source']}"}],
+            "health_trend": "new",
+            "cues": [],
+            "next_action": {"action": "Reach out to new lead", "agent": "closer", "why": "Form intake"},
+            "is_cold_or_stalled": False,
+            "source": row["source"],
+            "sandbox": sandbox,
+        }
+        bucket = self.synced_opps_sbx if sandbox else self.synced_opps
+        bucket.setdefault(tenant, []).append(lead)
+        self.queue._log(tenant, opp_id, "LEAD_CREATED" + (":SANDBOX" if sandbox else ""))
+        return lead
 
 
 def create_handler(runtime: HandlRuntime):
@@ -441,6 +553,29 @@ def create_handler(runtime: HandlRuntime):
     #relayDock { width: calc(100vw - 24px); right: 12px; left: 12px; bottom: 56px; }
     #mobileThemeBtn { display: inline-flex; }
   }
+  .health-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); cursor:help; }
+  .health-chip.healthy { background:rgba(16,185,129,0.14); color:var(--green); border-color:rgba(16,185,129,0.28); }
+  .health-chip.at_risk { background:rgba(245,158,11,0.14); color:var(--amber); border-color:rgba(245,158,11,0.28); }
+  .health-chip.critical { background:rgba(239,68,68,0.14); color:var(--red); border-color:rgba(239,68,68,0.28); }
+  .health-factors { margin:6px 0 0; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:rgba(255,255,255,0.03); font-size:11px; color:var(--muted); }
+  .health-factors li { margin:2px 0; }
+  .cue-tag { display:inline-flex; align-items:center; padding:2px 7px; border-radius:999px; font-size:10.5px; font-weight:600; margin-right:4px; }
+  .cue-tag.stalled, .cue-tag.cold { background:rgba(239,68,68,0.15); color:var(--red); }
+  .cue-tag.cooling { background:rgba(245,158,11,0.15); color:var(--amber); }
+  .cue-tag.missing_docs { background:rgba(99,102,241,0.15); color:var(--accent); }
+  .cue-tag.open_cases { background:rgba(245,158,11,0.15); color:var(--amber); }
+  .agent-card { border:1px solid var(--border); border-radius:var(--r-md); padding:12px 14px; margin-bottom:8px; background:transparent; }
+  .agent-card.paused { opacity:0.55; }
+  .agent-log { max-height:110px; overflow:auto; font-size:11px; color:var(--muted); margin-top:8px; border-top:1px solid var(--border); padding-top:6px; }
+  .checklist-step { display:flex; gap:10px; align-items:flex-start; padding:8px 0; border-bottom:1px solid var(--border); }
+  .checklist-step:last-child { border-bottom:none; }
+  .checklist-num { width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; flex-shrink:0; background:rgba(255,255,255,0.06); color:var(--muted); }
+  .checklist-step.done .checklist-num { background:rgba(16,185,129,0.2); color:var(--green); }
+  .intent-empty { text-align:left; padding:18px 12px; }
+  .intent-empty h3 { margin:0 0 6px; font-size:14px; color:var(--text); }
+  .intent-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .credit-meter { height:8px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden; margin:8px 0 4px; }
+  .credit-meter > span { display:block; height:100%; background:linear-gradient(90deg,var(--accent),var(--green)); }
 </style>
 </head>
 <body>
@@ -480,6 +615,15 @@ def create_handler(runtime: HandlRuntime):
 </aside>
 
 <main>
+  <div id="sandboxBanner" class="hidden" role="status" style="display:none;align-items:center;gap:10px;margin:0 0 14px;padding:10px 14px;border-radius:12px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.45);color:var(--green);font-size:12px;font-weight:600;letter-spacing:0.3px;">
+    <span style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);display:inline-block;flex-shrink:0;"></span>
+    <span>Sandbox — writes are isolated from live pipeline, mail, and billing</span>
+  </div>
+  <div id="trialBanner" class="hidden" role="status" style="display:none;align-items:center;gap:10px;margin:0 0 14px;padding:10px 14px;border-radius:12px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:var(--amber);font-size:12px;font-weight:600;letter-spacing:0.3px;">
+    <span style="width:10px;height:10px;border-radius:50%;background:var(--amber);box-shadow:0 0 10px var(--amber);display:inline-block;flex-shrink:0;"></span>
+    <span id="trialBannerText">Trial ends soon</span>
+    <button class="btn btn-sm" style="margin-left:auto;" onclick="openCheckout()">Subscribe</button>
+  </div>
   <div id="tab-mission">
     <div class="top">
       <div>
@@ -520,20 +664,114 @@ def create_handler(runtime: HandlRuntime):
         <span style="font-size:18px;">🔄</span>
         <div style="flex:1;">
           <strong style="font-size:13px;">Connect live sync — Handl reads your open CRM / mail windows</strong>
-          <div style="font-size:11px;color:var(--muted);">Click here → Tech Stack &amp; Vault · No CSV required</div>
+          <div style="font-size:11px;color:var(--muted);">Click here → Tech Stack & Vault · No CSV required</div>
         </div>
         <span class="tag ok">Recommended</span>
       </div>
     </div>
+
+    <div class="card" id="missionChecklist" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Guided setup checklist</h2>
+          <span style="font-size:11px;color:var(--muted);">Five steps to a working sales OS</span>
+        </div>
+        <span class="tag" id="checklistProgress">0 / 5</span>
+      </div>
+      <div id="checklistBody"><p class="empty-state">Loading checklist…</p></div>
+    </div>
+
+    <div class="card" id="missionAdoption" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Adoption coach</h2>
+          <span style="font-size:11px;color:var(--muted);">Setup completeness · next best action</span>
+        </div>
+        <span class="tag" id="adoptionScoreTag">—</span>
+      </div>
+      <div class="credit-meter" style="height:10px;"><span id="adoptionScoreBar" style="width:0%"></span></div>
+      <div id="adoptionNext" style="margin-top:10px;font-size:12px;color:var(--muted);">Loading…</div>
+      <div id="adoptionSteps" style="margin-top:10px;"></div>
+    </div>
+
+    <div class="card" id="missionWhatsNew" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>What's New</h2>
+          <span style="font-size:11px;color:var(--muted);" id="whatsNewVersion">v__HANDL_VERSION__</span>
+        </div>
+      </div>
+      <div id="whatsNewBody"><p class="empty-state">Loading release notes…</p></div>
+    </div>
+
+    <div class="card" id="missionAgents" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Named agents</h2>
+          <span style="font-size:11px;color:var(--muted);">Miner · Triage · Relay · Closer · Hygiene — every write goes through the Sign-Off Queue</span>
+        </div>
+        <button class="btn btn-sm btn-ghost" onclick="loadAgents(true)">Refresh</button>
+      </div>
+      <div id="agentsList"><p class="empty-state">Loading agents…</p></div>
+    </div>
+
+    <div class="card" id="missionSequences" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Sequences & cadences</h2>
+          <span style="font-size:11px;color:var(--muted);">Multi-step follow-up: draft + task + delay · stop on reply</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm btn-ghost" onclick="loadSequences()">Refresh</button>
+          <button class="btn btn-sm" onclick="advanceSequences()">Run due steps</button>
+        </div>
+      </div>
+      <div id="sequencesList"><p class="empty-state">No sequences yet. Create one below or use the Welcome cadence.</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+        <select id="seqPick" class="field" style="min-width:170px;" aria-label="Sequence"><option value="">Welcome cadence</option></select>
+        <input id="seqOpp" class="field" placeholder="Opportunity ID (e.g. OPP-001)" style="flex:1;min-width:150px;" />
+        <input id="seqEmail" class="field" placeholder="Contact email (optional)" style="flex:1;min-width:150px;" />
+        <button class="btn btn-sm" onclick="enrollSequence()">Enroll</button>
+        <button class="btn btn-sm btn-ghost" onclick="openIntakeForm()">Open intake form</button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <div>
-          <h2>Prioritized Opportunities</h2>
-          <span style="font-size:11px;color:var(--muted);">Criteria: Stage 4 &gt; 14d · Track C Missing Docs · Open Cases &gt; 0</span>
+          <h2>Do-first queue</h2>
+          <span style="font-size:11px;color:var(--muted);">Criteria: Stage 4 > 14d · Track C Missing Docs · Open Cases > 0</span>
         </div>
         <span style="font-size:11px;color:var(--muted);">Deterministic Rules</span>
       </div>
-      <div id="oppList"><p class="empty-state">Run Sync &amp; Run Pipeline to surface Stage-4 stalls, Track C gaps, and open cases.</p></div>
+      <div id="oppList"><p class="empty-state">Run Sync & Run Pipeline to surface Stage-4 stalls, Track C gaps, and open cases.</p></div>
+    </div>
+
+    <div class="grid" style="margin-top:14px;">
+      <div class="card">
+        <div class="card-head"><h2>Cold & stalled deals</h2><span style="font-size:11px;color:var(--muted);">Heat cues</span></div>
+        <div id="coldStalledList"><p class="empty-state">No cold or stalled deals yet. Run a pipeline sync to see heat cues.</p></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Next actions</h2><span style="font-size:11px;color:var(--muted);">Top moves</span></div>
+        <div id="nextActionsList"><p class="empty-state">Actions appear after triage scores your pipeline.</p></div>
+      </div>
+    </div>
+
+    <div class="grid" style="margin-top:14px;">
+      <div class="card" id="missionSecondChance">
+        <div class="card-head"><h2>Second chance</h2><span style="font-size:11px;color:var(--muted);">Dormant · unbooked</span></div>
+        <div id="secondChanceList"><p class="empty-state">No second-chance leads right now. Dormant and unbooked intake leads show up here.</p></div>
+      </div>
+      <div class="card" id="missionDelivery">
+        <div class="card-head"><h2>Delivery handoff</h2><span style="font-size:11px;color:var(--muted);">Permit · survey · install · PTO</span></div>
+        <div id="deliveryBoard"><p class="empty-state">Won deals open a delivery checklist here.</p></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px;">
+      <div class="card-head"><h2>Recent approvals</h2><span style="font-size:11px;color:var(--muted);">Approve · edit · reject trail</span></div>
+      <div id="recentApprovals"><p class="empty-state">No approvals yet. Review drafts in the Sign-Off Queue.</p></div>
     </div>
   </div>
 
@@ -679,8 +917,14 @@ def create_handler(runtime: HandlRuntime):
       </div>
       <div id="minerRelayReply" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
     </div>
-    <div class="card"><div id="minerResults"><div class="empty-state" style="text-align:left;padding:14px 8px;">
-      <p style="margin:0;">Set parameters and click Mine &amp; Prompt Outreach.</p>
+    <div class="card"><div id="minerResults"><div class="empty-state intent-empty" style="text-align:left;padding:14px 8px;">
+      <h3 style="margin:0 0 6px;">What are you here to do?</h3>
+      <p style="margin:0;">Mine dormant leads by age and stage, or load the sample pipeline first.</p>
+      <div class="intent-actions">
+        <button type="button" class="btn btn-sm" onclick="startSamplePipeline();showTab('miner', document.querySelectorAll('.nav-btn')[5]);">Load sample pipeline</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="runMiner()">Run miner now</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="showTab('mission', document.querySelectorAll('.nav-btn')[0])">Back to Mission</button>
+      </div>
     </div></div></div>
   </div>
 
@@ -725,6 +969,14 @@ def create_handler(runtime: HandlRuntime):
         <div><strong>Handl Pro — Single Paid Plan</strong><br><span style="font-size:12px;color:var(--muted);">$49/month · Full Autonomous Pipeline, Relay, Voice Coaching &amp; Vault</span></div>
         <span class="tag" id="planStatusTag">Checking…</span>
       </div>
+      <div class="row" id="trialRow" style="display:none;">
+        <div><strong id="trialTitle">Pro preview</strong><br><span style="font-size:12px;color:var(--muted);" id="trialDetail">Your 14-day trial is running.</span></div>
+        <span class="tag" id="trialDaysTag">Trial</span>
+      </div>
+      <div class="row" id="freeTierRow" style="display:none;">
+        <div><strong>Free for few</strong><br><span style="font-size:12px;color:var(--muted);" id="freeTierDetail">1–3 seats · read + limited triage</span></div>
+        <span class="tag" id="freeSeatsTag">Free</span>
+      </div>
       <div class="row">
         <div><strong>Backend Kill Switch</strong><br><span style="font-size:12px;color:var(--muted);">Suspends all autonomous execution if subscription is unpaid</span></div>
         <span class="tag" id="killSwitchTag">Checking…</span>
@@ -736,6 +988,64 @@ def create_handler(runtime: HandlRuntime):
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Roles & visibility</h2><span style="font-size:11px;color:var(--muted);">owner · manager · rep · field-tech</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Reps and field-techs see their own (or unassigned) deals. Managers and owners see all. Sensitive routes — billing keys, agent live mode, scope changes — require owner or manager.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="roleSelect" class="field" style="min-width:180px;" onchange="saveRole()">
+          <option value="owner">Owner — full control</option>
+          <option value="manager">Manager — see all deals</option>
+          <option value="rep">Rep — see own deals</option>
+          <option value="field-tech">Field-tech — see own deals</option>
+        </select>
+        <span class="tag" id="roleTag">…</span>
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Security & sessions</h2><span style="font-size:11px;color:var(--muted);">SSO · 2FA · session controls</span></div>
+      <div id="securityPanel" style="font-size:12px;color:var(--muted);">Loading security posture…</div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-ghost btn-sm" onclick="logoutAllSessions()">Sign out all sessions</button>
+        <button class="btn btn-ghost btn-sm" onclick="loadSecurity()">Refresh</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Feature flags</h2><span style="font-size:11px;color:var(--muted);">Staged rollout · HANDL_FLAGS</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Global flags come from <code>HANDL_FLAGS</code>; per-tenant flags stack on top. What's New lists what's on.</p>
+      <div id="flagsPanel" style="font-size:12px;color:var(--muted);">Loading flags…</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+        <input id="flagsInput" class="field" placeholder="e.g. adoption_coach, whats_new" style="flex:1;min-width:180px;" />
+        <button class="btn btn-sm" onclick="saveFlags()">Save flags</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Agent permissions</h2><span style="font-size:11px;color:var(--muted);">Per-tenant scope for named agents</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Control how far Miner, Triage, Relay, Closer, and Hygiene can go. Every write still lands in the Sign-Off Queue unless you choose live writes.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="agentScopeSelect" class="field" style="min-width:220px;" onchange="saveAgentScope()">
+          <option value="read-only">Read-only — agents observe only</option>
+          <option value="draft">Draft — agents draft, you approve</option>
+          <option value="write-with-approve">Write with approve — auto-queue + disclaimer lock</option>
+          <option value="write-live">Write live — agents may act autonomously</option>
+        </select>
+        <span class="tag" id="agentScopeTag">…</span>
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>AI credits</h2><span style="font-size:11px;color:var(--muted);">Visible pool · stub meter</span></div>
+      <div style="font-size:12px;color:var(--muted);">Drafts and agent runs draw from this workspace pool.</div>
+      <div class="credit-meter"><span id="creditMeterBar" style="width:100%"></span></div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);">
+        <span id="creditMeterText">Sign in to see credits</span>
+        <button class="btn btn-sm btn-ghost" onclick="loadCredits()">Refresh</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Trust center</h2><span style="font-size:11px;color:var(--muted);">Security posture & AI privacy</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Encryption, tenant isolation, audit trail, subprocessors, and our never-train-on-your-data pledge.</p>
+      <button class="btn btn-ghost" onclick="showTrust()">View trust posture</button>
+      <div id="trustPanel" class="hidden" style="margin-top:12px;font-size:12px;color:var(--muted);"></div>
+    </div>
+    <div class="card" style="margin-top:18px;">
       <div class="card-head"><h2>Agent API key</h2><span style="font-size:11px;color:var(--muted);">Connect your own AI agent</span></div>
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Give this to Zapier, n8n, Claude, GPT, or any agent. It can run triage, queue, and send as you.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -743,6 +1053,16 @@ def create_handler(runtime: HandlRuntime):
         <button class="btn" onclick="copyAgentKey()">Copy</button>
         <button class="btn btn-ghost" id="revealKeyBtn" type="button" onclick="toggleRevealKey()">Reveal</button>
         <button class="btn btn-ghost" type="button" onclick="rotateAgentKey()">Rotate key</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <div class="card-head"><h2>Website intake token</h2><span style="font-size:11px;color:var(--muted);">Form embed · create-lead only</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Put this in your form’s POST body as <code>site_token</code> (never in the URL). It can only create leads via /intake and /intake/agent — it cannot read your queue or call the API.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <code id="siteToken" style="flex:1;min-width:200px;background:#09090b;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:11px;word-break:break-all;color:var(--muted);">Sign in to see your site token</code>
+        <button class="btn" onclick="copySiteToken()">Copy</button>
+        <button class="btn btn-ghost" id="revealSiteTokenBtn" type="button" onclick="toggleRevealSiteToken()">Reveal</button>
+        <button class="btn btn-ghost" type="button" onclick="rotateSiteToken()">Rotate token</button>
       </div>
     </div>
     <div class="card admin-only hidden" style="margin-top:18px;">
@@ -929,6 +1249,498 @@ document.addEventListener('click', (e) => {
 function lockedMsg(feature) {
   return 'Handl Pro locks ' + feature + '. You are in Browse mode — complete checkout on Account & Billing to unlock it.';
 }
+function intentEmpty(title, blurb, actions) {
+  const btns = (actions || []).map(a =>
+    `<button type="button" class="btn btn-sm ${a.primary ? '' : 'btn-ghost'}" onclick="${a.onclick}">${esc(a.label)}</button>`
+  ).join(' ');
+  return `<div class="intent-empty empty-state">
+    <h3>${esc(title)}</h3>
+    <p style="margin:0;">${esc(blurb)}</p>
+    <div class="intent-actions">${btns}</div>
+  </div>`;
+}
+function healthChip(o) {
+  const band = o.health_band || 'healthy';
+  const score = (o.health_score == null ? '—' : o.health_score);
+  const trend = o.health_trend || 'new';
+  const arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : trend === 'flat' ? '→' : '•';
+  const factors = (o.health_factors || []).map(f =>
+    `<li><strong>${esc(f.label)}</strong> ${f.delta ? (f.delta > 0 ? '+' : '') + esc(String(f.delta)) : ''} — ${esc(f.detail)}</li>`
+  ).join('');
+  return `<span class="health-chip ${esc(band)}" title="Health ${esc(String(score))} · ${esc(band)} · trend ${esc(trend)}">
+    <span>Health ${esc(String(score))}</span><span>${arrow}</span>
+  </span>${factors ? `<ul class="health-factors">${factors}</ul>` : ''}`;
+}
+function cueTags(cues) {
+  return (cues || []).map(c =>
+    `<span class="cue-tag ${esc(c.code)}" title="${esc(c.detail)}">${esc(c.label)}</span>`
+  ).join(' ');
+}
+function renderChecklist(list) {
+  const el = document.getElementById('checklistBody');
+  const prog = document.getElementById('checklistProgress');
+  if (!el) return;
+  const steps = (list && list.steps) || [];
+  const done = steps.filter(s => s.done).length;
+  if (prog) prog.textContent = done + ' / ' + steps.length;
+  el.innerHTML = steps.map((s, i) => `
+    <div class="checklist-step ${s.done ? 'done' : ''}">
+      <div class="checklist-num">${s.done ? '✓' : (i + 1)}</div>
+      <div style="flex:1;">
+        <strong style="font-size:13px;">${esc(s.title)}</strong>
+        <div style="font-size:11px;color:var(--muted);">${esc(s.detail)}</div>
+      </div>
+      ${s.done ? '<span class="tag ok">Done</span>' : `<button class="btn btn-sm btn-ghost" onclick="${s.cta_action}">${esc(s.cta || 'Start')}</button>`}
+    </div>`).join('') || '<p class="empty-state">Checklist unavailable.</p>';
+}
+function renderAgents(agents, actions) {
+  const el = document.getElementById('agentsList');
+  if (!el) return;
+  const acts = actions || [];
+  const scope = (window.__mission && window.__mission.scope) || 'write-with-approve';
+  const liveAllowed = scope !== 'read-only';
+  el.innerHTML = (agents || []).map(a => {
+    const log = acts.filter(x => x.agent_id === a.id).slice(0, 5)
+      .map(x => `<div>${esc((x.timestamp || '').slice(0, 16))} · <strong>${esc(x.action)}</strong>${x.detail ? ' · ' + esc(x.detail) : ''}</div>`).join('');
+    const sim = !!a.dry_run;
+    return `<div class="agent-card ${a.paused ? 'paused' : ''}">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;flex-wrap:wrap;">
+        <div style="min-width:180px;">
+          <strong>${esc(a.name)}</strong>
+          <span class="tag ${a.paused ? 'stall' : (sim ? '' : 'ok')}" style="margin-left:6px;">${esc(a.status)}</span>
+          ${sim ? '<span class="tag" style="background:rgba(99,102,241,0.15);color:var(--accent);margin-left:4px;">Simulate</span>' : ''}
+          <div style="font-size:11px;color:var(--muted);margin-top:2px;">${esc(a.job)} · writes via ${esc(a.writes_via)}</div>
+          <div style="font-size:11px;color:var(--muted);">Last run: ${esc(a.last_run || 'never')}${a.last_summary ? ' · ' + esc(a.last_summary) : ''}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <div style="display:flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;">
+            <button class="btn btn-sm ${sim ? '' : 'btn-ghost'}" style="border-radius:0;" title="Compute and log proposals without enqueueing or writing" onclick="setAgentDryRun('${esc(a.id)}', true)">Simulate</button>
+            <button class="btn btn-sm ${sim ? 'btn-ghost' : ''}" style="border-radius:0;" ${liveAllowed ? '' : 'disabled title="Raise agent scope from read-only to enable Live"'} onclick="setAgentDryRun('${esc(a.id)}', false)">Live</button>
+          </div>
+          <button class="btn btn-sm btn-ghost" onclick="toggleAgent('${esc(a.id)}', ${a.paused ? 'false' : 'true'})">${a.paused ? 'Resume' : 'Pause'}</button>
+        </div>
+      </div>
+      <div class="agent-log">${log || '<div>No actions yet.</div>'}</div>
+    </div>`;
+  }).join('');
+}
+async function setAgentDryRun(id, dryRun) {
+  const res = await fetch('/agents/' + encodeURIComponent(id) + '/dry_run', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({dry_run: !!dryRun}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not update agent mode.'), true); return; }
+  toast(id + (dryRun ? ' is now Simulate (dry-run).' : ' is now Live.'), false);
+  loadAgents(true);
+}
+function enrollFromPipeline(oppId) {
+  const field = document.getElementById('seqOpp');
+  if (field) field.value = oppId || '';
+  showTab('mission', document.querySelectorAll('.nav-btn')[0]);
+  const card = document.getElementById('missionSequences');
+  if (card) card.scrollIntoView({behavior: 'smooth', block: 'center'});
+  toast('Opportunity ' + (oppId || '') + ' ready to enroll — pick a cadence and press Enroll.', false);
+}
+async function enrollSecondChance(oppId) {
+  if (!oppId) return;
+  const res = await fetch('/second-chance/enroll', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({opportunity_id: oppId}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not enroll in re-engage.'), true); return; }
+  toast('Enrolled ' + oppId + ' in the second-chance re-engage cadence.', false);
+  loadMission();
+  loadQueue();
+}
+async function prepMe(oppId) {
+  if (!oppId) return;
+  const res = await fetch('/deals/' + encodeURIComponent(oppId) + '/brief');
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not build the brief.'), true); return; }
+  const b = d.brief || {};
+  const items = (b.open_items || []).map(i => '• ' + i.label + (i.detail ? ' — ' + i.detail : '')).join('\\n');
+  const factors = ((b.health && b.health.factors) || []).map(f => '• ' + f.label + ' ' + (f.delta || 0) + ' — ' + f.detail).join('\\n');
+  const text = [
+    'Prep me — ' + (b.name || oppId),
+    b.summary || '',
+    '',
+    'Health: ' + (b.health && b.health.score) + ' (' + (b.health && b.health.band) + ', trend ' + (b.health && b.health.trend) + ')',
+    factors,
+    '',
+    'Next action: ' + ((b.next_action && b.next_action.action) || 'Review'),
+    'Open items:',
+    items || '• none',
+    b.delivery ? ('\\n' + b.delivery) : '',
+  ].join('\\n');
+  toast('Brief ready for ' + (b.name || oppId) + '.', false);
+  if (window.console) console.log(text);
+  window.alert(text);
+}
+async function toggleDeliveryStep(oppId, step) {
+  const res = await fetch('/delivery/step', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({opportunity_id: oppId, step: step}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not update delivery step.'), true); return; }
+  toast((d.progress && d.progress.label) || ('Updated ' + step + '.'), false);
+  loadMission();
+}
+function openIntakeForm() {
+  // Credentials never ride in the URL; the form posts with the app session
+  // (or an embedded site token in the request body).
+  window.open('/intake', '_blank', 'noopener');
+}
+async function loadSequences() {
+  const res = await fetch('/sequences');
+  const data = await readJson(res);
+  if (!res.ok) return;
+  const seqs = data.sequences || [];
+  const enrs = data.enrollments || [];
+  const steps = data.steps || [];
+  const pick = document.getElementById('seqPick');
+  if (pick) {
+    pick.innerHTML = seqs.map(sq => `<option value="${esc(sq.id)}">${esc(sq.name)}${sq.stop_on_reply ? ' · stop-on-reply' : ''}</option>`).join('') || '<option value="">Welcome cadence</option>';
+  }
+  const el = document.getElementById('sequencesList');
+  if (!el) return;
+  el.innerHTML = seqs.length ? seqs.map(sq => {
+    const enrolled = enrs.filter(e => e.sequence_id === sq.id);
+    const stepSummary = (sq.steps || []).map(st => `${esc(st.kind)}+${esc(String(st.delay_days))}d`).join(' → ');
+    return `<div class="row" style="align-items:flex-start;flex-direction:column;gap:6px;">
+      <div style="display:flex;justify-content:space-between;width:100%;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:13px;">${esc(sq.name)}</strong>
+        <span class="tag ${sq.stop_on_reply ? 'ok' : ''}">${sq.stop_on_reply ? 'Stops on reply' : 'Runs to completion'}</span>
+      </div>
+      <div style="font-size:11px;color:var(--muted);">Steps: ${stepSummary || '—'}${sq.trigger_stage ? ' · triggers on stage ' + esc(sq.trigger_stage) : ''}</div>
+      <div style="font-size:11px;color:var(--muted);">Enrolled: ${enrolled.length ? enrolled.map(e => esc(e.opportunity_id) + ' (' + esc(e.status) + ')').join(', ') : 'none yet'}</div>
+    </div>`;
+  }).join('') : '<p class="empty-state">No sequences yet. Enroll below to create the Welcome cadence automatically.</p>';
+}
+async function enrollSequence() {
+  const opp = (document.getElementById('seqOpp') || {}).value || '';
+  const email = (document.getElementById('seqEmail') || {}).value || '';
+  const seqId = (document.getElementById('seqPick') || {}).value || '';
+  if (!opp.trim()) { toast('Enter an Opportunity ID to enroll.', true); return; }
+  let url, body;
+  if (seqId) {
+    url = '/sequences/' + encodeURIComponent(seqId) + '/enroll';
+    body = {opportunity_id: opp.trim(), contact_email: email.trim(), trigger: 'manual'};
+  } else {
+    // no explicit sequence: create/ensure Welcome cadence via a default enroll on first use
+    const listRes = await fetch('/sequences');
+    const listData = await readJson(listRes);
+    const welcome = (listData.sequences || []).find(x => x.name === 'Welcome cadence');
+    if (!welcome) { toast('Create a sequence first.', true); return; }
+    url = '/sequences/' + encodeURIComponent(welcome.id) + '/enroll';
+    body = {opportunity_id: opp.trim(), contact_email: email.trim(), trigger: 'manual'};
+  }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not enroll.'), true); return; }
+  const created = (d.created || []).length;
+  toast('Enrolled ' + opp.trim() + (created ? ' — ' + created + ' step(s) queued.' : '.'), false);
+  loadSequences();
+  loadQueue();
+}
+async function advanceSequences() {
+  const res = await fetch('/sequences/advance', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not run sequence steps.'), true); return; }
+  toast((d.count || 0) + ' sequence step(s) sent to the Sign-Off Queue.', false);
+  loadSequences();
+  loadQueue();
+}
+async function loadChecklist() {
+  const res = await fetch('/mission');
+  const data = await readJson(res);
+  if (!res.ok) return;
+  renderChecklist(data.checklist);
+}
+async function loadAgents(withLog) {
+  const res = await fetch('/agents');
+  const data = await readJson(res);
+  if (!res.ok) return;
+  let actions = data.recent_actions || [];
+  if (withLog) {
+    const ares = await fetch('/agents/actions');
+    const ad = await readJson(ares);
+    if (ares.ok) actions = ad.actions || actions;
+  }
+  window.__agents = data.agents || [];
+  renderAgents(data.agents || [], actions);
+}
+async function toggleAgent(id, pause) {
+  const res = await fetch('/agents/' + encodeURIComponent(id) + '/pause', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({paused: !!pause}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not update agent.'), true); return; }
+  toast((pause ? 'Paused ' : 'Resumed ') + id + '.', false);
+  loadAgents(true);
+}
+async function loadMission() {
+  const res = await fetch('/mission');
+  const data = await readJson(res);
+  if (!res.ok) return;
+  window.__mission = data;
+  renderChecklist(data.checklist);
+  const cold = data.cold_stalled || [];
+  const coldEl = document.getElementById('coldStalledList');
+  if (coldEl) {
+    coldEl.innerHTML = cold.length ? cold.map(o => `
+      <div class="row" style="flex-direction:column;align-items:stretch;gap:4px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <strong>${esc(o.name)}</strong>${healthChip(o)}
+        </div>
+        <div>${cueTags(o.cues)}${o.is_second_chance ? ' <span class="tag stall">Second chance</span>' : ''}${(o.delivery && o.delivery.label) ? ' <span class="tag ok">' + esc(o.delivery.label) + '</span>' : ''} <span style="font-size:11px;color:var(--muted);">${esc(o.stage)} · ${esc(String(o.days_in_stage))}d</span></div>
+      </div>`).join('') : intentEmpty('Nothing going cold', 'When a deal stalls or cools off, it shows up here first.', [
+        {label: 'Run pipeline sync', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0]);document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();", primary: true},
+        {label: 'Open Pipeline', onclick: "showTab('pipeline', document.querySelectorAll('.nav-btn')[4])"},
+      ]);
+  }
+  const sc = data.second_chance || [];
+  const scEl = document.getElementById('secondChanceList');
+  if (scEl) {
+    scEl.innerHTML = sc.length ? sc.map(o => `
+      <div class="row" style="flex-direction:column;align-items:stretch;gap:4px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <strong>${esc(o.name)}</strong>
+          <button class="btn btn-sm btn-ghost" onclick="enrollSecondChance('${esc(o.opportunity_id || '')}')">Re-engage</button>
+        </div>
+        <div><span class="tag stall">Second chance</span> <span style="font-size:11px;color:var(--muted);">${esc(o.stage)} · ${esc(String(o.days_in_stage))}d · ${esc((o.second_chance && o.second_chance.reason) || '')}</span></div>
+      </div>`).join('') : '<p class="empty-state">No second-chance leads right now. Dormant and unbooked intake leads show up here.</p>';
+  }
+  const board = data.delivery_board || [];
+  const boardEl = document.getElementById('deliveryBoard');
+  if (boardEl) {
+    boardEl.innerHTML = board.length ? board.map(o => {
+      const p = o.delivery || {};
+      return `
+      <div class="row" style="flex-direction:column;align-items:stretch;gap:4px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <strong>${esc(o.name)}</strong>
+          <span class="tag ok">${esc(p.label || 'Delivery')}</span>
+        </div>
+        <div style="font-size:11px;color:var(--muted);">${esc(o.stage)} · <button class="btn btn-sm btn-ghost" onclick="prepMe('${esc(o.opportunity_id || '')}')">Prep me</button></div>
+      </div>`;
+    }).join('') : '<p class="empty-state">Won deals open a delivery checklist here.</p>';
+  }
+  const acts = data.next_actions || [];
+  const actEl = document.getElementById('nextActionsList');
+  if (actEl) {
+    actEl.innerHTML = acts.length ? acts.map(a => `
+      <div class="row" style="flex-direction:column;align-items:stretch;gap:3px;">
+        <strong style="font-size:12px;">${esc(a.action)}</strong>
+        <div style="font-size:11px;color:var(--muted);">${esc(a.name)} · ${esc(a.agent)} · ${esc(a.why)}</div>
+      </div>`).join('') : '<p class="empty-state">No queued moves. Run triage to generate next actions.</p>';
+  }
+  const rec = data.recent_approvals || [];
+  const recEl = document.getElementById('recentApprovals');
+  if (recEl) {
+    recEl.innerHTML = rec.length ? rec.map(r => `
+      <div class="row" style="gap:8px;">
+        <div><strong style="font-size:12px;">${esc(r.action)}</strong> <span style="font-size:11px;color:var(--muted);">${esc(r.opportunity_id || r.item_id)} · ${esc(r.task_type || '')}</span></div>
+        <span class="tag ${r.action.indexOf('REJECT') >= 0 ? 'stall' : 'ok'}">${esc(r.status || r.action)}</span>
+      </div>`).join('') : '<p class="empty-state">No approvals yet. Review drafts in the Sign-Off Queue.</p>';
+  }
+  if (data.adoption) renderAdoption(data.adoption);
+  if (data.whats_new) renderWhatsNew(data.whats_new);
+  if (data.trial_active) {
+    const tb = document.getElementById('trialBanner');
+    const tt = document.getElementById('trialBannerText');
+    if (tb && tt) {
+      const days = data.trial_days_left;
+      tt.textContent = days === 0 ? 'Trial ends today — subscribe to keep Handl Pro' : ('Trial ends in ' + days + ' day' + (days === 1 ? '' : 's') + ' · full Pro preview');
+      tb.style.display = 'flex';
+      tb.classList.remove('hidden');
+    }
+  }
+}
+function renderAdoption(ad) {
+  const tag = document.getElementById('adoptionScoreTag');
+  const bar = document.getElementById('adoptionScoreBar');
+  const next = document.getElementById('adoptionNext');
+  const stepsEl = document.getElementById('adoptionSteps');
+  const score = ad.score || 0;
+  if (tag) tag.textContent = score + ' / 100';
+  if (bar) bar.style.width = score + '%';
+  if (next) {
+    const na = ad.next_action;
+    next.innerHTML = na
+      ? '<strong style="color:var(--text);">Next: ' + esc(na.prescription) + '</strong><div style="margin-top:4px;">' + esc(na.detail) + '</div>' +
+        (na.cta ? '<button class="btn btn-sm" style="margin-top:8px;" onclick="' + String(na.cta_action || '').replace(/"/g, '"') + '">' + esc(na.cta) + '</button>' : '')
+      : '<strong style="color:var(--green);">Setup complete — Handl is fully wired.</strong>';
+  }
+  if (stepsEl) {
+    stepsEl.innerHTML = (ad.steps || []).map((s, i) => `
+      <div class="checklist-step ${s.done ? 'done' : ''}">
+        <div class="checklist-num">${s.done ? '✓' : (i + 1)}</div>
+        <div>
+          <div style="font-size:12px;font-weight:600;">${esc(s.title)}</div>
+          <div style="font-size:11px;color:var(--muted);">${esc(s.done ? s.detail : s.prescription)}</div>
+        </div>
+      </div>`).join('');
+  }
+}
+function renderWhatsNew(wn) {
+  const ver = document.getElementById('whatsNewVersion');
+  const body = document.getElementById('whatsNewBody');
+  if (ver) ver.textContent = 'v' + (wn.version || '');
+  if (!body) return;
+  const items = wn.items || [];
+  body.innerHTML = items.map(it => `
+    <div class="row" style="flex-direction:column;align-items:stretch;gap:2px;">
+      <strong style="font-size:12px;">${esc(it.title)}</strong>
+      <div style="font-size:11px;color:var(--muted);">${esc(it.detail)}</div>
+    </div>`).join('') || '<p class="empty-state">No release notes yet.</p>';
+}
+async function loadCredits() {
+  const res = await fetch('/account/credits');
+  const d = await readJson(res);
+  const bar = document.getElementById('creditMeterBar');
+  const txt = document.getElementById('creditMeterText');
+  if (!res.ok) {
+    if (txt) txt.textContent = 'Sign in to see credits';
+    return;
+  }
+  const total = d.total || 0, used = d.used || 0, remaining = d.remaining || 0;
+  const pct = total ? Math.max(0, Math.min(100, Math.round((remaining / total) * 100))) : 0;
+  if (bar) bar.style.width = pct + '%';
+  if (txt) txt.textContent = remaining + ' / ' + total + ' credits remaining · ' + used + ' used';
+  window.__credits = d;
+}
+async function loadSecurity() {
+  const res = await fetch('/account/security');
+  const d = await readJson(res);
+  const panel = document.getElementById('securityPanel');
+  if (!panel) return;
+  if (!res.ok) {
+    panel.textContent = friendlyError(d, 'Sign in as owner/manager to view security posture.');
+    return;
+  }
+  const sso = d.sso || {};
+  const tfa = d.two_factor || {};
+  panel.innerHTML = `
+    <div class="row"><div><strong>SSO (SAML/OIDC)</strong><br><span>${esc(sso.note || '')}</span></div>
+      <span class="tag ${d.sso_required ? 'ok' : ''}">${d.sso_required ? 'Required flag ON' : 'Not required'}</span></div>
+    <div class="row"><div><strong>Two-factor auth</strong><br><span>${esc(tfa.note || '')}</span></div>
+      <span class="tag">${esc(tfa.status || 'not_implemented')}</span></div>
+    <div class="row"><div><strong>Sessions</strong><br><span>Active sessions: ${esc(String(d.active_sessions || 0))} · failed-login lockout ${esc(String(d.failed_login_lock_seconds || 900))}s after 5 failures · session TTL ${esc(String(d.session_ttl_days || 7))}d</span></div>
+      <span class="tag ok">Controls live</span></div>
+    <div class="row"><div><strong>Your role</strong><br><span>Visibility: rep and field-tech see own or unassigned deals; manager and owner see all.</span></div>
+      <span class="tag">${esc(d.role || 'owner')}</span></div>`;
+}
+async function logoutAllSessions() {
+  const res = await fetch('/auth/logout_all', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not sign out sessions.'), true); return; }
+  toast('Signed out ' + (d.revoked_sessions || 0) + ' session(s).', false);
+}
+async function loadFlags() {
+  const res = await fetch('/account/flags');
+  const d = await readJson(res);
+  const panel = document.getElementById('flagsPanel');
+  if (!panel) return;
+  if (!res.ok) { panel.textContent = friendlyError(d, 'Sign in to see flags.'); return; }
+  const flags = d.flags || [];
+  panel.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+    (flags.length ? flags.map(f => '<span class="tag ok">' + esc(f) + '</span>').join('') : '<span class="tag">none enabled</span>') +
+    '</div><div style="margin-top:8px;">Known flags: ' + esc((d.known_flags || []).join(', ')) + '</div>';
+  const input = document.getElementById('flagsInput');
+  if (input && !input.value) input.value = (d.tenant_flags || []).join(', ');
+}
+async function saveFlags() {
+  const input = document.getElementById('flagsInput');
+  const raw = (input && input.value) || '';
+  const res = await fetch('/account/flags', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({flags: raw.split(/[\\s,]+/).filter(Boolean).filter(Boolean)}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not save flags.'), true); return; }
+  toast('Feature flags saved.', false);
+  loadFlags();
+}
+async function saveRole() {
+  const sel = document.getElementById('roleSelect');
+  const role = (sel && sel.value) || '';
+  const res = await fetch('/account/role', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({role}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not change role.'), true); return; }
+  const tag = document.getElementById('roleTag');
+  if (tag) tag.textContent = d.role || role;
+  toast('Role set to ' + (d.role || role) + '.', false);
+}
+async function loadAgentScope() {
+  const res = await fetch('/account/scope');
+  const d = await readJson(res);
+  const sel = document.getElementById('agentScopeSelect');
+  const tag = document.getElementById('agentScopeTag');
+  if (!res.ok) return;
+  if (sel) sel.value = d.scope || 'write-with-approve';
+  if (tag) tag.textContent = d.scope || '';
+}
+async function saveAgentScope() {
+  const sel = document.getElementById('agentScopeSelect');
+  if (!sel) return;
+  const res = await fetch('/account/scope', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({scope: sel.value}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not save scope.'), true); return; }
+  const tag = document.getElementById('agentScopeTag');
+  if (tag) tag.textContent = d.scope || sel.value;
+  toast('Agent scope set to ' + (d.scope || sel.value) + '.', false);
+}
+async function showTrust() {
+  const panel = document.getElementById('trustPanel');
+  if (!panel) return;
+  if (!panel.classList.contains('hidden')) { panel.classList.add('hidden'); return; }
+  const res = await fetch('/trust');
+  const d = await readJson(res);
+  if (!res.ok) { toast('Trust center unavailable.', true); return; }
+  const posture = Object.entries(d.posture || {}).map(([k, v]) => `<li><strong>${esc(k.replace(/_/g, ' '))}</strong>: ${esc(v)}</li>`).join('');
+  const subs = (d.subprocessors || []).map(s => `<li>${esc(s.name)} — ${esc(s.purpose)}</li>`).join('');
+  panel.innerHTML = `
+    <div><strong style="color:var(--text);">${esc(d.name || 'Handl OS')}</strong> · trust center ${esc(d.trust_center_version || '')}</div>
+    <ul style="margin:8px 0;padding-left:18px;">${posture}</ul>
+    <div><strong style="color:var(--text);">AI privacy</strong>: ${esc((d.ai_privacy && d.ai_privacy.training) || '')}</div>
+    <div style="margin-top:6px;"><strong style="color:var(--text);">Subprocessors</strong><ul style="margin:4px 0;padding-left:18px;">${subs}</ul></div>
+    <div>Uptime: ${esc(d.uptime_target || '')} · Contact: ${esc(d.security_contact || '')}</div>`;
+  panel.classList.remove('hidden');
+}
+function startSamplePipeline() {
+  const sample = [
+    'Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases',
+    'OPP-101,Sample Solar Home,Stage 4,18,,0',
+    'OPP-102,Sample Roofing Job,Stage 3,5,Missing Electric Bill,1',
+    'OPP-103,Sample Battery Deal,Stage 2,3,,0'
+  ].join(String.fromCharCode(10));
+  const box = document.getElementById('csvInputBox');
+  document.getElementById('csvInput').classList.remove('hidden');
+  if (box) box.value = sample;
+  toast('Loaded a sample pipeline. Click Sync & Run Pipeline.', false);
+}
+
 function isPaywalled(res, data) {
   return (res && res.status === 402) || (data && (data.error === 'sign_in_required' || /KILL_SWITCH_ACTIVE|subscription_not_found|Handl Pro/i.test(String(data.error || data.message || ''))));
 }
@@ -964,6 +1776,8 @@ function showTab(tab, el) {
   if (tab === 'inbox') loadMailbox();
   if (tab === 'pipeline') loadPipelineRows();
   if (tab === 'owner') loadInAppTenants();
+  if (tab === 'mission') { loadMission(); loadAgents(true); loadSequences(); }
+  if (tab === 'account') { loadAgentScope(); loadCredits(); loadSecurity(); loadFlags(); }
 }
 async function runTriage() {
   if (requirePaywall()) return;
@@ -992,18 +1806,36 @@ async function runTriage() {
   }
   const doFirst = data.do_first || [];
   window.__doFirst = doFirst;
+  window.__missionTriage = data;
   document.getElementById('kTotal').textContent = data.total_opportunities;
   document.getElementById('kDoFirst').textContent = data.do_first_count;
   document.getElementById('oppList').innerHTML = doFirst.length ? doFirst.map(o => `
-    <div class="row" style="cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[4])">
-      <div><strong>${esc(o.name)}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${esc(o.opportunity_id)}</span> <span style="font-size:11px;color:var(--muted);">· ${esc(o.stage)}</span></div>
-      <div>${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}</div>
-    </div>`).join('') : '<p class="empty-state">No opportunities matched the triage rules. Import a CSV with Stage 4 stalls, Track C gaps, or open cases.</p>';
+    <div class="row" style="flex-direction:column;align-items:stretch;gap:6px;">
+      <div style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[4])">
+        <div><strong>${esc(o.name)}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${esc(o.opportunity_id)}</span> <span style="font-size:11px;color:var(--muted);">· ${esc(o.stage)}</span></div>
+        ${healthChip(o)}
+      </div>
+      <div>${cueTags(o.cues)}${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}</div>
+      <div style="font-size:11px;color:var(--muted);">Next: ${esc((o.next_action && o.next_action.action) || 'Review')}</div>
+    </div>`).join('') : intentEmpty('Your do-first queue is clear', 'Import a Salesforce CSV, capture a lead from the intake form, or run the sample pipeline to surface Stage-4 stalls, Track C gaps, and open cases.', [
+      {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
+      {label: 'Open intake form', onclick: 'openIntakeForm()'},
+      {label: 'Open CSV box', onclick: "document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();"},
+      {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
+    ]);
   document.getElementById('fullPipelineTable').innerHTML = doFirst.length ? doFirst.map(o => `
-    <tr title="Hover Info: ${esc(o.name)} (${esc(o.opportunity_id)}) | ${esc(o.stage)} | ${esc((o.reasons || []).join(', '))}"><td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})</td><td>${esc(o.stage)}</td><td>${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}</td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">No rows yet. Run Sync &amp; Run Pipeline to populate stages.</td></tr>';
+    <tr title="Hover Info: ${esc(o.name)} (${esc(o.opportunity_id)}) | ${esc(o.stage)} | ${esc((o.reasons || []).join(', '))}">
+      <td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})<div style="margin-top:4px;">${healthChip(o)}</div></td>
+      <td>${esc(o.stage)}</td>
+      <td>${cueTags(o.cues)}${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" onclick="enrollFromPipeline('${esc(o.opportunity_id || '')}')">Enroll in cadence</button></div></td>
+    </tr>`).join('') : '<tr><td colspan="3">' + intentEmpty('No pipeline yet', 'Run Sync & Run Pipeline, or load a sample, to populate stages with health chips.', [
+      {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
+      {label: 'Back to Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
+    ]) + '</td></tr>';
   document.getElementById('voiceOpp').innerHTML = doFirst.map(o => `<option value="${esc(o.opportunity_id)}">${esc(o.opportunity_id)} · ${esc(o.name)}</option>`).join('') || '<option value="">No synced appointments</option>';
   toast(`Triaged ${data.total_opportunities} rows. ${data.do_first_count} need attention today.`, false);
   loadQueue();
+  loadMission();
 }
 function downloadCsv(filename, rows) {
   const csv = rows.map(r => r.map(v => {
@@ -1097,11 +1929,42 @@ async function loadQueue() {
         <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" class="q-check" aria-label="Select draft ${esc(i.id)}" value="${esc(i.id)}" /> ${esc(i.opportunity_id)} · ${esc(i.task_type)}</label>
         <span class="tag ${i.status==='APPROVED'?'ok':''}">${esc(i.status)}</span>
       </div>
-      <div style="font-size:12px;line-height:1.45;">${esc(i.draft_text)}</div>
-      ${i.status==='PENDING_APPROVAL' ? `<div><button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button> <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button></div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" onclick="sendDraft('${esc(i.id)}','${esc(i.to_email || '')}')">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
-    </div>`).join('') : (res.status === 402 ? lockedEmpty('Sign-Off Queue') : `<div class="empty-state" style="text-align:left;padding:14px 8px;">
-        <p style="margin:0;">No drafts yet. Run Sync &amp; Run Pipeline or the Opportunity Miner to generate follow-up drafts for review.</p>
-      </div>`);
+      <div id="draftText-${esc(i.id)}" style="font-size:12px;line-height:1.45;">${esc(i.draft_text)}</div>
+      <textarea id="draftEdit-${esc(i.id)}" class="hidden" style="height:100px;">${esc(i.draft_text)}</textarea>
+      ${i.status==='PENDING_APPROVAL' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button>
+          <button class="btn btn-sm btn-ghost" onclick="startEditDraft('${esc(i.id)}')">Edit before approve</button>
+          <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button>
+          <button class="btn btn-sm hidden" id="saveEdit-${esc(i.id)}" onclick="saveDraftEdit('${esc(i.id)}')">Save edit</button>
+        </div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" onclick="sendDraft('${esc(i.id)}','${esc(i.to_email || '')}')">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
+    </div>`).join('') : (res.status === 402 ? lockedEmpty('Sign-Off Queue') : intentEmpty('What are you here to do?', 'Agent drafts land here for sign-off. Start a pipeline sync, mine dormant leads, or load the sample.', [
+        {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
+        {label: 'Go to Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
+        {label: 'Open Miner', onclick: "showTab('miner', document.querySelectorAll('.nav-btn')[5])"},
+      ]));
+}
+function startEditDraft(id) {
+  const ta = document.getElementById('draftEdit-' + id);
+  const view = document.getElementById('draftText-' + id);
+  const save = document.getElementById('saveEdit-' + id);
+  if (!ta || !view) return;
+  ta.classList.remove('hidden');
+  view.classList.add('hidden');
+  if (save) save.classList.remove('hidden');
+  ta.focus();
+}
+async function saveDraftEdit(id) {
+  const ta = document.getElementById('draftEdit-' + id);
+  if (!ta) return;
+  const res = await fetch('/queue/' + encodeURIComponent(id) + '/edit', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({draft_text: ta.value}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not save that edit.'), true); return; }
+  toast('Draft updated. Approve when it reads right.', false);
+  loadQueue();
 }
 async function sendDraft(id, toEmail) {
   if (requirePaywall()) return;
@@ -1255,7 +2118,8 @@ async function loadInAppTenants() {
           <span style="font-size:11px;color:var(--muted);"> (${esc(t.role || 'member')} · ${esc(t.plan)} · ${esc(t.reason)} · ${esc(String(t.member_days || 0))}d${t.has_login ? ' · login' : ''})</span>
         </span>
       </label>
-      <span class="tag ${t.active ? 'ok' : ''}">${t.active ? 'Active' : 'Off'}</span>
+      <span class="tag ${t.sandbox ? '' : (t.active ? 'ok' : '')}">${t.sandbox ? 'Sandbox' : (t.active ? 'Active' : 'Off')}</span>
+      <button class="btn btn-sm ${t.sandbox ? 'btn-green' : 'btn-ghost'} inapp-sbx" data-tenant="${esc(t.tenant_id)}" data-sandbox="${t.sandbox ? 'false' : 'true'}">${t.sandbox ? 'Go live' : 'Sandbox'}</button>
     </div>`).join('') : '<p class="empty-state">No subscribers yet.</p>';
   updateTenantSelCount();
 }
@@ -1267,6 +2131,21 @@ function updateTenantSelCount() {
   const el = document.getElementById('tenantSelCount');
   if (el) el.textContent = n + ' selected';
 }
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.inapp-sbx');
+  if (!b) return;
+  if (!inAppAdmTok) { toast('Sign in as Admin first.', true); return; }
+  fetch('/admin/sandbox', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + inAppAdmTok},
+    body: JSON.stringify({tenant_id: b.dataset.tenant, sandbox: b.dataset.sandbox === 'true'}),
+  }).then(r => r.json()).then(d => {
+    if (d && d.error) { toast(d.message || d.error, true); return; }
+    toast((b.dataset.sandbox === 'true' ? 'Sandbox enabled for ' : 'Back live for ') + maskEmail(b.dataset.tenant) + '.', false);
+    loadInAppTenants();
+    refreshSessionState();
+  }).catch(() => toast('Sandbox toggle failed.', true));
+});
 async function tenantBulk(action) {
   if (requirePaywall()) return;
   const ids = selectedTenants();
@@ -1791,6 +2670,64 @@ async function copyAgentKey() {
     toast('Copy failed — key is shown above.', true);
   }
 }
+function maskSiteToken(token) {
+  const k = String(token || '');
+  if (!k) return 'Sign in to see your site token';
+  if (k.length <= 4) return '••••';
+  return 'handl_site_••••' + k.slice(-4);
+}
+async function revealSiteToken() {
+  const r = await fetch('/billing/site_token', { method: 'GET' });
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Could not reveal site token.'), true); return ''; }
+  return d.site_token || '';
+}
+async function toggleRevealSiteToken() {
+  const el = document.getElementById('siteToken');
+  const btn = document.getElementById('revealSiteTokenBtn');
+  if (!el) return;
+  if (window.__siteTokenRevealed) {
+    window.__siteTokenRevealed = false;
+    el.textContent = maskSiteToken(window.__siteTokenMasked || window.__siteToken);
+    if (btn) btn.textContent = 'Reveal';
+    return;
+  }
+  const full = await revealSiteToken();
+  if (!full) return;
+  window.__siteToken = full;
+  window.__siteTokenRevealed = true;
+  el.textContent = full;
+  if (btn) btn.textContent = 'Hide';
+}
+async function rotateSiteToken() {
+  if (!confirm('Rotate your website intake token? The old token stops working immediately.')) return;
+  const r = await fetch('/billing/rotate_site_token', { method: 'POST' });
+  const d = await readJson(r);
+  if (!r.ok) { toast(friendlyError(d, 'Could not rotate site token.'), true); return; }
+  window.__siteToken = d.site_token || '';
+  window.__siteTokenMasked = d.site_token_masked || maskSiteToken(window.__siteToken);
+  window.__siteTokenRevealed = true;
+  const el = document.getElementById('siteToken');
+  if (el) el.textContent = window.__siteToken;
+  const btn = document.getElementById('revealSiteTokenBtn');
+  if (btn) btn.textContent = 'Hide';
+  toast('Site token rotated. The old token no longer works.', false);
+}
+async function copySiteToken() {
+  let token = window.__siteTokenRevealed ? (window.__siteToken || '') : '';
+  if (!token) token = await revealSiteToken();
+  if (!token) { toast('Sign in to get your site token.', true); return; }
+  window.__siteToken = token;
+  try {
+    await navigator.clipboard.writeText(token);
+    toast('Site token copied — put it in your form POST body as site_token.', false);
+  } catch (e) {
+    window.__siteTokenRevealed = true;
+    const el = document.getElementById('siteToken');
+    if (el) el.textContent = token;
+    toast('Copy failed — token is shown above.', true);
+  }
+}
 function openCheckout() {
   const url = window.__checkoutUrl || '';
   if (!url) {
@@ -1958,11 +2895,26 @@ async function refreshSessionState() {
   signOutBtn.classList.toggle('hidden', !signedIn);
   window.__signedIn = signedIn;
   window.__isAdmin = signedIn && !!st.is_admin;
+  window.__sandbox = !!st.sandbox;
+  const sbx = document.getElementById('sandboxBanner');
+  if (sbx) {
+    if (signedIn && st.sandbox) {
+      sbx.classList.remove('hidden');
+      sbx.style.display = 'flex';
+    } else {
+      sbx.classList.add('hidden');
+      sbx.style.display = 'none';
+    }
+  }
   window.__publicApiKeyMasked = st.public_api_key_masked || '';
   if (st.checkout_url) window.__checkoutUrl = st.checkout_url;
   if (!window.__keyRevealed) window.__publicApiKey = '';
   const keyEl = document.getElementById('publicApiKey');
   if (keyEl && !window.__keyRevealed) keyEl.textContent = st.public_api_key_masked || 'Sign in to see your key';
+  window.__siteTokenMasked = st.site_token_masked || '';
+  if (!window.__siteTokenRevealed) window.__siteToken = '';
+  const siteEl = document.getElementById('siteToken');
+  if (siteEl && !window.__siteTokenRevealed) siteEl.textContent = st.site_token_masked || 'Sign in to see your site token';
   const navOwner = document.getElementById('navOwnerBtn');
   const acctOwner = document.getElementById('acctOwnerBtn');
   const subscribeBtn = document.getElementById('subscribeBtn');
@@ -1972,7 +2924,43 @@ async function refreshSessionState() {
   if (acctOwner) acctOwner.classList.toggle('hidden', !adminOk);
   if (subscribeBtn) subscribeBtn.classList.toggle('hidden', !!(signedIn && st.active));
   if (manageBillingBtn) manageBillingBtn.classList.toggle('hidden', !(signedIn && st.active));
-  const planTag = document.getElementById('planStatusTag');
+    const trialRow = document.getElementById('trialRow');
+  const freeRow = document.getElementById('freeTierRow');
+  const trialBanner = document.getElementById('trialBanner');
+  if (trialRow) {
+    if (st.plan_tier === 'trial' && st.active) {
+      trialRow.style.display = 'flex';
+      const days = st.trial_days_left;
+      const tdt = document.getElementById('trialDetail');
+      const tdg = document.getElementById('trialDaysTag');
+      if (tdt) tdt.textContent = days === 0 ? 'Trial ends today — subscribe to keep Pro.' : ('Full Pro preview · ' + days + ' day' + (days === 1 ? '' : 's') + ' left on your 14-day trial.');
+      if (tdg) tdg.textContent = 'Trial · ' + days + 'd left';
+      if (trialBanner) {
+        const tt = document.getElementById('trialBannerText');
+        if (tt) tt.textContent = 'Trial ends in ' + days + ' day' + (days === 1 ? '' : 's') + ' · full Pro preview';
+        trialBanner.style.display = 'flex';
+        trialBanner.classList.remove('hidden');
+      }
+    } else {
+      trialRow.style.display = 'none';
+      if (trialBanner) { trialBanner.style.display = 'none'; trialBanner.classList.add('hidden'); }
+    }
+  }
+  if (freeRow) {
+    if (st.free_tier || st.plan_tier === 'free') {
+      freeRow.style.display = 'flex';
+      const ft = document.getElementById('freeTierDetail');
+      const fs = document.getElementById('freeSeatsTag');
+      const seats = st.seats || 1;
+      const cap = st.free_seat_cap || 3;
+      const triage = st.free_triage || {};
+      if (ft) ft.textContent = 'Read + limited triage · ' + seats + '/' + cap + ' seats · ' + (triage.remaining != null ? triage.remaining + ' triage runs left today' : 'limited triage');
+      if (fs) fs.textContent = 'Free · ' + seats + '/' + cap + ' seats';
+    } else {
+      freeRow.style.display = 'none';
+    }
+  }
+const planTag = document.getElementById('planStatusTag');
   const killTag = document.getElementById('killSwitchTag');
   if (planTag) {
     if (!signedIn) { planTag.textContent = 'Not signed in'; planTag.className = 'tag'; }
@@ -2037,6 +3025,11 @@ async function refreshSessionState() {
   } catch (e) {}
   loadQueue();
   loadPlugins();
+  loadMission();
+  loadAgents(true);
+  loadSequences();
+  loadAgentScope();
+  loadCredits();
 }
 const TOUR_STEPS = [
   { tab: 'plugins', idx: 7, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on your CRM, Roofr, Outlook, and portals using the 2-step Guided Portal Connect.' },
@@ -2094,7 +3087,11 @@ async function loadMailbox() {
         <div style="font-size:12px;line-height:1.45;">${esc(m.row)}</div>
         <div style="font-size:10px;color:var(--muted);margin-top:3px;">${esc(m.created_at || '')} · ${esc(m.title || m.source || '')}</div>
       </div>
-    </div>`).join('') : (res && res.status === 402 ? lockedEmpty('Inbox') : '<p class="empty-state">Open Handl.app on your Mac with Mail running — messages appear here.</p>');
+    </div>`).join('') : (res && res.status === 402 ? lockedEmpty('Inbox') : intentEmpty('What are you here to do?', 'Handl can read your desktop Mail window or a page capture. Pick a starting point.', [
+      {label: 'Open Tech Stack sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))", primary: true},
+      {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
+      {label: 'Back to Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
+    ]));
 }
 async function loadPipelineRows() {
   const res = await fetch('/pipeline');
@@ -2102,9 +3099,32 @@ async function loadPipelineRows() {
   const rows = res.ok ? (d.rows || []) : [];
   const el = document.getElementById('fullPipelineTable');
   if (!el) return;
-  el.innerHTML = rows.length ? rows.map(r => `
-    <tr><td colspan="3" style="font-size:12px;">${esc(r.row)}</td></tr>`).join('')
-    : (res.status === 402 ? '<tr><td colspan="3">' + lockedEmpty('Pipeline & Stages') + '</td></tr>' : '<tr><td colspan="3" class="empty-state">No pipeline rows yet. Open Handl.app so it can read your CRM windows.</td></tr>');
+  const deals = (d.deals && d.deals.length) ? d.deals : (window.__doFirst || []);
+  if (rows.length) {
+    el.innerHTML = rows.map(r => `
+      <tr><td colspan="3" style="font-size:12px;">${esc(r.row)}</td></tr>`).join('') +
+      deals.map(o => `
+      <tr>
+        <td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})<div style="margin-top:4px;">${healthChip(o)}</div></td>
+        <td>${esc(o.stage)} · ${esc(String(o.days_in_stage || ''))}d</td>
+        <td>${cueTags(o.cues)}${o.is_second_chance ? '<span class="tag stall">Second chance</span> ' : ''}${(o.delivery && o.delivery.label) ? `<span class="tag ok">${esc(o.delivery.label)}</span> ` : ''}${(o.reasons || []).map(r2 => `<span class="tag">${esc(r2)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" onclick="enrollFromPipeline('${esc(o.opportunity_id || '')}')">Enroll in cadence</button> <button class="btn btn-sm btn-ghost" onclick="prepMe('${esc(o.opportunity_id || '')}')">Prep me</button></div></td>
+      </tr>`).join('');
+  } else if (deals.length) {
+    el.innerHTML = deals.map(o => `
+      <tr>
+        <td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})<div style="margin-top:4px;">${healthChip(o)}</div></td>
+        <td>${esc(o.stage)} · ${esc(String(o.days_in_stage || ''))}d</td>
+        <td>${cueTags(o.cues)}${o.is_second_chance ? '<span class="tag stall">Second chance</span> ' : ''}${(o.delivery && o.delivery.label) ? `<span class="tag ok">${esc(o.delivery.label)}</span> ` : ''}${(o.reasons || []).map(r2 => `<span class="tag">${esc(r2)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" onclick="enrollFromPipeline('${esc(o.opportunity_id || '')}')">Enroll in cadence</button> <button class="btn btn-sm btn-ghost" onclick="prepMe('${esc(o.opportunity_id || '')}')">Prep me</button></div></td>
+      </tr>`).join('');
+  } else {
+    el.innerHTML = res.status === 402 ? '<tr><td colspan="3">' + lockedEmpty('Pipeline & Stages') + '</td></tr>' :
+      '<tr><td colspan="3">' + intentEmpty('What are you here to do?', 'Import a pipeline, capture a lead from the intake form, or run a sample to see health chips on every deal.', [
+        {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
+        {label: 'Open intake form', onclick: 'openIntakeForm()'},
+        {label: 'Run from Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
+        {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
+      ]) + '</td></tr>';
+  }
 }
 function setupRelayDrag() {
   const dock = document.getElementById('relayDock');
@@ -2280,6 +3300,109 @@ refreshSessionState().then(() => {
             tagged = html.replace("<script>", f'<script nonce="{nonce}">')
             return tagged.encode("utf-8")
 
+        def _intake_page(self) -> str:
+            """Public one-hop intake form: submit -> lead + optional cadence enroll.
+
+            Auth for the POST is a site token in the request body (or the app
+            session). URL query credentials (?key=) are never accepted. The
+            follow-up-sequence checkbox defaults on only for Pro/trial tenants.
+            """
+            page_tenant = self._session_user()
+            auto_enroll_checked = False
+            if page_tenant:
+                auto_enroll_checked = runtime.kill_switch.requires_upgrade(page_tenant, "sequences") is None
+            enroll_attr = " checked" if auto_enroll_checked else ""
+            return """<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Handl — Get a solar quote</title>
+<style>
+  body{margin:0;background:#09090b;color:#fafafa;font-family:-apple-system,Inter,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}
+  .card{background:#121217;border:1px solid rgba(255,255,255,0.08);border-radius:16px;padding:28px;width:100%;max-width:420px;}
+  h1{margin:0 0 6px;font-size:20px;} p.sub{margin:0 0 18px;color:#a1a1aa;font-size:13px;}
+  label{display:block;font-size:12px;color:#a1a1aa;margin:12px 0 4px;}
+  input,textarea{width:100%;box-sizing:border-box;background:#09090b;color:#fff;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:10px 12px;font-size:13px;}
+  button{margin-top:18px;width:100%;background:#6366f1;color:#fff;border:none;border-radius:8px;padding:12px;font-size:14px;font-weight:600;cursor:pointer;}
+  button:hover{background:#4f46e5;}
+  .ok{display:none;margin-top:14px;padding:12px;border-radius:8px;background:rgba(16,185,129,0.12);color:#10b981;font-size:13px;}
+  .err{display:none;margin-top:14px;padding:12px;border-radius:8px;background:rgba(239,68,68,0.12);color:#ef4444;font-size:13px;}
+</style></head><body>
+<div class="card">
+  <h1>Get your solar quote</h1>
+  <p class="sub">Tell us a little about your project. We will follow up within one business day.</p>
+  <form id="intakeForm" method="post" action="/intake">
+    <label for="name">Name</label>
+    <input id="name" name="name" required autocomplete="name" />
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" required autocomplete="email" />
+    <label for="phone">Phone (optional)</label>
+    <input id="phone" name="phone" type="tel" autocomplete="tel" />
+    <label for="notes">What are you looking for? (optional)</label>
+    <textarea id="notes" name="notes" rows="3"></textarea>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:14px;"><input id="auto_enroll" type="checkbox"__AUTO_ENROLL_ATTR__ style="width:auto;"/> Keep me posted with a follow-up sequence</label>
+    <button type="submit">Request quote</button>
+  </form>
+  <div id="ok" class="ok"></div>
+  <div id="err" class="err"></div>
+</div>
+<script>
+(function(){
+  // Site token travels in the URL fragment (never sent to the server) and is
+  // posted in the request body. Keys in ?query= are rejected by the API.
+  var siteToken = '';
+  var hash = window.location.hash.replace(/^#/, '');
+  hash.split('&').forEach(function(pair){
+    var kv = pair.split('=');
+    if (kv[0] === 'site_token') siteToken = decodeURIComponent(kv[1] || '');
+  });
+  var params = new URLSearchParams(window.location.search);
+  var urlCred = params.get('key') || params.get('api_key') || params.get('site_token') || params.get('token') || '';
+  var errBox = document.getElementById('err');
+  if (urlCred) {
+    errBox.style.display = 'block';
+    errBox.textContent = 'Keys in the URL are not accepted. Send the site token in the request body (embed it as site_token).';
+  }
+  var form = document.getElementById('intakeForm');
+  form.addEventListener('submit', function(e){
+    e.preventDefault();
+    if (urlCred) {
+      errBox.style.display = 'block';
+      errBox.textContent = 'Keys in the URL are not accepted. Send the site token in the request body (embed it as site_token).';
+      return;
+    }
+    var payload = {
+      name: document.getElementById('name').value.trim(),
+      email: document.getElementById('email').value.trim(),
+      phone: document.getElementById('phone').value.trim(),
+      notes: document.getElementById('notes').value.trim(),
+      auto_enroll: document.getElementById('auto_enroll').checked
+    };
+    if (siteToken) payload.site_token = siteToken;
+    fetch('/intake', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      credentials: 'same-origin',
+      body: JSON.stringify(payload)
+    }).then(function(r){ return r.json().then(function(d){ return {ok:r.ok, d:d}; }); })
+      .then(function(res){
+        var ok = document.getElementById('ok'), err = document.getElementById('err');
+        if (res.ok) {
+          ok.style.display = 'block';
+          ok.textContent = 'Thank you — your request is in. A specialist will reach out shortly.';
+          form.reset();
+        } else {
+          err.style.display = 'block';
+          err.textContent = (res.d && (res.d.message || res.d.error)) || 'Could not submit. Try again.';
+        }
+      }).catch(function(){
+        var err = document.getElementById('err');
+        err.style.display = 'block';
+        err.textContent = 'Network error. Try again.';
+      });
+  });
+})();
+</script>
+</body></html>""".replace("__AUTO_ENROLL_ATTR__", enroll_attr)
+
         def _origin_allowed(self) -> bool:
             if self.headers.get("Sec-Fetch-Site", "") == "cross-site":
                 return False
@@ -2399,6 +3522,25 @@ refreshSessionState().then(() => {
                 return user
             return self._bearer_tenant()
 
+        def _intake_url_credentials(self) -> str:
+            """Non-empty query key name when credentials appear in the URL, else ''."""
+            qs = parse_qs(urlparse(self.path).query)
+            for name in ("key", "api_key", "site_token", "token"):
+                if (qs.get(name) or [""])[0]:
+                    return name
+            return ""
+
+        def _intake_tenant(self, data: Dict[str, Any]) -> str:
+            """Tenant for public intake: site token in the POST body, else the session.
+
+            Never accepts handl_pub_* Bearer keys or URL credentials — the site
+            token is scoped to create-lead/intake and is not a data-plane Bearer.
+            """
+            site_token = (data.get("site_token") or "").strip()
+            if site_token:
+                return runtime.kill_switch.tenant_for_site_token(site_token)
+            return self._session_user()
+
         def _set_session_cookie(self, session_id: str) -> str:
             cookie = f"handl_session={session_id}.{self._sign(session_id)}; HttpOnly; SameSite=Lax; Path=/"
             if runtime.config.secure_cookies:
@@ -2424,6 +3566,97 @@ refreshSessionState().then(() => {
             if expiry and expiry > time.time():
                 return True
             return False
+
+        def _user_role(self) -> str:
+            """Role of the signed-in user (entitlement role, normalized)."""
+            return runtime.kill_switch.get_role(self._tenant())
+
+        def _require_role(self, *allowed: str) -> bool:
+            """Enforce owner|manager|rep|field-tech on sensitive routes."""
+            tenant = self._tenant()
+            if not (tenant or "").strip():
+                self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                return False
+            try:
+                runtime.kill_switch.require_role(tenant, *allowed)
+            except PermissionError as exc:
+                self._send_json(403, {
+                    "error": "role_denied",
+                    "message": str(exc),
+                    "role": self._user_role(),
+                    "required_roles": list(allowed),
+                })
+                return False
+            return True
+
+        def _require_pro(self, action: str) -> bool:
+            """Free-for-few tier is read + limited triage; anything else needs Pro/trial."""
+            tenant = self._tenant()
+            reason = runtime.kill_switch.requires_upgrade(tenant, action)
+            if reason is None:
+                return True
+            if reason == "free_tier_limited":
+                self._send_json(402, {
+                    "error": "free_tier_limited",
+                    "message": "Free for few is read + limited triage. Upgrade to Handl Pro for queues, Relay, sequences, and live agent writes.",
+                    "plan_tier": "free",
+                    "checkout_url": checkout_url_for(tenant),
+                })
+                return False
+            if not (tenant or "").strip():
+                self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+            else:
+                self._send_json(402, {"error": f"KILL_SWITCH_ACTIVE: Tenant '{tenant}' blocked ({reason})."})
+            return False
+
+        def _visible_deals(self, deals: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            """Visibility groups: rep/field-tech see own; manager/owner see all."""
+            tenant = self._tenant()
+            return filter_visible(self._user_role(), tenant, deals or [], owner_key="owner_email")
+
+        def _visible_queue(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            tenant = self._tenant()
+            return filter_visible(self._user_role(), tenant, items or [], owner_key="owner_email")
+
+        def _adoption_payload(self, tenant: str) -> Dict[str, Any]:
+            signals = signals_from_runtime(runtime, tenant, tenant)
+            return runtime.adoption.evaluate(tenant, signals)
+
+        def _decorate_deal(self, tenant: str, deal: Dict[str, Any], mode: str = "live") -> Dict[str, Any]:
+            """Attach delivery progress + second-chance flag for deal cards and Mission."""
+            d = dict(deal or {})
+            opp = (d.get("opportunity_id") or "").strip()
+            d["delivery"] = runtime.delivery.progress(tenant, opp, mode=mode) if opp else {"label": "", "done": 0, "total": 0, "complete": False}
+            sc = second_chance_flag(d)
+            d["second_chance"] = sc
+            d["is_second_chance"] = bool(sc)
+            return d
+
+        def _find_deal(self, tenant: str, opportunity_id: str) -> Optional[Dict[str, Any]]:
+            opp = (opportunity_id or "").strip()
+            for d in (runtime.pipeline_state(tenant).get("synced_opps") or []):
+                if (d.get("opportunity_id") or "").strip() == opp:
+                    return d
+            return None
+
+        def _whats_new(self) -> Dict[str, Any]:
+            """What's New blurb for this build, listing enabled staged-rollout flags."""
+            return {
+                "version": HANDL_VERSION,
+                "released": "Phase C — delivery handoff, second chance, virtual intake, Prep me",
+                "items": [
+                    {"id": "delivery_handoff", "title": "Won → delivery handoff", "detail": "Permit, survey, install, PTO checklist opens when a deal is Won."},
+                    {"id": "second_chance", "title": "Second Chance Leads", "detail": "Dormant and unbooked leads surface on Mission with a re-engage cadence."},
+                    {"id": "virtual_intake", "title": "Virtual intake agent", "detail": "Books a survey slot from a complete payload; escalates gaps to a human."},
+                    {"id": "deal_brief", "title": "Prep me brief", "detail": "Deterministic deal brief: health factors, next action, open items."},
+                    {"id": "trial_clock", "title": "14-day Pro preview", "detail": "New workspaces try Handl Pro for 14 days, then gate to Stripe."},
+                    {"id": "free_tier", "title": "Free for few", "detail": f"1–{FREE_MAX_SEATS} seats keep read + limited triage."},
+                    {"id": "feature_flags", "title": "Feature flags", "detail": "HANDL_FLAGS and per-tenant flags for staged rollout."},
+                    {"id": "roles", "title": "Roles & visibility", "detail": "owner | manager | rep | field-tech with deal visibility groups."},
+                    {"id": "session_hardening", "title": "Session hardening", "detail": "Failed-login lockout and revoke-all sessions. SSO/2FA are honest integration points."},
+                    {"id": "adoption_coach", "title": "Adoption coach", "detail": "Setup completeness score with next-action prescriptions on Mission."},
+                ],
+            }
 
         def _send_unauthorized(self) -> None:
             if not runtime.config.admin_token:
@@ -2667,13 +3900,23 @@ async function loadTenants(){
   const d=await r.json();
   const tenants=d.tenants||[];
   document.getElementById('tList').innerHTML=tenants.length?tenants.map(t=>`<div class="row">
-    <div><strong>${esc(maskEmail(t.tenant_id))}</strong> <span style="font-size:12px;color:#a1a1aa;">(${esc(t.plan)} · ${esc(t.reason)})</span></div>
+    <div><strong>${esc(maskEmail(t.tenant_id))}</strong> <span style="font-size:12px;color:#a1a1aa;">(${esc(t.plan)} · ${esc(t.reason)}${t.sandbox?' · <span style="color:#10b981;">Sandbox</span>':''})</span></div>
     <div style="display:flex;gap:6px;">
       <button class="btn btn-green ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="active">Active</button>
       <button class="btn ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="owner_override">Override</button>
       <button class="btn btn-amber ent-act" data-tenant="${esc(t.tenant_id)}" data-active="true" data-reason="past_due">Past Due</button>
       <button class="btn btn-red ent-act" data-tenant="${esc(t.tenant_id)}" data-active="false" data-reason="unpaid_subscription">Kill Switch</button>
+      <button class="btn ${t.sandbox?'btn-green':'btn-ghost'} sbx-act" data-tenant="${esc(t.tenant_id)}" data-sandbox="${t.sandbox?'false':'true'}">${t.sandbox?'Exit sandbox':'Sandbox'}</button>
     </div></div>`).join(''):'<p style="color:#a1a1aa;">No subscribers yet.</p>';
+}
+document.addEventListener('click',(e)=>{const s=e.target.closest('.sbx-act');if(s){toggleSandbox(s.dataset.tenant,s.dataset.sandbox==='true');}});
+async function toggleSandbox(tenant_id, enabled){
+  if(!tenant_id) return;
+  const r=await fetch('/admin/sandbox',{method:'POST',headers:hdrs(),body:JSON.stringify({tenant_id,sandbox:!!enabled})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){showMsg(d.message||'Sandbox toggle failed.',true);return;}
+  showMsg(maskEmail(tenant_id)+(enabled?' is now in Sandbox mode.':' is back on live data.'),false);
+  loadTenants();
 }
 document.addEventListener('click',(e)=>{const b=e.target.closest('.ent-act');if(b){setEnt(b.dataset.tenant,b.dataset.active==='true',b.dataset.reason);}});
 async function setEnt(tenant_id, active, reason){
@@ -2716,25 +3959,31 @@ loadTenants();
                     return
                 status = ""
                 if "?" in self.path:
-                    from urllib.parse import parse_qs, urlparse
                     status = (parse_qs(urlparse(self.path).query).get("status") or [""])[0]
                 self._send_json(200, {"tickets": runtime.queue.list_feedback_tickets(status)})
                 return
             if self.path == "/billing/status":
                 tenant = self._tenant()
+                snap = runtime.kill_switch.billing_snapshot(tenant)
                 st = runtime.kill_switch.check(tenant)
                 is_admin = bool(tenant) and ct_eq(tenant, runtime.config.admin_email.lower())
                 full_key = runtime.kill_switch.issue_api_key(tenant) if tenant else ""
                 masked = ("handl_pub_\u2022\u2022\u2022\u2022" + full_key[-4:]) if full_key and len(full_key) > 4 else ("\u2022\u2022\u2022\u2022" if full_key else "")
+                site_token = runtime.kill_switch.issue_site_token(tenant) if tenant else ""
+                site_masked = ("handl_site_\u2022\u2022\u2022\u2022" + site_token[-4:]) if site_token and len(site_token) > 4 else ("\u2022\u2022\u2022\u2022" if site_token else "")
                 self._send_json(200, {
                     "tenant_id": st.tenant_id,
                     "active": st.active,
                     "plan": st.plan,
                     "reason": st.reason,
                     "is_admin": is_admin,
+                    "sandbox": runtime.sandbox_on(tenant) if tenant else False,
                     "public_api_key_masked": masked,
                     "public_api_key_last4": full_key[-4:] if full_key else "",
+                    "site_token_masked": site_masked,
+                    "site_token_last4": site_token[-4:] if site_token else "",
                     "checkout_url": checkout_url_for(tenant) if tenant else "",
+                    **snap,
                 })
                 return
             if self.path == "/billing/api_key":
@@ -2743,6 +3992,18 @@ loadTenants();
                     self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
                     return
                 self._send_json(200, {"public_api_key": runtime.kill_switch.issue_api_key(tenant)})
+                return
+            if self.path == "/billing/site_token":
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                token = runtime.kill_switch.issue_site_token(tenant)
+                self._send_json(200, {
+                    "site_token": token,
+                    "site_token_masked": ("handl_site_\u2022\u2022\u2022\u2022" + token[-4:]) if len(token) > 4 else "",
+                    "embed_hint": "Send this token in the POST body as site_token (never in the URL). It can only create leads via /intake and /intake/agent.",
+                })
                 return
             if self.path == "/agent/info":
                 if not self._agent_authed():
@@ -2843,6 +4104,44 @@ loadTenants();
                 self._send_json(200, {"authorize_url": url, "state": state})
                 return
 
+            if self.path == "/trust":
+                self._send_json(200, {
+                    "name": "Handl OS",
+                    "trust_center_version": "2026-12",
+                    "posture": {
+                        "encryption_at_rest": "AES-256 via encrypted disk + owner-only 0600 data directory",
+                        "encryption_in_transit": "TLS (HTTPS) in production with HSTS enabled",
+                        "tenant_isolation": "Every query is tenant-scoped; API keys are bound to a single tenant",
+                        "authentication": "Email/password with PBKDF2-HMAC-SHA256, session rotation, and login rate limits",
+                        "admin_access": "Config-only admin identity; admin tokens are scoped and expiring",
+                        "secrets": "No secrets in client HTML; keys hashed at rest",
+                        "backup": "Daily local snapshots with 14-day retention",
+                        "audit": "Append-only audit stream for auth, OAuth, billing, admin, and agent writes",
+                        "compliance": "Outbound proposal/estimate drafts keep mandatory site-survey / AHJ disclaimers",
+                    },
+                    "ai_privacy": {
+                        "training": "We never train models on your CRM or mail data.",
+                        "processing": "Drafts use your connected model provider or local templates; data stays in your workspace.",
+                    },
+                    "subprocessors": [
+                        {"name": "Stripe", "purpose": "Billing"},
+                        {"name": "Your chosen AI provider (OpenAI / Anthropic / Google / xAI)", "purpose": "Optional draft generation"},
+                    ],
+                    "uptime_target": "99.5% monthly for Handl cloud sync",
+                    "dpa": "Standard DPA available on request via the security contact",
+                    "security_contact": "security@handl.example",
+                })
+                return
+
+            if self.path.split("?")[0] == "/intake":
+                intake_html = self._html_with_nonce(self._intake_page())
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(intake_html)))
+                self.end_headers()
+                self.wfile.write(intake_html)
+                return
+
             if self.path.split("?")[0].startswith("/admin/"):
                 self._send_unauthorized()
                 return
@@ -2858,11 +4157,31 @@ loadTenants();
                 return
 
             if self.path == "/queue":
-                self._send_json(200, {"items": runtime.queue.list_items(tenant)})
+                mode = runtime.queue_mode(tenant)
+                items = self._visible_queue(runtime.queue.list_items(tenant, mode=mode))
+                self._send_json(200, {
+                    "items": items,
+                    "mode": mode,
+                    "sandbox": mode == "sandbox",
+                    "role": self._user_role(),
+                })
+                return
+            if self.path == "/sequences":
+                state = runtime.pipeline_state(tenant)
+                self._send_json(200, {
+                    "sequences": runtime.sequences.list_sequences(tenant),
+                    "enrollments": runtime.sequences.list_enrollments(tenant),
+                    "steps": runtime.sequences.list_steps(tenant),
+                    "sandbox": runtime.sandbox_on(tenant),
+                    "opportunity_ids": [o.get("opportunity_id", "") for o in state.get("synced_opps") or []],
+                })
                 return
             if self.path == "/helper/ask":
                 data = self._read_json()
                 q = (data.get("question") or "").lower()
+                if not runtime.agents.is_paused(tenant, "relay"):
+                    runtime.agents.log_action(tenant, "relay", "ANSWERED", (data.get("question") or "")[:120])
+                    runtime.agents.record_run(tenant, "relay", "ok", "answered")
                 plugins = runtime.integrations.list_plugins(tenant)
                 connected = [p["name"] for p in plugins if p["connected"]]
                 pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
@@ -2898,7 +4217,6 @@ loadTenants();
                 return
 
             if self.path.startswith("/oauth/callback"):
-                from urllib.parse import parse_qs, urlparse
                 qs = parse_qs(urlparse(self.path).query)
                 code = (qs.get("code") or [""])[0]
                 state = (qs.get("state") or [""])[0]
@@ -2972,25 +4290,251 @@ loadTenants();
                 self._send_json(200, runtime.tenant_model_config(tenant))
                 return
             if self.path == "/audit":
-                self._send_json(200, {"log": runtime.queue.list_audit(tenant)})
+                log = runtime.queue.list_audit(tenant, limit=200)
+                agent_actions = runtime.agents.list_actions(tenant, limit=100)
+                merged = log + [{**a, "item_id": a.get("agent_id", ""), "action": f"AGENT_{a.get('action', '')}", "category": "agent"} for a in agent_actions]
+                merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+                categories = {}
+                for e in merged:
+                    cat = e.get("category") or "other"
+                    categories[cat] = categories.get(cat, 0) + 1
+                self._send_json(200, {
+                    "log": merged[:200],
+                    "categories": categories,
+                    "count": len(merged),
+                })
+                return
+            if self.path == "/agents":
+                agents = runtime.agents.list_agents(tenant)
+                self._send_json(200, {
+                    "agents": agents,
+                    "recent_actions": runtime.agents.list_actions(tenant, limit=20),
+                    "scope": runtime.kill_switch.get_agent_scope(tenant),
+                })
+                return
+            if self.path == "/agents/actions":
+                self._send_json(200, {"actions": runtime.agents.list_actions(tenant, limit=50)})
+                return
+            if self.path == "/account/scope":
+                self._send_json(200, {
+                    "scope": runtime.kill_switch.get_agent_scope(tenant),
+                    "valid_scopes": list(VALID_AGENT_SCOPES),
+                    "default": DEFAULT_AGENT_SCOPE,
+                })
+                return
+            if self.path == "/account/credits":
+                self._send_json(200, runtime.kill_switch.credit_summary(tenant))
+                return
+            if self.path == "/account/flags":
+                self._send_json(200, {
+                    "flags": runtime.kill_switch.enabled_flags(tenant),
+                    "tenant_flags": runtime.kill_switch.tenant_flags(tenant),
+                    "global_flags": runtime.kill_switch.global_flags(),
+                    "known_flags": list(KNOWN_FLAGS),
+                })
+                return
+            if self.path == "/account/security":
+                # Owner/manager only: SSO is a documented integration point, not a half-built IdP.
+                if not self._require_role("owner", "manager"):
+                    return
+                sec = runtime.kill_switch.security_flags(tenant)
+                self._send_json(200, {
+                    **sec,
+                    "role": self._user_role(),
+                    "valid_roles": list(VALID_ROLES),
+                    "active_sessions": runtime.auth.count_sessions(tenant),
+                    "failed_login_lock_seconds": 15 * 60,
+                    "session_ttl_days": 7,
+                })
+                return
+            if self.path == "/whatsnew":
+                self._send_json(200, self._whats_new())
+                return
+            if self.path == "/mission":
+                pipe = runtime.pipeline_state(tenant)
+                qmode = runtime.queue_mode(tenant)
+                brief = pipe.get("last_brief") or {}
+                do_first_all = pipe.get("synced_opps") or []
+                # Phase C: attach delivery progress + second-chance flags to every deal.
+                decorated_all = [self._decorate_deal(tenant, d, qmode) for d in do_first_all]
+                # Visibility groups: rep/field-tech see own deals; manager/owner see all.
+                do_first = self._visible_deals(decorated_all)
+                cold_stalled = [d for d in do_first if d.get("is_cold_or_stalled") or any((c or {}).get("code") in ("stalled", "cold", "cooling") for c in (d.get("cues") or []))]
+                second_chance = [d for d in do_first if d.get("is_second_chance")]
+                delivery_board = [
+                    {
+                        "opportunity_id": d.get("opportunity_id", ""),
+                        "name": d.get("name", ""),
+                        "stage": d.get("stage", ""),
+                        "delivery": d.get("delivery") or {},
+                    }
+                    for d in do_first
+                    if (d.get("delivery") or {}).get("label")
+                ]
+                next_actions = []
+                for d in do_first:
+                    na = d.get("next_action") or {}
+                    next_actions.append({
+                        "opportunity_id": d.get("opportunity_id", ""),
+                        "name": d.get("name", ""),
+                        "action": na.get("action", "Review deal"),
+                        "agent": na.get("agent", "hygiene"),
+                        "why": na.get("why", ""),
+                    })
+                recent = runtime.queue.list_recent_decisions(tenant, limit=8)
+                items = self._visible_queue(runtime.queue.list_items(tenant, mode=qmode))
+                captured_mail = runtime.queue.list_captured(tenant, source="mail", limit=1, mode=qmode)
+                captured_any = runtime.queue.list_captured(tenant, limit=1, mode=qmode)
+                plugins = runtime.integrations.list_plugins(tenant)
+                connected = [p for p in plugins if p.get("connected")]
+                has_pipeline = bool(runtime.pipelines.get(tenant)) or bool(brief.get("total_opportunities"))
+                has_sync = bool(captured_any) or bool(connected)
+                has_triage = bool(brief) or bool(do_first)
+                has_queue = bool(items)
+                has_approved = any(i.get("status") in ("APPROVED", "SENT") for i in items)
+                checklist = {
+                    "steps": [
+                        {
+                            "id": "import",
+                            "title": "Import your pipeline",
+                            "detail": "Paste a Salesforce CSV or start desktop sync.",
+                            "done": bool(has_pipeline),
+                            "cta": "Open CSV",
+                            "cta_action": "document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();",
+                        },
+                        {
+                            "id": "connect",
+                            "title": "Connect inbox or tech stack",
+                            "detail": "Live sync or Mail capture unlocks intake and context.",
+                            "done": bool(has_sync or captured_mail),
+                            "cta": "Tech Stack",
+                            "cta_action": "showTab('plugins', document.getElementById('navPluginsBtn'))",
+                        },
+                        {
+                            "id": "triage",
+                            "title": "Run first triage",
+                            "detail": "Score health and surface do-first work.",
+                            "done": bool(has_triage),
+                            "cta": "Sync & Run",
+                            "cta_action": "runTriage()",
+                        },
+                        {
+                            "id": "review",
+                            "title": "Review your first draft",
+                            "detail": "Edit before approve — every write stays reversible.",
+                            "done": bool(has_queue),
+                            "cta": "Sign-Off Queue",
+                            "cta_action": "showTab('queue', document.querySelectorAll('.nav-btn')[1])",
+                        },
+                        {
+                            "id": "approve",
+                            "title": "Approve or send one outreach",
+                            "detail": "Close the loop on your first autonomous draft.",
+                            "done": bool(has_approved),
+                            "cta": "Open Queue",
+                            "cta_action": "showTab('queue', document.querySelectorAll('.nav-btn')[1])",
+                        },
+                    ],
+                }
+                adoption = self._adoption_payload(tenant)
+                st = runtime.kill_switch.check(tenant)
+                self._send_json(200, {
+                    "do_first": do_first,
+                    "do_first_count": brief.get("do_first_count", len(do_first)),
+                    "total_opportunities": brief.get("total_opportunities", 0),
+                    "cold_stalled": cold_stalled,
+                    "second_chance": second_chance,
+                    "delivery_board": delivery_board,
+                    "next_actions": next_actions[:8],
+                    "recent_approvals": recent,
+                    "checklist": checklist,
+                    "agents": runtime.agents.list_agents(tenant),
+                    "scope": runtime.kill_switch.get_agent_scope(tenant),
+                    "sandbox": qmode == "sandbox",
+                    "mode": qmode,
+                    "adoption": adoption,
+                    "role": self._user_role(),
+                    "trial_active": st.plan_tier() == "trial" and st.active,
+                    "trial_days_left": st.trial_days_left(),
+                    "plan_tier": st.plan_tier(),
+                    "whats_new": self._whats_new(),
+                    "visibility": {
+                        "role": self._user_role(),
+                        "rule": "rep and field-tech see own or unassigned deals; manager and owner see all",
+                        "hidden_count": max(0, len(do_first_all) - len(do_first)),
+                    },
+                })
                 return
             if self.path == "/triage/summary":
-                brief = runtime.last_brief.get(tenant, {"total_opportunities": 0, "do_first_count": 0})
+                brief = runtime.pipeline_state(tenant).get("last_brief") or {"total_opportunities": 0, "do_first_count": 0}
+                trend = runtime.brief_history.get(tenant, []) if not runtime.sandbox_on(tenant) else []
                 self._send_json(200, {
                     **brief,
-                    "trend": runtime.brief_history.get(tenant, []),
+                    "trend": trend,
+                    "sandbox": runtime.sandbox_on(tenant),
                 })
                 return
             if self.path == "/mailbox":
-                msgs = runtime.queue.list_captured(tenant, source="mail", limit=80)
+                qmode = runtime.queue_mode(tenant)
+                msgs = runtime.queue.list_captured(tenant, source="mail", limit=80, mode=qmode)
                 if not msgs:
-                    msgs = [m for m in runtime.queue.list_captured(tenant, limit=200) if "mail" in (m.get("source") or "") or "@" in (m.get("row") or "")]
-                self._send_json(200, {"messages": msgs})
+                    msgs = [m for m in runtime.queue.list_captured(tenant, limit=200, mode=qmode) if "mail" in (m.get("source") or "") or "@" in (m.get("row") or "")]
+                self._send_json(200, {"messages": msgs, "sandbox": qmode == "sandbox"})
                 return
             if self.path == "/pipeline":
-                rows = runtime.queue.list_captured(tenant, limit=200)
+                qmode = runtime.queue_mode(tenant)
+                rows = runtime.queue.list_captured(tenant, limit=200, mode=qmode)
                 rows = [r for r in rows if r.get("source") != "mail"]
-                self._send_json(200, {"rows": rows, "brief": runtime.last_brief.get(tenant, {})})
+                pipe = runtime.pipeline_state(tenant)
+                deals = self._visible_deals([self._decorate_deal(tenant, d, qmode) for d in (pipe.get("synced_opps") or [])])
+                self._send_json(200, {
+                    "rows": rows,
+                    "brief": pipe.get("last_brief") or {},
+                    "deals": deals,
+                    "sandbox": qmode == "sandbox",
+                    "mode": qmode,
+                    "role": self._user_role(),
+                })
+                return
+            if self.path.startswith("/delivery"):
+                get_path = self.path.split("?", 1)[0].rstrip("/")
+                if get_path != "/delivery":
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                qmode = runtime.queue_mode(tenant)
+                qs = parse_qs(urlparse(self.path).query)
+                opp = (qs.get("opportunity_id") or [""])[0].strip()
+                if not opp:
+                    self._send_json(400, {"error": "invalid_request", "message": "opportunity_id is required."})
+                    return
+                cl = runtime.delivery.get(tenant, opp, mode=qmode)
+                self._send_json(200, {
+                    "checklist": cl,
+                    "progress": runtime.delivery.progress(tenant, opp, mode=qmode),
+                    "mode": qmode,
+                })
+                return
+            if self.path.startswith("/deals/") and self.path.endswith("/brief"):
+                get_path = self.path.split("?", 1)[0]
+                raw = get_path[len("/deals/"):]
+                opp = raw[: raw.find("/brief")] if "/brief" in raw else ""
+                opp = opp.strip().strip("/")
+                if not opp:
+                    self._send_json(400, {"error": "invalid_request", "message": "opportunity_id is required."})
+                    return
+                qmode = runtime.queue_mode(tenant)
+                deal = self._find_deal(tenant, opp)
+                if not deal:
+                    self._send_json(404, {"error": "not_found", "message": f"No deal '{opp}' in the current pipeline."})
+                    return
+                decorated = self._decorate_deal(tenant, deal, qmode)
+                queue_items = [
+                    i for i in runtime.queue.list_items(tenant, mode=qmode)
+                    if (i.get("opportunity_id") or "") == opp
+                ]
+                delivery = runtime.delivery.get(tenant, opp, mode=qmode)
+                brief = deal_brief(decorated, queue_items=queue_items, delivery=delivery)
+                self._send_json(200, {"brief": brief, "mode": qmode})
                 return
             if self.path == "/mail/intake":
                 if not runtime.config.allow_mail_intake:
@@ -3079,19 +4623,32 @@ loadTenants();
                         "message": "You're in — your workspace already has Handl Pro.",
                     }, {"Set-Cookie": self._set_session_cookie(session_id)})
                     return
-                runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
+                # Phase B2: every new tenant gets a time-boxed Pro preview (trial clock).
+                # After trial_expires_at, Pro actions gate to Stripe again.
+                runtime.kill_switch.set_role(email, "owner")
+                trial_st = runtime.kill_switch.start_trial(email, TRIAL_DAYS)
                 code6 = runtime.auth.issue_verify_code(email)
                 delivered = self._deliver_verify_code(email, code6)
                 runtime.queue._log(email, email, "USER_SIGNUP")
+                runtime.queue._log(email, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
                 resp = {
                     "authenticated": True,
                     "email": email,
                     "override": False,
-                    "active": False,
+                    "active": True,
+                    "plan": "trial",
+                    "plan_tier": "trial",
+                    "trial": True,
+                    "trial_expires_at": trial_st.trial_expires_at,
+                    "trial_days_left": trial_st.trial_days_left(),
+                    "role": "owner",
                     "verification_required": False,
                     "checkout_url": checkout_url_for(email),
                     "delivery": delivered,
-                    "message": "You're in. Browse Handl, then complete checkout to unlock Pro actions.",
+                    "message": (
+                        f"Your {TRIAL_DAYS}-day Handl Pro preview has started. "
+                        "Complete checkout before it ends to keep Pro actions."
+                    ),
                 }
                 if runtime.config.dev_mode:
                     resp["dev_code"] = code6
@@ -3184,11 +4741,22 @@ loadTenants();
                 if not is_admin_login and email == runtime.config.admin_email.strip().lower():
                     self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
                     return
+                # Failed-login lockout hook (real counter + timed lock; no fake 2FA).
+                lock_remaining = runtime.auth.is_locked_out(email)
+                if lock_remaining > 0:
+                    self._send_json(403, {
+                        "error": "account_locked",
+                        "message": "Too many failed sign-in attempts. Try again in a few minutes.",
+                        "retry_after_seconds": int(lock_remaining) + 1,
+                    })
+                    return
                 if is_admin_login or runtime.auth.get_user(email) is not None:
                     runtime.kill_switch.issue_api_key(email)
                 if not is_admin_login and not runtime.auth.verify_login(email, password):
+                    runtime.auth.record_login_failure(email)
                     self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
                     return
+                runtime.auth.clear_login_failures(email)
                 if is_admin_login:
                     runtime.kill_switch.set_status(email, True, plan="pro", reason="admin")
                 st = runtime.kill_switch.check(email)
@@ -3199,15 +4767,26 @@ loadTenants();
                     "email": email,
                     "active": bool(st.active),
                     "reason": st.reason,
+                    "plan": st.plan,
+                    "plan_tier": st.plan_tier(),
+                    "role": st.effective_role,
+                    "trial_expires_at": st.trial_expires_at,
+                    "trial_days_left": st.trial_days_left(),
                 }
                 if is_admin_login:
                     admin_token = secrets.token_urlsafe(32)
                     runtime.admin_sessions[admin_token] = time.time() + 3600
                     payload["is_admin"] = True
                     payload["admin_token"] = admin_token
-                if not st.active:
+                if st.plan == "trial" and st.active:
                     payload["checkout_url"] = checkout_url_for(email)
-                    payload["message"] = "You're signed in. Browse Handl, then complete checkout to unlock Pro actions."
+                    payload["message"] = (
+                        f"Trial ends in {st.trial_days_left()} day(s). "
+                        "Complete checkout on Account & Billing to keep Handl Pro."
+                    )
+                elif not st.active:
+                    payload["checkout_url"] = checkout_url_for(email)
+                    payload["message"] = "You're signed in. Complete checkout to unlock Pro actions."
                 self._send_json(200, payload, {"Set-Cookie": self._set_session_cookie(session_id)})
                 return
 
@@ -3216,9 +4795,27 @@ loadTenants();
                 if not (tenant or "").strip():
                     self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
                     return
+                if not self._require_role("owner", "manager"):
+                    return
                 full_key = runtime.kill_switch.rotate_api_key(tenant)
                 masked = ("handl_pub_\u2022\u2022\u2022\u2022" + full_key[-4:]) if full_key and len(full_key) > 4 else ""
                 self._send_json(200, {"public_api_key": full_key, "public_api_key_masked": masked})
+                return
+            if self.path == "/billing/rotate_site_token":
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                if not self._require_role("owner", "manager"):
+                    return
+                token = runtime.kill_switch.rotate_site_token(tenant)
+                masked = ("handl_site_\u2022\u2022\u2022\u2022" + token[-4:]) if token and len(token) > 4 else ""
+                runtime.queue._log(tenant, "site_token", "SITE_TOKEN_ROTATED")
+                self._send_json(200, {
+                    "site_token": token,
+                    "site_token_masked": masked,
+                    "message": "Site token rotated. The previous token no longer works.",
+                })
                 return
             if self.path == "/auth/logout":
                 session_id = self._session_id()
@@ -3226,6 +4823,18 @@ loadTenants();
                     runtime.auth.delete_session(session_id)
                 runtime.queue._log(tenant, "session", "USER_LOGOUT")
                 self._send_json(200, {"authenticated": False}, {"Set-Cookie": self._clear_session_cookie()})
+                return
+            if self.path == "/auth/logout_all":
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                revoked = runtime.auth.logout_all(tenant)
+                runtime.queue._log(tenant, "session", f"LOGOUT_ALL:{revoked}")
+                self._send_json(200, {
+                    "authenticated": False,
+                    "revoked_sessions": revoked,
+                    "message": "Every session for this account has been signed out.",
+                }, {"Set-Cookie": self._clear_session_cookie()})
                 return
 
             if self.path == "/billing/webhook":
@@ -3391,32 +5000,111 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_request", "message": "tenant_id is required."})
                     return
                 reason = data.get("reason", "updated")
-                expires_at = None
-                grant_days = data.get("grant_days")
-                if grant_days is not None:
+                plan = (data.get("plan") or "pro").strip()
+                resp: Dict[str, Any] = {}
+                # Trial clock / free-for-few first-class paths.
+                if plan == "trial" or data.get("start_trial"):
+                    days = data.get("trial_days", TRIAL_DAYS)
                     try:
-                        days = int(grant_days)
-                        expires_at = time.time() + days * 86400 if days > 0 else None
+                        days = int(days)
                     except (TypeError, ValueError):
-                        expires_at = None
-                runtime.kill_switch.set_status(
-                    tid,
-                    bool(data.get("active")),
-                    data.get("plan", "pro"),
-                    reason,
-                    expires_at=expires_at,
-                    role=(data.get("role") or "").strip() or None,
-                )
+                        days = TRIAL_DAYS
+                    st = runtime.kill_switch.start_trial(tid, days)
+                    reason = reason if reason != "updated" else "trial"
+                    resp = {
+                        "status": "updated",
+                        "tenant_id": tid,
+                        "active": True,
+                        "plan": "trial",
+                        "reason": st.reason,
+                        "trial_expires_at": st.trial_expires_at,
+                        "trial_days_left": st.trial_days_left(),
+                    }
+                elif plan == "free" or data.get("free_tier"):
+                    seats = data.get("seats", 1)
+                    try:
+                        seats = int(seats)
+                    except (TypeError, ValueError):
+                        seats = 1
+                    st = runtime.kill_switch.set_free_tier(tid, seats)
+                    reason = reason if reason != "updated" else "free_tier"
+                    resp = {
+                        "status": "updated",
+                        "tenant_id": tid,
+                        "active": True,
+                        "plan": "free",
+                        "reason": st.reason,
+                        "seats": st.seats,
+                        "free_seat_cap": FREE_MAX_SEATS,
+                    }
+                else:
+                    expires_at = None
+                    grant_days = data.get("grant_days")
+                    if grant_days is not None:
+                        try:
+                            days = int(grant_days)
+                            expires_at = time.time() + days * 86400 if days > 0 else None
+                        except (TypeError, ValueError):
+                            expires_at = None
+                    trial_expires_at = None
+                    if data.get("trial_expires_at") is not None:
+                        try:
+                            trial_expires_at = float(data.get("trial_expires_at"))
+                        except (TypeError, ValueError):
+                            trial_expires_at = None
+                    runtime.kill_switch.set_status(
+                        tid,
+                        bool(data.get("active")),
+                        plan,
+                        reason,
+                        expires_at=expires_at,
+                        role=(data.get("role") or "").strip() or None,
+                        trial_expires_at=trial_expires_at,
+                        seats=data.get("seats"),
+                        flags=format_flags(parse_flags(data["flags"])) if data.get("flags") is not None else None,
+                        sso_required=bool(data["sso_required"]) if data.get("sso_required") is not None else None,
+                        two_factor_required=bool(data["two_factor_required"]) if data.get("two_factor_required") is not None else None,
+                    )
+                    resp = {
+                        "status": "updated",
+                        "tenant_id": tid,
+                        "active": bool(data.get("active")),
+                        "reason": reason,
+                        "expires_at": expires_at,
+                        "trial_expires_at": trial_expires_at,
+                        "plan": plan,
+                    }
+                if data.get("flags") is not None and plan not in ("trial", "free"):
+                    pass  # already applied in set_status
+                elif data.get("flags") is not None:
+                    runtime.kill_switch.set_flags(tid, data.get("flags"))
+                if data.get("role"):
+                    runtime.kill_switch.set_role(tid, data.get("role"))
+                    resp["role"] = runtime.kill_switch.get_role(tid)
                 runtime.kill_switch.issue_api_key(tid)
-                resp = {"status": "updated", "tenant_id": tid, "active": bool(data.get("active")), "reason": reason, "expires_at": expires_at}
                 if reason == "owner_override" and data.get("mint_override", True):
                     code = "HNDL-" + secrets.token_urlsafe(8).upper()[:12]
                     runtime.override_codes[code] = {"email": tid.lower(), "expires_at": time.time() + 86400}
                     resp["override_code"] = code
-                runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}:{('days=' + str(grant_days)) if grant_days else 'open'}")
+                runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}:{('days=' + str(data.get('grant_days'))) if data.get('grant_days') else 'open'}")
+                runtime.queue._log(tid, "entitlement", f"ADMIN_ENTITLEMENT_SET:{reason}")
                 self._send_json(200, resp)
                 return
 
+            if self.path == "/admin/sandbox":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
+                data = self._read_json()
+                tid = (data.get("tenant_id") or "").strip().lower()
+                if not tid:
+                    self._send_json(400, {"error": "tenant_required"})
+                    return
+                enabled = bool(data.get("sandbox"))
+                runtime.kill_switch.set_sandbox(tid, enabled)
+                runtime.queue._log(tid, "sandbox", "ADMIN_SANDBOX_ON" if enabled else "ADMIN_SANDBOX_OFF")
+                self._send_json(200, {"tenant_id": tid, "sandbox": enabled})
+                return
             if self.path == "/admin/issue_code":
                 if not self._require_admin():
                     self._send_unauthorized()
@@ -3489,14 +5177,234 @@ loadTenants();
                 self._send_json(200, {"id": pid, "configured": True})
                 return
 
+            if self.path.split("?")[0].startswith("/intake"):
+                # Public intake never takes credentials from the URL (?key= leaks via
+                # logs, history, and Referer) and never accepts handl_pub_* Bearer keys.
+                url_cred = self._intake_url_credentials()
+                if url_cred:
+                    self._send_json(400, {
+                        "error": "credentials_in_url_not_allowed",
+                        "message": "Do not pass keys in the URL. Send the site token in the POST body as site_token.",
+                    })
+                    return
+
+            if self.path.split("?")[0] == "/intake":
+                if not self._origin_allowed():
+                    self._send_json(403, {"error": "origin_not_allowed", "message": "Cross-origin requests are not permitted."})
+                    return
+                if not runtime.rate.allow("intake:" + self._client_key(), 20, 60):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many intake submissions."})
+                    return
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_request", "message": "Invalid or oversized body."})
+                    return
+                name = (data.get("name") or "").strip()
+                email = (data.get("email") or "").strip()
+                if not name or not email or "@" not in email:
+                    self._send_json(400, {"error": "invalid_request", "message": "name and a valid email are required."})
+                    return
+                if data.get("api_key"):
+                    self._send_json(400, {
+                        "error": "api_key_not_accepted",
+                        "message": "handl_pub_* API keys are Authorization-only and are not accepted for intake. Use site_token in the request body.",
+                    })
+                    return
+                intake_tenant = self._intake_tenant(data)
+                if not intake_tenant:
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in or send a site token in the request body."})
+                    return
+                lead = runtime.add_lead(
+                    intake_tenant,
+                    name,
+                    email,
+                    phone=(data.get("phone") or "").strip(),
+                    notes=(data.get("notes") or "").strip(),
+                    source=(data.get("source") or "intake").strip() or "intake",
+                )
+                enrollment = None
+                created = []
+                wants_enroll = bool(data.get("auto_enroll") or data.get("sequence_id"))
+                # Sequences + generated drafts are Handl Pro/trial; free tier is a bare lead.
+                upgrade_reason = runtime.kill_switch.requires_upgrade(intake_tenant, "sequences") if wants_enroll else None
+                if wants_enroll and upgrade_reason:
+                    self._send_json(200, {
+                        "ok": True,
+                        "lead": lead,
+                        "enrollment": None,
+                        "created": [],
+                        "sandbox": runtime.sandbox_on(intake_tenant),
+                        "enroll_skipped": upgrade_reason,
+                        "message": "Lead saved. Follow-up sequences are a Handl Pro feature — upgrade to enroll.",
+                    })
+                    return
+                if wants_enroll:
+                    seq_id = (data.get("sequence_id") or "").strip()
+                    if seq_id:
+                        seq = runtime.sequences.get_sequence(intake_tenant, seq_id)
+                        if not seq:
+                            self._send_json(404, {"error": "sequence_not_found"})
+                            return
+                    else:
+                        seq_id = runtime.sequences.default_sequence_id(intake_tenant)
+                    enrollment = runtime.sequences.enroll(
+                        intake_tenant,
+                        seq_id,
+                        lead["opportunity_id"],
+                        contact_email=email,
+                        trigger="form",
+                        sandbox=runtime.sandbox_on(intake_tenant),
+                    )
+                    created = runtime.sequences.advance(
+                        intake_tenant,
+                        queue=runtime.queue,
+                        draft_fn=lambda task_type, ctx: runtime.generate_draft(intake_tenant, task_type, ctx),
+                    )
+                self._send_json(200, {
+                    "ok": True,
+                    "lead": lead,
+                    "enrollment": enrollment,
+                    "created": created,
+                    "sandbox": runtime.sandbox_on(intake_tenant),
+                })
+                return
+
+            # Phase C — light virtual intake agent: book a survey slot or escalate.
+            if self.path.split("?")[0] == "/intake/agent":
+                if not self._origin_allowed():
+                    self._send_json(403, {"error": "origin_not_allowed", "message": "Cross-origin requests are not permitted."})
+                    return
+                if not runtime.rate.allow("intake-agent:" + self._client_key(), 20, 60):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many intake submissions."})
+                    return
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_request", "message": "Invalid or oversized body."})
+                    return
+                if data.get("api_key"):
+                    self._send_json(400, {
+                        "error": "api_key_not_accepted",
+                        "message": "handl_pub_* API keys are Authorization-only and are not accepted for intake. Use site_token in the request body.",
+                    })
+                    return
+                agent_tenant = self._intake_tenant(data)
+                if not agent_tenant:
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in or send a site token in the request body."})
+                    return
+                sandbox = runtime.sandbox_on(agent_tenant)
+
+                # Survey booking + confirmation drafts are Handl Pro/trial; free tier is a bare lead.
+                agent_upgrade = runtime.kill_switch.requires_upgrade(agent_tenant, "sequences")
+                if agent_upgrade:
+                    lead_name = (data.get("name") or "").strip()
+                    lead_email = (data.get("email") or "").strip()
+                    if not lead_name or not lead_email or "@" not in lead_email:
+                        self._send_json(400, {"error": "invalid_request", "message": "name and a valid email are required."})
+                        return
+                    lead = runtime.add_lead(
+                        agent_tenant,
+                        lead_name,
+                        lead_email,
+                        phone=(data.get("phone") or "").strip(),
+                        notes=(data.get("notes") or "").strip(),
+                        source=(data.get("source") or "virtual-intake").strip() or "virtual-intake",
+                    )
+                    self._send_json(200, {
+                        "status": "lead_only",
+                        "ok": True,
+                        "lead": lead,
+                        "upgrade_required": agent_upgrade,
+                        "message": "Lead saved. Survey booking and follow-up drafts are Handl Pro features — upgrade to use virtual intake.",
+                    })
+                    return
+
+                def _create_lead(payload: Dict[str, Any]) -> Dict[str, Any]:
+                    return runtime.add_lead(
+                        agent_tenant,
+                        (payload.get("name") or "").strip(),
+                        (payload.get("email") or "").strip(),
+                        phone=(payload.get("phone") or "").strip(),
+                        notes=(payload.get("notes") or "").strip(),
+                        source=(payload.get("source") or "virtual-intake").strip() or "virtual-intake",
+                    )
+
+                def _book_survey(book_opp: str, survey_date: str, survey_time: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+                    deal = self._find_deal(agent_tenant, book_opp)
+                    if deal is not None:
+                        deal["survey_date"] = survey_date
+                        deal["survey_time"] = survey_time
+                        deal["service_type"] = (payload.get("service_type") or "").strip()
+                        deal["zip"] = (payload.get("zip") or "").strip()
+                        return {"stored_on_deal": True}
+                    return {"stored_on_deal": False}
+
+                result = runtime.intake_agent.handle(
+                    agent_tenant,
+                    data,
+                    sandbox=sandbox,
+                    draft_fn=lambda task_type, ctx: runtime.generate_draft(agent_tenant, task_type, ctx),
+                    create_lead=_create_lead,
+                    book_survey=_book_survey,
+                )
+                self._send_json(200 if result.get("status") == "booked" else 202, result)
+                return
+
             try:
                 runtime.kill_switch.assert_active(tenant)
             except PermissionError as exc:
                 self._send_json(402, {"error": str(exc)})
                 return
 
+            # Phase B2 plan/role gates: free-for-few is read + limited triage;
+            # agent live mode, scope changes, billing keys need owner/manager.
+            _path = self.path
+            if _path == "/triage/csv":
+                # Limited triage on the free tier (Pro/trial uncapped).
+                if runtime.kill_switch.is_free(tenant) and not runtime.kill_switch.consume_free_triage(tenant):
+                    budget = runtime.kill_switch.free_triage_budget(tenant)
+                    self._send_json(402, {
+                        "error": "free_triage_limit",
+                        "message": (
+                            f"Free for few includes {budget['limit']} triage runs per day "
+                            f"(used {budget['used']}). Upgrade to Handl Pro for unlimited triage."
+                        ),
+                        "plan_tier": "free",
+                        "checkout_url": checkout_url_for(tenant),
+                    })
+                    return
+            elif _path in ("/helper/ask",):
+                if not self._require_pro("relay"):
+                    return
+            elif _path in ("/voice/analyze",):
+                if not self._require_pro("voice"):
+                    return
+            elif _path in ("/miner/run",):
+                if not self._require_pro("miner"):
+                    return
+            elif _path == "/queue/approve_all" or (
+                _path.startswith("/queue/") and _path.endswith(("/send", "/approve", "/reject", "/edit"))
+            ):
+                if not self._require_pro("queue_write"):
+                    return
+            elif _path == "/sequences" or _path.startswith("/sequences/") or _path == "/pipeline/stage" or _path == "/second-chance/enroll":
+                if not self._require_pro("sequences"):
+                    return
+            elif _path in ("/import/page", "/integrations/import"):
+                if not self._require_pro("import"):
+                    return
+            elif _path == "/account/scope" or (
+                _path.startswith("/agents/") and _path.endswith(("/pause", "/dry_run"))
+            ):
+                if not self._require_role("owner", "manager"):
+                    return
+
             if self.path == "/helper/ask":
                 data = self._read_json()
+                if not runtime.agents.is_paused(tenant, "relay"):
+                    runtime.agents.log_action(tenant, "relay", "ANSWERED", (data.get("question") or "")[:120])
+                    runtime.agents.record_run(tenant, "relay", "ok", "answered")
                 q = (data.get("question") or "").lower()
                 plugins = runtime.integrations.list_plugins(tenant)
                 connected = [p["name"] for p in plugins if p["connected"]]
@@ -3788,42 +5696,103 @@ loadTenants();
                 stages = data.get("target_stages")
                 if stages is None and data.get("target_stage"):
                     stages = [data["target_stage"]]
-                csv_str = data.get("csv") or runtime.pipelines.get(tenant, "")
+                csv_str = data.get("csv") or runtime.pipeline_state(tenant).get("csv", "")
                 if not csv_str:
                     self._send_json(400, {"error": "csv_required", "message": "Paste a Salesforce CSV export or run Sync & Run Pipeline first."})
                     return
+                scope = runtime.kill_switch.get_agent_scope(tenant)
+                if scope == "read-only":
+                    self._send_json(403, {"error": "scope_read_only", "message": "Agent scope is read-only. Raise it on Account to let Miner draft outreach."})
+                    return
+                if runtime.agents.is_paused(tenant, "miner"):
+                    self._send_json(200, {"mined_count": 0, "mined": [], "paused": True, "message": "Miner is paused."})
+                    return
+                dry_run = bool(data.get("dry_run")) or runtime.agents.is_dry_run(tenant, "miner")
                 res = mine_opportunities(
                     csv_str,
                     int(data.get("min_days", 14)),
                     stages,
                 )
                 lang = data.get("language", "en")
+                sandbox = runtime.sandbox_on(tenant)
+                auto_ok = scope in ("write-with-approve", "write-live")
+                enqueued = 0
+                proposals: List[Dict[str, Any]] = []
                 for opp in res["mined"]:
                     draft = runtime.generate_draft(tenant, "proposal_recap", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "miner_reengagement", draft)
                     follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "")
-                self._send_json(200, res)
+                    if dry_run:
+                        # Simulate: compute the proposals, log them, never enqueue or write.
+                        proposals.append({
+                            "opportunity_id": opp.get("opportunity_id", ""),
+                            "name": opp.get("name", ""),
+                            "task_type": "miner_reengagement",
+                            "draft_text": draft,
+                        })
+                        proposals.append({
+                            "opportunity_id": opp.get("opportunity_id", ""),
+                            "name": opp.get("name", ""),
+                            "task_type": "followup_touch",
+                            "draft_text": follow,
+                        })
+                        runtime.agents.log_proposal(tenant, "miner", f"miner_reengagement:{opp.get('opportunity_id', '')}")
+                        runtime.agents.log_proposal(tenant, "miner", f"followup_touch:{opp.get('opportunity_id', '')}")
+                        continue
+                    if auto_ok:
+                        runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "miner_reengagement", draft, sandbox=sandbox)
+                        runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "", sandbox=sandbox)
+                    else:
+                        runtime.queue.enqueue(tenant, opp["opportunity_id"], "miner_reengagement", draft, sandbox=sandbox)
+                        runtime.queue.enqueue(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "", sandbox=sandbox)
+                    enqueued += 2
+                    runtime.agents.log_action(tenant, "miner", "ENQUEUED_REENGAGEMENT", opp.get("opportunity_id", ""))
+                if dry_run:
+                    runtime.agents.record_run(tenant, "miner", "simulate", f"proposed {len(proposals)} writes")
+                    self._send_json(200, {
+                        **res,
+                        "dry_run": True,
+                        "proposals": proposals,
+                        "enqueued": 0,
+                        "sandbox": sandbox,
+                    })
+                    return
+                if not sandbox:
+                    runtime.kill_switch.consume_credits(tenant, max(1, enqueued))
+                runtime.agents.record_run(tenant, "miner", "ok", f"mined {res.get('mined_count', 0)}")
+                self._send_json(200, {**res, "dry_run": False, "enqueued": enqueued, "sandbox": sandbox})
                 return
 
             if self.path == "/triage/csv":
                 data = self._read_json()
                 csv_str = data.get("csv", "")
-                runtime.pipelines[tenant] = csv_str
                 brief = triage_pipeline_csv(csv_str)
-                runtime.synced_opps[tenant] = brief["do_first"]
-                runtime.last_brief[tenant] = {
-                    "total_opportunities": brief["total_opportunities"],
-                    "do_first_count": brief["do_first_count"],
-                }
-                hist = runtime.brief_history.setdefault(tenant, [])
-                hist.append({
-                    "total_opportunities": brief["total_opportunities"],
-                    "do_first_count": brief["do_first_count"],
-                })
-                del hist[:-14]
                 lang = data.get("language", "en")
-                # Autonomously route diverse pipeline flags to appropriate agentic workflows
+                scope = runtime.kill_switch.get_agent_scope(tenant)
+                triage_paused = runtime.agents.is_paused(tenant, "triage")
+                closer_paused = runtime.agents.is_paused(tenant, "closer")
+                sandbox = runtime.sandbox_on(tenant)
+                # Simulate vs Live: dry-run agents propose and log only — zero writes.
+                dry_run = bool(data.get("dry_run")) or runtime.agents.is_dry_run(tenant, "closer") or runtime.agents.is_dry_run(tenant, "triage")
+                auto_ok = scope in ("write-with-approve", "write-live") and not closer_paused
+                can_draft = scope != "read-only" and not closer_paused
+                if not dry_run:
+                    runtime.store_pipeline(
+                        tenant,
+                        csv_str,
+                        brief["do_first"],
+                        {
+                            "total_opportunities": brief["total_opportunities"],
+                            "do_first_count": brief["do_first_count"],
+                        },
+                    )
+                if not triage_paused:
+                    runtime.agents.record_run(
+                        tenant,
+                        "triage",
+                        "simulate" if dry_run else "ok",
+                        f"do_first {brief['do_first_count']}" + (" (simulated)" if dry_run else ""),
+                    )
+                proposals: List[Dict[str, Any]] = []
                 for opp in brief["do_first"]:
                     reasons = opp["reasons"]
                     if any(r.startswith("Track C:") for r in reasons):
@@ -3834,15 +5803,55 @@ loadTenants();
                         task_type = "case_followup"
                     else:
                         continue
+                    if not can_draft and not dry_run:
+                        continue
                     draft = runtime.generate_draft(tenant, 
                         task_type,
                         {"customer_name": opp["name"]},
                         language=lang,
                     )
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft, to_email=opp.get("email") or "")
                     follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
-                    runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "")
-                self._send_json(200, brief)
+                    if dry_run:
+                        proposals.append({
+                            "opportunity_id": opp.get("opportunity_id", ""),
+                            "name": opp.get("name", ""),
+                            "task_type": task_type,
+                            "draft_text": draft,
+                        })
+                        proposals.append({
+                            "opportunity_id": opp.get("opportunity_id", ""),
+                            "name": opp.get("name", ""),
+                            "task_type": "followup_touch",
+                            "draft_text": follow,
+                        })
+                        runtime.agents.log_proposal(tenant, "closer", f"{task_type}:{opp.get('opportunity_id','')}")
+                        runtime.agents.log_proposal(tenant, "closer", f"followup_touch:{opp.get('opportunity_id','')}")
+                        continue
+                    if auto_ok:
+                        runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], task_type, draft, to_email=opp.get("email") or "", sandbox=sandbox)
+                        runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "", sandbox=sandbox)
+                    else:
+                        runtime.queue.enqueue(tenant, opp["opportunity_id"], task_type, draft, to_email=opp.get("email") or "", sandbox=sandbox)
+                        runtime.queue.enqueue(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "", sandbox=sandbox)
+                    runtime.agents.log_action(tenant, "closer", "ENQUEUED_DRAFT", f"{opp.get('opportunity_id','')}:{task_type}")
+                if dry_run:
+                    runtime.agents.record_run(tenant, "closer", "simulate", f"proposed {len(proposals)} writes")
+                    self._send_json(200, {
+                        **brief,
+                        "dry_run": True,
+                        "proposals": proposals,
+                        "sandbox": sandbox,
+                    })
+                    return
+                if can_draft:
+                    if not sandbox:
+                        runtime.kill_switch.consume_credits(tenant, max(1, brief["do_first_count"] * 2))
+                    runtime.agents.record_run(tenant, "closer", "ok", f"drafted for {brief['do_first_count']} deals")
+                # Hygiene surfaces cold/stalled cues (read-only)
+                if not runtime.agents.is_paused(tenant, "hygiene") and brief.get("cold_stalled"):
+                    runtime.agents.log_action(tenant, "hygiene", "FLAGGED_COLD_STALLED", str(len(brief["cold_stalled"])))
+                    runtime.agents.record_run(tenant, "hygiene", "ok", f"{len(brief['cold_stalled'])} cold/stalled")
+                self._send_json(200, {**brief, "dry_run": False, "sandbox": sandbox})
                 return
 
             if self.path.startswith("/queue/") and self.path.endswith("/send"):
@@ -3894,6 +5903,292 @@ loadTenants();
                     self._send_json(200, {"id": item.id, "status": item.status})
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
+                return
+
+            if self.path.startswith("/queue/") and self.path.endswith("/edit"):
+                item_id = self.path.split("/")[2]
+                data = self._read_json()
+                try:
+                    item = runtime.queue.update_draft(tenant, item_id, data.get("draft_text") or "")
+                    self._send_json(200, {"id": item.id, "status": item.status, "draft_text": item.draft_text})
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if self.path == "/account/scope":
+                data = self._read_json()
+                scope = (data.get("scope") or "").strip()
+                try:
+                    saved = runtime.kill_switch.set_agent_scope(tenant, scope)
+                    runtime.queue._log(tenant, "scope", f"AGENT_SCOPE_SET:{saved}")
+                    self._send_json(200, {"scope": saved, "valid_scopes": list(VALID_AGENT_SCOPES)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if self.path == "/account/flags":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                flags = data.get("flags")
+                try:
+                    saved = runtime.kill_switch.set_flags(tenant, flags)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                runtime.queue._log(tenant, "flags", f"FLAGS_SET:{format_flags(saved)}")
+                self._send_json(200, {
+                    "flags": saved,
+                    "known_flags": list(KNOWN_FLAGS),
+                    "global_flags": runtime.kill_switch.global_flags(),
+                })
+                return
+
+            if self.path == "/account/security":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                sso_required = data.get("sso_required")
+                two_factor_required = data.get("two_factor_required")
+                try:
+                    saved = runtime.kill_switch.set_security_flags(
+                        tenant,
+                        sso_required=bool(sso_required) if sso_required is not None else None,
+                        two_factor_required=bool(two_factor_required) if two_factor_required is not None else None,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                runtime.queue._log(tenant, "security", f"SECURITY_FLAGS:{saved}")
+                sec = runtime.kill_switch.security_flags(tenant)
+                self._send_json(200, {
+                    **saved,
+                    **sec,
+                    "message": (
+                        "sso_required is a rollout gate, not an IdP. "
+                        "two_factor_required records intent; TOTP is not implemented in this build."
+                    ),
+                })
+                return
+
+            if self.path == "/account/role":
+                # Owner can set the workspace role: owner|manager|rep|field-tech.
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                role = (data.get("role") or "").strip()
+                if role not in VALID_ROLES:
+                    self._send_json(400, {
+                        "error": "invalid_role",
+                        "message": f"role must be one of: {', '.join(VALID_ROLES)}",
+                    })
+                    return
+                saved = runtime.kill_switch.set_role(tenant, role)
+                runtime.auth.set_user_role(tenant, saved)
+                runtime.queue._log(tenant, "role", f"ROLE_SET:{saved}")
+                self._send_json(200, {"role": saved, "valid_roles": list(VALID_ROLES)})
+                return
+
+            if self.path.startswith("/agents/") and self.path.endswith("/pause"):
+                parts = self.path.split("/")
+                agent_id = parts[2] if len(parts) > 3 else ""
+                data = self._read_json()
+                paused = bool(data.get("paused"))
+                try:
+                    agent = runtime.agents.set_paused(tenant, agent_id, paused)
+                    runtime.queue._log(tenant, agent_id, "AGENT_PAUSED" if paused else "AGENT_RESUMED")
+                    self._send_json(200, {"agent": agent})
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+
+            if self.path.startswith("/agents/") and self.path.endswith("/dry_run"):
+                parts = self.path.split("/")
+                agent_id = parts[2] if len(parts) > 3 else ""
+                data = self._read_json()
+                dry = bool(data.get("dry_run"))
+                try:
+                    agent = runtime.agents.set_dry_run(tenant, agent_id, dry)
+                    self._send_json(200, {"agent": agent})
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+
+            if self.path == "/sequences":
+                data = self._read_json()
+                try:
+                    seq = runtime.sequences.create_sequence(
+                        tenant,
+                        data.get("name") or "Untitled sequence",
+                        steps=data.get("steps"),
+                        stop_on_reply=bool(data.get("stop_on_reply", True)),
+                        trigger_stage=data.get("trigger_stage") or "",
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, {"sequence": seq})
+                return
+
+            if self.path == "/sequences/reply":
+                data = self._read_json()
+                try:
+                    res = runtime.sequences.mark_reply(
+                        tenant,
+                        opportunity_id=data.get("opportunity_id") or "",
+                        enrollment_id=data.get("enrollment_id") or "",
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, res)
+                return
+
+            if self.path == "/sequences/advance":
+                created = runtime.sequences.advance(
+                    tenant,
+                    queue=runtime.queue,
+                    draft_fn=lambda task_type, ctx: runtime.generate_draft(tenant, task_type, ctx),
+                )
+                self._send_json(200, {"created": created, "count": len(created)})
+                return
+
+            if self.path.startswith("/sequences/") and self.path.endswith("/enroll"):
+                seq_id = self.path.split("/")[2]
+                data = self._read_json()
+                try:
+                    enr = runtime.sequences.enroll(
+                        tenant,
+                        seq_id,
+                        data.get("opportunity_id") or "",
+                        contact_email=data.get("contact_email") or "",
+                        trigger=data.get("trigger") or "manual",
+                        sandbox=runtime.sandbox_on(tenant),
+                    )
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                created = runtime.sequences.advance(
+                    tenant,
+                    queue=runtime.queue,
+                    draft_fn=lambda task_type, ctx: runtime.generate_draft(tenant, task_type, ctx),
+                )
+                self._send_json(200, {"enrollment": enr, "created": created})
+                return
+
+            if self.path == "/pipeline/stage":
+                data = self._read_json()
+                opp = (data.get("opportunity_id") or "").strip()
+                stage = (data.get("stage") or "").strip()
+                if not opp or not stage:
+                    self._send_json(400, {"error": "invalid_request", "message": "opportunity_id and stage are required."})
+                    return
+                sandbox = runtime.sandbox_on(tenant)
+                enrolled = runtime.sequences.enroll_on_stage(
+                    tenant,
+                    opp,
+                    stage,
+                    contact_email=data.get("contact_email") or "",
+                    sandbox=sandbox,
+                )
+                created = []
+                if enrolled:
+                    created = runtime.sequences.advance(
+                        tenant,
+                        queue=runtime.queue,
+                        draft_fn=lambda task_type, ctx: runtime.generate_draft(tenant, task_type, ctx),
+                    )
+                # Phase C: Won transition opens the delivery handoff checklist.
+                delivery = None
+                if is_won_stage(stage):
+                    delivery = runtime.delivery.create_for_won(tenant, opp, stage=stage, sandbox=sandbox)
+                deal = self._find_deal(tenant, opp)
+                if deal is not None:
+                    deal["stage"] = stage
+                    if is_won_stage(stage):
+                        deal["is_won"] = True
+                self._send_json(200, {
+                    "opportunity_id": opp,
+                    "stage": stage,
+                    "enrolled": enrolled,
+                    "created": created,
+                    "delivery": delivery,
+                    "won": is_won_stage(stage),
+                })
+                return
+
+            if self.path == "/delivery/step":
+                data = self._read_json()
+                opp = (data.get("opportunity_id") or "").strip()
+                step = (data.get("step") or data.get("code") or "").strip()
+                if not opp or not step:
+                    self._send_json(400, {"error": "invalid_request", "message": "opportunity_id and step are required."})
+                    return
+                done = data.get("done")
+                note = (data.get("note") or "").strip()
+                try:
+                    updated = runtime.delivery.toggle_step(
+                        tenant,
+                        opp,
+                        step,
+                        done=None if done is None else bool(done),
+                        mode=runtime.queue_mode(tenant),
+                        note=note,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_request", "message": str(exc)})
+                    return
+                except KeyError as exc:
+                    self._send_json(404, {"error": "not_found", "message": str(exc)})
+                    return
+                self._send_json(200, {
+                    "checklist": updated,
+                    "progress": runtime.delivery.progress(tenant, opp, mode=runtime.queue_mode(tenant)),
+                })
+                return
+
+            if self.path == "/second-chance/enroll":
+                data = self._read_json()
+                opp = (data.get("opportunity_id") or "").strip()
+                if not opp:
+                    self._send_json(400, {"error": "invalid_request", "message": "opportunity_id is required."})
+                    return
+                seq_id = (data.get("sequence_id") or "").strip()
+                if seq_id:
+                    seq = runtime.sequences.get_sequence(tenant, seq_id)
+                    if not seq:
+                        self._send_json(404, {"error": "sequence_not_found"})
+                        return
+                else:
+                    seq_id = runtime.sequences.reengage_sequence_id(tenant)
+                deal = self._find_deal(tenant, opp)
+                contact_email = (data.get("contact_email") or (deal or {}).get("email") or "").strip()
+                enrollment = runtime.sequences.enroll(
+                    tenant,
+                    seq_id,
+                    opp,
+                    contact_email=contact_email,
+                    trigger="second-chance",
+                    sandbox=runtime.sandbox_on(tenant),
+                )
+                created = runtime.sequences.advance(
+                    tenant,
+                    queue=runtime.queue,
+                    draft_fn=lambda task_type, ctx: runtime.generate_draft(tenant, task_type, ctx),
+                )
+                if deal is not None:
+                    deal["second_chance_enrolled"] = True
+                self._send_json(200, {
+                    "enrollment": enrollment,
+                    "created": created,
+                    "sequence_id": seq_id,
+                    "opportunity_id": opp,
+                })
                 return
 
             self._send_json(404, {"error": "not_found"})
