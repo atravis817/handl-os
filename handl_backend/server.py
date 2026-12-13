@@ -36,7 +36,7 @@ from oauth_client import (
 from model_adapter import DefaultTemplateAdapter
 from triage import mine_opportunities, triage_pipeline_csv
 
-HANDL_VERSION = "1.21.2"
+HANDL_VERSION = "1.21.3"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -51,7 +51,7 @@ def checkout_url_for(email: str) -> str:
     if not CHECKOUT_URL:
         return ""
     sep = "&" if "?" in CHECKOUT_URL else "?"
-    return f"{CHECKOUT_URL}{sep}prefilled_email={quote(email)}"
+    return f"{CHECKOUT_URL}{sep}prefilled_email={quote(email)}&client_reference_id={quote(email)}"
 
 
 def relay_rule_answer(question: str, opps: List[Dict[str, Any]], pending_count: int, connected: List[str], plugin_count: int) -> str:
@@ -208,6 +208,7 @@ class HandlRuntime:
         self.brief_history: Dict[str, List[Dict[str, int]]] = {}
         self.synced_opps: Dict[str, List[Dict[str, Any]]] = {}
         self.admin_sessions: Dict[str, float] = {}
+        self.stripe_customer_tenants: Dict[str, str] = {}
         self.agent_key = getattr(self.config, "agent_key", "") or os.environ.get("HANDL_AGENT_API_KEY", "")
         self.rate = RateLimiter()
         if self.agent_key:
@@ -2862,7 +2863,7 @@ loadTenants();
             if self.path == "/helper/ask":
                 data = self._read_json()
                 q = (data.get("question") or "").lower()
-                plugins = runtime.integrations.list_plugins()
+                plugins = runtime.integrations.list_plugins(tenant)
                 connected = [p["name"] for p in plugins if p["connected"]]
                 pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
                 live = runtime.model_for(tenant)
@@ -2952,12 +2953,12 @@ loadTenants();
                 return
 
             if self.path == "/integrations":
-                plugins = runtime.integrations.list_plugins()
+                plugins = runtime.integrations.list_plugins(tenant)
                 for p in plugins:
-                    p["has_api_key"] = runtime.integrations.has_api_key(p.get("id", ""))
+                    p["has_api_key"] = runtime.integrations.has_api_key(p.get("id", ""), tenant)
                 self._send_json(200, {
                     "plugins": plugins,
-                    "health": runtime.integrations.health_summary(),
+                    "health": runtime.integrations.health_summary(tenant),
                 })
                 return
             if self.path == "/ai/context":
@@ -3280,17 +3281,45 @@ loadTenants();
                 event_obj = (data.get("data") or {}).get("object") or {}
                 metadata = event_obj.get("metadata") or {}
                 customer_details = event_obj.get("customer_details") or {}
-                customer = event_obj.get("customer")
-                if not isinstance(customer, dict):
-                    customer = {}
-                target_tenant = (
-                    metadata.get("tenant_id")
-                    or event_obj.get("client_reference_id")
-                    or event_obj.get("customer_email")
+                raw_customer = event_obj.get("customer")
+                customer_id = ""
+                customer = {}
+                if isinstance(raw_customer, str):
+                    customer_id = raw_customer
+                elif isinstance(raw_customer, dict):
+                    customer = raw_customer
+                    customer_id = str(customer.get("id") or "")
+                email_guess = (
+                    event_obj.get("customer_email")
                     or customer_details.get("email")
                     or customer.get("email")
                     or ""
                 )
+                trusted = str(
+                    metadata.get("tenant_id")
+                    or event_obj.get("client_reference_id")
+                    or ""
+                ).strip().lower()
+                bound = runtime.stripe_customer_tenants.get(customer_id, "") if customer_id else ""
+                grant = event_type in (
+                    "invoice.paid",
+                    "customer.subscription.active",
+                    "customer.subscription.created",
+                    "customer.subscription.updated",
+                    "checkout.session.completed",
+                )
+                if trusted:
+                    target_tenant = trusted
+                elif bound:
+                    target_tenant = bound
+                elif grant and email_guess:
+                    # Grant-only fallback: never restrict/Kill Switch from an unverified email.
+                    target_tenant = str(email_guess).strip().lower()
+                else:
+                    target_tenant = ""
+                if customer_id and target_tenant and trusted:
+                    if runtime.stripe_customer_tenants.get(customer_id, "") != target_tenant:
+                        runtime.stripe_customer_tenants[customer_id] = target_tenant
                 if not target_tenant:
                     self._send_json(400, {"error": "tenant_unresolved", "message": "Billing event did not identify a tenant."})
                     return
@@ -3469,7 +3498,7 @@ loadTenants();
             if self.path == "/helper/ask":
                 data = self._read_json()
                 q = (data.get("question") or "").lower()
-                plugins = runtime.integrations.list_plugins()
+                plugins = runtime.integrations.list_plugins(tenant)
                 connected = [p["name"] for p in plugins if p["connected"]]
                 pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
                 live = runtime.model_for(tenant)
@@ -3546,6 +3575,7 @@ loadTenants();
                         data["id"],
                         bool(data["connected"]),
                         int(data.get("retention_days", 7)),
+                        tenant,
                     )
                     self._send_json(200, updated)
                 except KeyError as exc:
@@ -3577,7 +3607,7 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_request", "message": "id is required."})
                     return
                 try:
-                    plugin = runtime.integrations.set_api_key(pid, key)
+                    plugin = runtime.integrations.set_api_key(pid, key, tenant)
                 except KeyError as exc:
                     self._send_json(404, {"error": "not_found", "message": str(exc)})
                     return
@@ -3592,12 +3622,12 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_request", "message": "id is required."})
                     return
                 try:
-                    plugin = runtime.integrations.mark_reauth_needed(plugin_id)
+                    plugin = runtime.integrations.mark_reauth_needed(plugin_id, tenant)
                 except KeyError as exc:
                     self._send_json(404, {"error": "not_found", "message": str(exc)})
                     return
                 runtime.queue._log(tenant, plugin_id, "INTEGRATION_NEEDS_REAUTH")
-                self._send_json(200, {"plugin": plugin, "health": runtime.integrations.health_summary()})
+                self._send_json(200, {"plugin": plugin, "health": runtime.integrations.health_summary(tenant)})
                 return
 
             if self.path == "/import/page":
@@ -3658,7 +3688,7 @@ loadTenants();
                     follow = runtime.generate_draft(tenant, "followup_touch", {"customer_name": opp["name"]}, language=lang)
                     runtime.queue.enqueue_autonomous(tenant, opp["opportunity_id"], "followup_touch", follow, to_email=opp.get("email") or "")
                 try:
-                    runtime.integrations.mark_imported(source if source != "browser_session" else "salesforce")
+                    runtime.integrations.mark_imported(source if source != "browser_session" else "salesforce", tenant)
                 except KeyError:
                     pass
                 runtime.queue.save_captured_rows(tenant, source, data.get("source_title") or "", data.get("source_url") or "", rows)
@@ -3674,7 +3704,7 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_request", "message": "id and csv are required."})
                     return
                 try:
-                    plugin = runtime.integrations.mark_imported(plugin_id)
+                    plugin = runtime.integrations.mark_imported(plugin_id, tenant)
                 except KeyError as exc:
                     self._send_json(404, {"error": "not_found", "message": str(exc)})
                     return

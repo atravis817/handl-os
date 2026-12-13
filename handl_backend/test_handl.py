@@ -584,6 +584,30 @@ class TestAuthFlows(HttpTestBase):
         self.assertTrue(hub["has_api_key"])
         self.assertNotIn("pat-secret-123", json.dumps(listing))
 
+    def test_integration_api_key_is_tenant_scoped(self) -> None:
+        cookie_a = self._login_fresh("ikey-a@example.com")
+        cookie_b = self._login_fresh("ikey-b@example.com")
+        code, res, _ = self.request(
+            "/integrations/api_key",
+            {"id": "hubspot", "api_key": "pat-tenant-a-only"},
+            headers={"Cookie": cookie_a},
+        )
+        self.assertEqual(code, 200)
+        code, listing_b, _ = self.request("/integrations", method="GET", headers={"Cookie": cookie_b})
+        self.assertNotIn("pat-tenant-a-only", json.dumps(listing_b))
+        hub_b = next(p for p in listing_b["plugins"] if p["id"] == "hubspot")
+        self.assertFalse(hub_b.get("has_api_key"))
+        code, wiped, _ = self.request(
+            "/integrations/api_key",
+            {"id": "hubspot", "api_key": ""},
+            headers={"Cookie": cookie_b},
+        )
+        self.assertEqual(code, 200)
+        code, listing_a, _ = self.request("/integrations", method="GET", headers={"Cookie": cookie_a})
+        hub_a = next(p for p in listing_a["plugins"] if p["id"] == "hubspot")
+        self.assertTrue(hub_a.get("has_api_key"))
+        self.assertNotIn("pat-tenant-a-only", json.dumps(listing_a))
+
     def test_browser_session_import_without_oauth(self) -> None:
         cookie = self._login_fresh("browser@example.com")
         rows = [
@@ -896,6 +920,53 @@ class TestBillingWebhook(HttpTestBase):
             res = json.loads(resp.read().decode())
         self.assertFalse(res["active"])
 
+    def test_webhook_delete_with_email_only_does_not_suspend(self) -> None:
+        self.runtime.kill_switch.set_status("victim@example.com", True, "pro", "active")
+        body = {
+            "type": "customer.subscription.deleted",
+            "data": {"object": {"customer_email": "victim@example.com", "customer": "cus_attacker"}},
+        }
+        payload = json.dumps(body).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        code, res = self.request_error(
+            "/billing/webhook", body,
+            headers={"Stripe-Signature": f"t={ts},v1={sig}"},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(res.get("error"), "tenant_unresolved")
+        st = self.runtime.kill_switch.check("victim@example.com")
+        self.assertTrue(st.active)
+
+    def test_webhook_binds_customer_from_trusted_id_then_deletes(self) -> None:
+        tenant = "bound-user@example.com"
+        self.runtime.kill_switch.set_status(tenant, True, "pro", "active")
+        paid = {
+            "type": "checkout.session.completed",
+            "data": {"object": {"client_reference_id": tenant, "customer": "cus_bound_1"}},
+        }
+        payload = json.dumps(paid).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        req = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload,
+            headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            res = json.loads(resp.read().decode())
+        self.assertTrue(res["active"])
+        gone = {"type": "customer.subscription.deleted", "data": {"object": {"customer": "cus_bound_1"}}}
+        payload2 = json.dumps(gone).encode("utf-8")
+        sig2 = _stripe_sig(STRIPE_SECRET, payload2, ts)
+        req2 = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload2,
+            headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig2}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2) as resp:
+            res2 = json.loads(resp.read().decode())
+        self.assertFalse(res2["active"])
 
     def test_webhook_v1_namespaced_event_type(self) -> None:
         body = {"type": "v1.invoice.paid", "data": {"object": {"metadata": {"tenant_id": "v1-user@example.com"}}}}
