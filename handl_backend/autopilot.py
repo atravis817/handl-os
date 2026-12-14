@@ -240,6 +240,361 @@ def enroll_stale_report_draft_only(
     )
 
 
+# ---- stale-pipeline re-engagement auto-enroll (autonomy ladder rung 2) ----
+
+STALE_REENGAGE_SOURCE = "stale_reengage"
+AGENT_STALE_CLOSER = "closer"
+
+
+def split_stale_report_rows(report: Optional[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Return (stale_rows, blank_activity_rows). Never mixed — blank Last Activity is its own list."""
+    report = report or {}
+    stale = list(report.get("rows") or report.get("stale") or report.get("stale_rows") or [])
+    blank = list(report.get("blank_activity") or [])
+    return stale, blank
+
+
+def stale_row_to_deal(row: Dict[str, Any], *, blank: bool = False) -> Dict[str, Any]:
+    """Map one stale-report row to a deal dict using only its facts (no invented fields)."""
+    oid = str(row.get("opportunity_id") or "").strip()
+    name = (row.get("contact_name") or row.get("name") or "").strip()
+    reason = "blank last activity" if blank else "stale pipeline"
+    return {
+        "opportunity_id": oid,
+        "name": name,
+        "email": (row.get("contact_email") or "").strip(),
+        "owner_email": (row.get("owner_email") or "").strip(),
+        "owner": (row.get("owner") or "").strip(),
+        "stage": (row.get("stage") or "").strip(),
+        "last_activity": (row.get("last_activity") or "").strip(),
+        "days_stale": row.get("days_stale"),
+        "reasons": [reason],
+        "autopilot_task_type": GAP_STALE,
+        "blank_activity": bool(blank),
+    }
+
+
+def stale_row_opportunity(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Opportunity facts for send-time policy re-eval. Stale-pipeline fields only."""
+    return {
+        "opportunity_id": str(row.get("opportunity_id") or "").strip(),
+        "email": (row.get("contact_email") or "").strip(),
+        "contact_email": (row.get("contact_email") or "").strip(),
+        "name": (row.get("contact_name") or row.get("name") or "").strip(),
+        "owner": (row.get("owner") or "").strip(),
+        "stage": (row.get("stage") or "").strip(),
+        "last_activity": (row.get("last_activity") or "").strip(),
+    }
+
+
+def auto_enroll_stale_report(
+    *,
+    tenant_id: str,
+    report: Optional[Dict[str, Any]],
+    generate_draft: Callable[..., str],
+    enqueue: Callable[..., Any],
+    enroll: Callable[..., Any],
+    sequence_id: str,
+    language: str = "en",
+    sandbox: bool = False,
+    agent_id: str = AGENT_STALE_CLOSER,
+    evaluate_send: Optional[Callable[..., Any]] = None,
+    attempt_send: Optional[Callable[..., Any]] = None,
+    mark_sent: Optional[Callable[..., Any]] = None,
+    reserve_enroll_cap: Optional[Callable[..., Any]] = None,
+    reserve_send_cap: Optional[Callable[..., Any]] = None,
+    audit: Optional[Callable[..., Any]] = None,
+    include_blank_activity: bool = True,
+) -> Dict[str, Any]:
+    """Auto-enroll flagged stale + blank-activity rows into a re-engagement sequence
+    and queue the first follow-up draft. No manual export/handoff step.
+
+    Policy-send (templates-only) moves the first touch without the user ONLY when
+    the draft matches an approved template pin and the agent holds send_policy
+    scope (plus rung/caps/opportunity clauses). Otherwise the draft waits in
+    needs-you. Every enroll/draft/send/hold is audited with authority_state.
+    No CRM writes. Caps respected.
+    """
+    stale_rows, blank_rows = split_stale_report_rows(report)
+    if not include_blank_activity:
+        blank_rows = []
+
+    def _audit(action: str, authority_state: str, *, agent_id: str = AGENT_STALE_CLOSER,
+               policy_clause: str = "", before: Optional[Dict[str, Any]] = None,
+               after: Optional[Dict[str, Any]] = None, detail: str = "",
+               reversibility: str = "reversible", reversible: bool = True) -> None:
+        if audit is None:
+            return
+        try:
+            audit(
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                action=action,
+                authority_state=authority_state,
+                policy_clause=policy_clause,
+                before=before or {},
+                after=after or {},
+                reversibility=reversibility,
+                reversible=reversible,
+                actor=tenant_id,
+                detail=detail,
+            )
+        except Exception:
+            pass
+
+    def _one(row: Dict[str, Any], *, blank: bool) -> Dict[str, Any]:
+        deal = stale_row_to_deal(row, blank=blank)
+        opp = deal["opportunity_id"]
+        name = deal["name"] or "there"
+        to_email = deal["email"]
+        result: Dict[str, Any] = {
+            "opportunity_id": opp,
+            "name": name,
+            "owner": deal["owner"],
+            "stage": deal["stage"],
+            "last_activity": deal["last_activity"],
+            "blank_activity": bool(blank),
+            "enrolled": False,
+            "drafted": False,
+            "sent": 0,
+            "authority_state": "needs-you",
+            "queue_item_id": "",
+            "enrollment_id": "",
+            "task_type": GAP_STALE,
+            "source": STALE_REENGAGE_SOURCE,
+        }
+        if not opp:
+            result["error"] = "missing_opportunity_id"
+            return result
+
+        # --- enroll cap (persisted) ---
+        if reserve_enroll_cap is not None:
+            try:
+                ok, failures, _snap = reserve_enroll_cap(tenant_id, agent_id, 1)
+            except Exception:
+                ok, failures = False, ["cap_unknown_state:enroll"]
+            if not ok:
+                result["error"] = "enroll_cap_exceeded"
+                result["failed_clauses"] = list(failures)
+                result["authority_state"] = "needs-you"
+                _audit(
+                    "stale_reengage_enroll_blocked", "needs-you",
+                    policy_clause=";".join(failures) or "enroll_cap",
+                    before={"opportunity_id": opp}, after={"failed_clauses": list(failures)},
+                    detail=f"Enroll cap blocked sequence enrollment for {opp}",
+                )
+                return result
+
+        # --- sequence enrollment ---
+        try:
+            enrollment = enroll(
+                tenant_id,
+                sequence_id,
+                opp,
+                contact_email=to_email,
+                trigger="stale_pipeline" if not blank else "stale_pipeline_blank",
+                sandbox=sandbox,
+            )
+            result["enrolled"] = True
+            result["enrollment_id"] = (
+                getattr(enrollment, "id", "") or (enrollment.get("id") if isinstance(enrollment, dict) else "") or ""
+            )
+            _audit(
+                "stale_reengage_enrolled", "auto",
+                policy_clause="auto_enroll_reengage_sequence",
+                before={"opportunity_id": opp},
+                after={"opportunity_id": opp, "sequence_id": sequence_id,
+                       "enrollment_id": result["enrollment_id"], "blank_activity": bool(blank)},
+                detail=f"Auto-enrolled {opp} into re-engagement sequence",
+            )
+        except (KeyError, ValueError) as exc:
+            result["error"] = f"enroll_failed:{exc}"
+            _audit(
+                "stale_reengage_enroll_blocked", "needs-you",
+                policy_clause="enroll_failed",
+                before={"opportunity_id": opp}, after={"error": str(exc)},
+                detail=f"Sequence enrollment failed for {opp}",
+            )
+            return result
+
+        # --- first follow-up draft (queue) ---
+        try:
+            task_type, draft, _ = auto_draft_for_deal(
+                deal, generate_draft, language=language, reason_hint="stale pipeline re-engagement"
+            )
+        except ValueError:
+            result["error"] = "guardrail_blocked"
+            result["authority_state"] = "gated"
+            _audit(
+                "stale_reengage_draft_blocked", "gated",
+                policy_clause="guardrail_blocked",
+                before={"opportunity_id": opp}, after={"reason": "guardrail_blocked"},
+                detail=f"Guardrail blocked first follow-up draft for {opp}",
+            )
+            return result
+        item = enqueue(
+            tenant_id,
+            opp,
+            task_type,
+            draft,
+            to_email=to_email,
+            sandbox=sandbox,
+            owner_email=deal["owner_email"],
+        )
+        item_id = getattr(item, "id", "") or (item.get("id") if isinstance(item, dict) else "") or ""
+        item_status = (getattr(item, "status", "") or (item.get("status") if isinstance(item, dict) else "") or "").upper()
+        result["drafted"] = True
+        result["queue_item_id"] = item_id
+        result["task_type"] = task_type
+        result["draft_text"] = draft
+        result["to_email"] = to_email
+        _audit(
+            "stale_reengage_drafted", "needs-you",
+            policy_clause="first_followup_draft",
+            before={"opportunity_id": opp},
+            after={"opportunity_id": opp, "queue_item_id": item_id, "task_type": task_type,
+                   "status": item_status, "blank_activity": bool(blank)},
+            detail=f"First follow-up draft queued for {opp}",
+        )
+
+        # --- policy-send gate (templates-only): pin + send_policy scope or needs-you ---
+        if item_status == "SENT":
+            result["sent"] = 1
+            result["authority_state"] = "auto"
+            return result
+        if evaluate_send is None:
+            result["authority_state"] = "needs-you"
+            return result
+
+        item_payload = {
+            "id": item_id,
+            "task_type": task_type,
+            "draft_text": draft,
+            "to_email": to_email,
+            "opportunity_id": opp,
+            "template_id": task_type,
+            "channel": "email",
+            "status": item_status or "PENDING_APPROVAL",
+        }
+        opportunity = stale_row_opportunity(row)
+        try:
+            decision = evaluate_send(
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                item=item_payload,
+                opportunity=opportunity,
+            )
+        except Exception as exc:
+            result["authority_state"] = "needs-you"
+            result["policy_error"] = str(exc)
+            return result
+
+        result["policy"] = getattr(decision, "to_dict", lambda: {})() if decision is not None else {}
+        allowed = bool(getattr(decision, "allowed", False))
+        failed = list(getattr(decision, "failed_clauses", []) or [])
+        result["failed_clauses"] = failed
+        result["matched_clauses"] = list(getattr(decision, "matched_clauses", []) or [])
+        if not allowed:
+            # Hold in needs-you (or gated). Audit the hold — never silent.
+            state = getattr(decision, "authority_state", "needs-you") or "needs-you"
+            result["authority_state"] = state
+            _audit(
+                "stale_reengage_send_held", state,
+                policy_clause=";".join(failed) or getattr(decision, "reason", "policy_denied"),
+                before={"opportunity_id": opp, "queue_item_id": item_id, "to_email": to_email},
+                after={"decision_failed": failed, "blank_activity": bool(blank)},
+                detail=f"Policy-send not allowed for {opp}; draft waits in {state}",
+            )
+            return result
+
+        # Policy passed. Reserve send caps, then hand off.
+        if reserve_send_cap is not None:
+            try:
+                caps_ok, cap_failures, _snap = reserve_send_cap(tenant_id, agent_id)
+            except Exception:
+                caps_ok, cap_failures = False, ["cap_unknown_state:send"]
+            if not caps_ok:
+                result["authority_state"] = "needs-you"
+                result["failed_clauses"] = cap_failures
+                _audit(
+                    "stale_reengage_send_held", "needs-you",
+                    policy_clause=";".join(cap_failures) or "send_cap",
+                    before={"opportunity_id": opp, "queue_item_id": item_id},
+                    after={"failed_clauses": list(cap_failures)},
+                    detail=f"Send cap blocked policy-send for {opp}",
+                )
+                return result
+
+        auth_state = getattr(decision, "authority_state", "auto") or "auto"
+        _audit(
+            "stale_reengage_send_handoff_started", auth_state,
+            policy_clause=";".join(getattr(decision, "matched_clauses", []) or []),
+            before={"opportunity_id": opp, "queue_item_id": item_id, "to_email": to_email, "status": item_status},
+            after={"opportunity_id": opp, "queue_item_id": item_id, "handoff": "started"},
+            reversibility="before_provider_handoff", reversible=True,
+            detail=f"Policy-send handoff starting for {opp}",
+        )
+        if attempt_send is None:
+            result["authority_state"] = auth_state
+            return result
+        try:
+            sent = attempt_send(tenant_id, to_email, draft) or {}
+        except Exception as exc:
+            sent = {"ok": False, "error": str(exc)}
+        if sent.get("ok"):
+            result["sent"] = 1
+            result["authority_state"] = "auto" if auth_state == "auto" else auth_state
+            result["provider_id"] = sent.get("provider_id") or ""
+            if mark_sent is not None:
+                try:
+                    mark_sent(tenant_id, item_id, to_email)
+                except Exception:
+                    pass
+            _audit(
+                "stale_reengage_send_handed_off", auth_state,
+                policy_clause="provider_accepted",
+                before={"opportunity_id": opp, "queue_item_id": item_id, "to_email": to_email, "reversible": True},
+                after={"opportunity_id": opp, "queue_item_id": item_id, "to_email": to_email,
+                       "provider": sent.get("provider") or "", "provider_id": sent.get("provider_id") or "",
+                       "reversible": False},
+                reversibility="handed_off", reversible=False,
+                detail=f"Provider accepted policy-send for {opp}",
+            )
+        else:
+            result["authority_state"] = "needs-you"
+            result["send_error"] = sent.get("error") or "send_failed"
+            _audit(
+                "stale_reengage_send_provider_failed", "needs-you",
+                policy_clause="provider_not_accepted",
+                before={"opportunity_id": opp, "queue_item_id": item_id, "to_email": to_email},
+                after={"opportunity_id": opp, "queue_item_id": item_id, "error": result["send_error"]},
+                reversibility="before_provider_handoff", reversible=True,
+                detail=f"Provider did not accept policy-send for {opp}",
+            )
+        return result
+
+    stale_results = [_one(row, blank=False) for row in stale_rows]
+    blank_results = [_one(row, blank=True) for row in blank_rows] if include_blank_activity else []
+    all_results = stale_results + blank_results
+    enrolled = sum(1 for r in all_results if r.get("enrolled"))
+    drafted = sum(1 for r in all_results if r.get("drafted"))
+    sent = sum(int(r.get("sent") or 0) for r in all_results)
+    return {
+        "source": STALE_REENGAGE_SOURCE,
+        "sequence_id": sequence_id,
+        "enrolled": enrolled,
+        "drafted": drafted,
+        "sent": sent,
+        "draft_only": sent == 0,
+        "auto_send": sent > 0,
+        "stale": stale_results,
+        "blank_activity": blank_results,
+        "items": all_results,
+        "stale_count": len(stale_results),
+        "blank_activity_count": len(blank_results),
+    }
+
+
 # ---- continuous inflow: chain the next recommended touch after approve ----
 
 CHAIN_TEMPLATES = {

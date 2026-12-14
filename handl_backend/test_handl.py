@@ -1862,7 +1862,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.1.1", html)
+        self.assertIn("v2.1.2", html)
 
 
 
@@ -2614,10 +2614,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.1.1")
+        self.assertEqual(res["version"], "2.1.2")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.1.1", html)
+        self.assertIn("v2.1.2", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2728,7 +2728,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.1.1")
+        self.assertEqual(m["whats_new"]["version"], "2.1.2")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2850,7 +2850,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.1.1")
+        self.assertEqual(wn["version"], "2.1.2")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4313,6 +4313,442 @@ class TestMovementAndAutopilotEndpoints(HttpTestBase):
 
 
 # ---------------------------------------------------------------------------
+# Stale-pipeline re-engagement auto-enroll (autonomy ladder rung 2)
+# ---------------------------------------------------------------------------
+class TestStaleReengageAutoEnroll(TempDirMixin, unittest.TestCase):
+    def _queue(self, name: str):
+        from approval_queue import ApprovalQueue
+        return ApprovalQueue(db_path=os.path.join(self._tmp, name))
+
+    def _sequences(self, name: str):
+        from sequences import SequenceEngine
+        return SequenceEngine(db_path=os.path.join(self._tmp, name))
+
+    def _authority(self, name: str):
+        from authority import AuthorityStore
+        return AuthorityStore(db_path=os.path.join(self._tmp, name))
+
+    def _model(self):
+        from model_adapter import DefaultTemplateAdapter
+        return DefaultTemplateAdapter()
+
+    def test_split_stale_report_rows_keeps_blank_separate(self):
+        from autopilot import split_stale_report_rows
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        stale, blank = split_stale_report_rows(report)
+        self.assertEqual([r["opportunity_id"] for r in stale], ["OPP-4", "OPP-1", "OPP-9", "OPP-10"])
+        self.assertEqual([r["opportunity_id"] for r in blank], ["OPP-3"])
+        # Blank never bleeds into the stale list.
+        self.assertNotIn("OPP-3", [r["opportunity_id"] for r in stale])
+
+    def test_auto_enroll_happens_without_manual_call(self):
+        from autopilot import auto_enroll_stale_report
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        queue = self._queue("ae-q.db")
+        seqs = self._sequences("ae-s.db")
+        model = self._model()
+        seq_id = seqs.stale_reengage_sequence_id("tenant-ae")
+        result = auto_enroll_stale_report(
+            tenant_id="tenant-ae",
+            report=report,
+            generate_draft=lambda tt, ctx, language="en": model.generate_draft(tt, ctx, language),
+            enqueue=queue.enqueue,
+            enroll=seqs.enroll,
+            sequence_id=seq_id,
+        )
+        self.assertGreater(result["enrolled"], 0, result)
+        self.assertGreater(result["drafted"], 0, result)
+        self.assertEqual(result["sent"], 0)
+        self.assertTrue(result["draft_only"])
+        self.assertFalse(result["auto_send"])
+        # Enrollments landed in the Stale re-engage sequence.
+        enrollments = seqs.list_enrollments("tenant-ae", seq_id)
+        self.assertGreater(len(enrollments), 0)
+        self.assertTrue(all(e["trigger"].startswith("stale_pipeline") for e in enrollments))
+        # First follow-up drafts are in the queue, never SENT.
+        items = queue.list_items("tenant-ae")
+        self.assertGreater(len(items), 0)
+        self.assertTrue(all(i["status"] != "SENT" for i in items))
+
+    def test_blank_activity_rows_tracked_separately(self):
+        from autopilot import auto_enroll_stale_report
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        queue = self._queue("ae-blank-q.db")
+        seqs = self._sequences("ae-blank-s.db")
+        model = self._model()
+        seq_id = seqs.stale_reengage_sequence_id("tenant-blank")
+        result = auto_enroll_stale_report(
+            tenant_id="tenant-blank",
+            report=report,
+            generate_draft=lambda tt, ctx, language="en": model.generate_draft(tt, ctx, language),
+            enqueue=queue.enqueue,
+            enroll=seqs.enroll,
+            sequence_id=seq_id,
+        )
+        stale_list = result["stale"]
+        blank_list = result["blank_activity"]
+        self.assertEqual(len(stale_list), 4)
+        self.assertEqual(len(blank_list), 1)
+        self.assertEqual(blank_list[0]["opportunity_id"], "OPP-3")
+        self.assertTrue(blank_list[0]["blank_activity"])
+        self.assertFalse(any(r.get("blank_activity") for r in stale_list))
+        # Both lists enroll independently.
+        self.assertEqual(result["stale_count"], 4)
+        self.assertEqual(result["blank_activity_count"], 1)
+
+    def test_policy_send_needs_pin_and_scope(self):
+        """Without template pin + send_policy scope the first touch waits in needs-you."""
+        from autopilot import auto_enroll_stale_report
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        queue = self._queue("ae-gate-q.db")
+        seqs = self._sequences("ae-gate-s.db")
+        auth = self._authority("ae-gate-a.db")
+        model = self._model()
+        tenant = "tenant-gate"
+        seq_id = seqs.stale_reengage_sequence_id(tenant)
+        sends: list = []
+
+        def attempt_send(tid, to_email, body):
+            sends.append(to_email)
+            return {"ok": True, "provider": "mock", "provider_id": "p1"}
+
+        result = auto_enroll_stale_report(
+            tenant_id=tenant,
+            report=report,
+            generate_draft=lambda tt, ctx, language="en": model.generate_draft(tt, ctx, language),
+            enqueue=queue.enqueue,
+            enroll=seqs.enroll,
+            sequence_id=seq_id,
+            evaluate_send=auth.evaluate_send_policy,
+            attempt_send=attempt_send,
+            reserve_enroll_cap=auth.check_and_reserve_enroll_cap,
+            reserve_send_cap=auth.check_and_reserve_send_caps,
+            audit=auth.append_audit,
+        )
+        # No pin, no send_policy scope => every first touch is needs-you, nothing sent.
+        self.assertEqual(result["sent"], 0)
+        self.assertTrue(result["draft_only"])
+        self.assertEqual(sends, [])
+        for row in result["items"]:
+            self.assertIn(row["authority_state"], ("needs-you", "gated"))
+            if row.get("drafted"):
+                self.assertTrue(row.get("failed_clauses"))
+                self.assertTrue(
+                    any("template_pin" in f or "missing_scope" in f or "agent_rung" in f
+                        for f in row["failed_clauses"]),
+                    row["failed_clauses"],
+                )
+
+    def test_policy_send_with_pin_and_scope_moves(self):
+        from autopilot import auto_enroll_stale_report, stale_row_to_deal, split_stale_report_rows
+        from autopilot import GAP_STALE
+        from model_adapter import DefaultTemplateAdapter
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        queue = self._queue("ae-send-q.db")
+        seqs = self._sequences("ae-send-s.db")
+        auth = self._authority("ae-send-a.db")
+        model = self._model()
+        tenant = "tenant-send"
+        agent = "closer"
+        seq_id = seqs.stale_reengage_sequence_id(tenant)
+        # Owner grants send_policy + raises rung to policy_send (templates-only rung).
+        auth.grant_scope(tenant, agent, "send_policy", actor=tenant)
+        auth.raise_rung(tenant, agent, "policy_send", actor=tenant)
+        # Pin the exact first-followup template (queue task_type is stale_pipeline_followup)
+        # for each contact that has a deliverable email.
+        stale_rows, blank_rows = split_stale_report_rows(report)
+        for row in stale_rows + blank_rows:
+            deal = stale_row_to_deal(row, blank=row in blank_rows)
+            name = deal["name"] or "there"
+            draft = model.generate_draft(GAP_STALE, {"customer_name": name}, "en")
+            auth.approve_template_pin(tenant, GAP_STALE, GAP_STALE, draft, actor=tenant)
+        sends: list = []
+
+        def attempt_send(tid, to_email, body):
+            sends.append(to_email)
+            return {"ok": True, "provider": "mock_email", "provider_id": "email_1"}
+
+        result = auto_enroll_stale_report(
+            tenant_id=tenant,
+            report=report,
+            generate_draft=lambda tt, ctx, language="en": model.generate_draft(tt, ctx, language),
+            enqueue=queue.enqueue,
+            enroll=seqs.enroll,
+            sequence_id=seq_id,
+            evaluate_send=auth.evaluate_send_policy,
+            attempt_send=attempt_send,
+            mark_sent=queue.mark_sent,
+            reserve_enroll_cap=auth.check_and_reserve_enroll_cap,
+            reserve_send_cap=auth.check_and_reserve_send_caps,
+            audit=auth.append_audit,
+        )
+        # Rows with a real email + matching pin + scope are policy-sent.
+        self.assertGreater(result["sent"], 0, result["items"])
+        self.assertTrue(result["auto_send"])
+        self.assertFalse(result["draft_only"])
+        self.assertGreater(len(sends), 0)
+        # Rows with no deliverable email still wait in needs-you (recipient_missing).
+        no_email = [r for r in result["items"] if r.get("drafted") and not r.get("to_email")]
+        for r in no_email:
+            self.assertEqual(r["sent"], 0)
+            self.assertIn(r["authority_state"], ("needs-you", "gated"))
+        # Audit covers enroll + draft + policy send actions with authority_state.
+        actions = [a["action"] for a in auth.list_audit(tenant, limit=200)]
+        self.assertIn("stale_reengage_enrolled", actions)
+        self.assertIn("stale_reengage_drafted", actions)
+        self.assertIn("stale_reengage_send_handoff_started", actions)
+        self.assertIn("stale_reengage_send_handed_off", actions)
+        for a in auth.list_audit(tenant, limit=200):
+            self.assertIn(a["authority_state"], ("auto", "needs-you", "gated", "human_approved"))
+
+    def test_enroll_cap_respected(self):
+        from autopilot import auto_enroll_stale_report
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        queue = self._queue("ae-cap-q.db")
+        seqs = self._sequences("ae-cap-s.db")
+        auth = self._authority("ae-cap-a.db")
+        model = self._model()
+        tenant = "tenant-cap"
+        seq_id = seqs.stale_reengage_sequence_id(tenant)
+        # Tiny enroll cap: only 1 per day.
+        auth.set_policy_config(tenant, {"sequence_enroll_per_day": 1}, actor=tenant)
+        result = auto_enroll_stale_report(
+            tenant_id=tenant,
+            report=report,
+            generate_draft=lambda tt, ctx, language="en": model.generate_draft(tt, ctx, language),
+            enqueue=queue.enqueue,
+            enroll=seqs.enroll,
+            sequence_id=seq_id,
+            reserve_enroll_cap=auth.check_and_reserve_enroll_cap,
+            audit=auth.append_audit,
+        )
+        self.assertEqual(result["enrolled"], 1, result["items"])
+        blocked = [r for r in result["items"] if r.get("error") == "enroll_cap_exceeded"]
+        self.assertGreater(len(blocked), 0)
+        self.assertTrue(all(r["authority_state"] == "needs-you" for r in blocked))
+        # Audit records the blocked enroll.
+        actions = [a["action"] for a in auth.list_audit(tenant, limit=50)]
+        self.assertIn("stale_reengage_enroll_blocked", actions)
+
+    def test_audit_rows_present_for_auto_enroll(self):
+        from autopilot import auto_enroll_stale_report
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        queue = self._queue("ae-audit-q.db")
+        seqs = self._sequences("ae-audit-s.db")
+        auth = self._authority("ae-audit-a.db")
+        model = self._model()
+        tenant = "tenant-audit"
+        seq_id = seqs.stale_reengage_sequence_id(tenant)
+        result = auto_enroll_stale_report(
+            tenant_id=tenant,
+            report=report,
+            generate_draft=lambda tt, ctx, language="en": model.generate_draft(tt, ctx, language),
+            enqueue=queue.enqueue,
+            enroll=seqs.enroll,
+            sequence_id=seq_id,
+            evaluate_send=auth.evaluate_send_policy,
+            reserve_enroll_cap=auth.check_and_reserve_enroll_cap,
+            audit=auth.append_audit,
+        )
+        self.assertGreater(result["enrolled"], 0)
+        audit_rows = auth.list_audit(tenant, limit=200)
+        self.assertTrue(audit_rows)
+        actions = [a["action"] for a in audit_rows]
+        self.assertIn("stale_reengage_enrolled", actions)
+        self.assertIn("stale_reengage_drafted", actions)
+        self.assertIn("stale_reengage_send_held", actions)
+        for a in audit_rows:
+            self.assertIn(
+                a["authority_state"],
+                ("auto", "needs-you", "gated", "human_approved"),
+                a,
+            )
+        # Hash chain stays intact after auto-enroll audits.
+        chain = auth.verify_audit_chain(tenant)
+        self.assertTrue(chain["ok"], chain)
+
+
+class TestStaleReengageEndpoints(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        return self._login_fresh(email).split(";")[0]
+
+    def _generate(self, cookie: str, **body) -> dict:
+        payload = {"csv": STALE_PIPELINE_CSV, "as_of": "2026-12-13"}
+        payload.update(body)
+        code, report, _ = self.request(
+            "/stale-pipeline/report", payload, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        return report
+
+    def test_stale_report_auto_enrolls_without_manual_call(self):
+        cookie = self._pro("stale-ae@example.com")
+        report = self._generate(cookie)
+        auto = report.get("auto_enroll") or report.get("autopilot") or {}
+        self.assertGreater(auto.get("enrolled", 0), 0, auto)
+        self.assertGreater(auto.get("drafted", 0), 0, auto)
+        self.assertEqual(auto.get("sent", 0), 0)
+        self.assertTrue(auto.get("draft_only"))
+        self.assertFalse(auto.get("auto_send"))
+        self.assertTrue(auto.get("sequence_id"))
+        # Sequence enrollments exist — no manual /stale-pipeline/handoff call.
+        code, seqs, _ = self.request("/sequences", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        enrs = seqs.get("enrollments") or []
+        self.assertGreater(len(enrs), 0)
+        self.assertTrue(any(e.get("trigger", "").startswith("stale_pipeline") for e in enrs))
+        # First follow-up drafts sit in the queue.
+        code, queue, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        stale_items = [i for i in queue["items"] if i["task_type"] == "stale_pipeline_followup"]
+        self.assertTrue(stale_items)
+        self.assertTrue(all(i["status"] == "PENDING_APPROVAL" for i in stale_items))
+
+    def test_blank_activity_stays_a_separate_list(self):
+        cookie = self._pro("stale-ae-blank@example.com")
+        report = self._generate(cookie)
+        auto = report.get("auto_enroll") or {}
+        self.assertEqual(report["summary"]["blank_activity_count"], 1)
+        blank_results = auto.get("blank_activity") or []
+        stale_results = auto.get("stale") or []
+        self.assertEqual(len(blank_results), 1)
+        self.assertEqual(blank_results[0]["opportunity_id"], "OPP-3")
+        self.assertTrue(blank_results[0]["blank_activity"])
+        self.assertEqual(len(stale_results), 4)
+        self.assertFalse(any(r.get("blank_activity") for r in stale_results))
+        # Report itself still keeps them apart.
+        self.assertEqual([r["opportunity_id"] for r in report["blank_activity"]], ["OPP-3"])
+        self.assertNotIn("OPP-3", [r["opportunity_id"] for r in report["rows"]])
+
+    def test_policy_send_gate_defaults_to_needs_you(self):
+        cookie = self._pro("stale-ae-gate@example.com")
+        report = self._generate(cookie)
+        auto = report.get("auto_enroll") or {}
+        self.assertEqual(auto.get("sent", 0), 0)
+        for row in auto.get("items") or []:
+            if row.get("drafted"):
+                self.assertIn(row["authority_state"], ("needs-you", "gated"))
+        code, queue, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        stale_items = [i for i in queue["items"] if i["task_type"] == "stale_pipeline_followup"]
+        self.assertTrue(stale_items)
+        self.assertTrue(all(i["status"] != "SENT" for i in stale_items))
+
+    def test_policy_send_with_pin_and_scope_sends(self):
+        from model_adapter import DefaultTemplateAdapter
+        from autopilot import GAP_STALE
+
+        cookie = self._pro("stale-ae-send@example.com")
+        tenant = "stale-ae-send@example.com"
+        agent = "closer"
+        model = DefaultTemplateAdapter()
+        # Grant send_policy + raise rung to policy_send.
+        code, res, _ = self.request(
+            "/account/scope",
+            {"agent_id": agent, "capability": "send_policy", "op": "grant"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        code, res, _ = self.request(
+            "/authority/rung/raise",
+            {"agent_id": agent, "rung": "policy_send"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        # Pin the first-followup template (queue task_type stale_pipeline_followup)
+        # for every contact that has a deliverable email.
+        for name in ("Nobody", "Jane Smith", "Mailing Person", "Sam Blank"):
+            draft = model.generate_draft(GAP_STALE, {"customer_name": name}, "en")
+            code, res, _ = self.request(
+                "/authority/template/approve",
+                {"template_id": GAP_STALE, "task_type": GAP_STALE, "draft_text": draft},
+                headers={"Cookie": cookie},
+            )
+            self.assertEqual(code, 200)
+        self.runtime.email_provider.sent.clear()
+        report = self._generate(cookie)
+        auto = report.get("auto_enroll") or {}
+        self.assertGreater(auto.get("sent", 0), 0, auto)
+        self.assertTrue(auto.get("auto_send"))
+        self.assertFalse(auto.get("draft_only"))
+        # Provider received the policy sends.
+        self.assertGreater(len(self.runtime.email_provider.sent), 0)
+        # Audit shows the auto handoff with authority_state auto.
+        audit = self.runtime.authority.list_audit(tenant, limit=200)
+        actions = [a["action"] for a in audit]
+        self.assertIn("stale_reengage_send_handed_off", actions)
+        handed = [a for a in audit if a["action"] == "stale_reengage_send_handed_off"]
+        self.assertTrue(all(a["authority_state"] == "auto" for a in handed))
+        self.assertTrue(all(a["reversible"] is False for a in handed))
+
+    def test_movement_shows_stale_chase_and_sequences_moving(self):
+        cookie = self._pro("stale-ae-mv@example.com")
+        report = self._generate(cookie)
+        auto = report.get("auto_enroll") or {}
+        self.assertGreater(auto.get("enrolled", 0), 0)
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        stream_keys = {s["key"] for s in mv["streams"]}
+        self.assertIn("stale_chase", stream_keys)
+        self.assertIn("sequences", stream_keys)
+        # Auto-enrolled stale rows show as moving, not a silent side effect.
+        stale_items = [i for i in mv["items"] if i["stream"] == "stale_chase"]
+        auto_enrolled = [i for i in stale_items if i.get("auto_enrolled")]
+        self.assertGreater(len(auto_enrolled), 0, stale_items[:3])
+        for item in auto_enrolled:
+            self.assertIn(item["authority_state"], ("auto", "needs-you"))
+            self.assertIn(item["stage"], ("auto_enrolled", "auto_enrolled_blank"))
+        # Sequence enrollments stream as active/moving.
+        seq_items = [i for i in mv["items"] if i["stream"] == "sequences"]
+        self.assertGreater(len(seq_items), 0)
+        self.assertTrue(any(i.get("stage") == "active" for i in seq_items))
+
+    def test_enroll_cap_blocks_overflow_over_http(self):
+        cookie = self._pro("stale-ae-cap@example.com")
+        # Tiny enroll cap.
+        code, res, _ = self.request(
+            "/authority/policy",
+            {"config": {"sequence_enroll_per_day": 1}},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        report = self._generate(cookie)
+        auto = report.get("auto_enroll") or {}
+        self.assertEqual(auto.get("enrolled"), 1, auto)
+        blocked = [r for r in (auto.get("items") or []) if r.get("error") == "enroll_cap_exceeded"]
+        self.assertGreater(len(blocked), 0)
+
+    def test_audit_rows_for_auto_enroll_over_http(self):
+        cookie = self._pro("stale-ae-audit@example.com")
+        tenant = "stale-ae-audit@example.com"
+        report = self._generate(cookie)
+        auto = report.get("auto_enroll") or {}
+        self.assertGreater(auto.get("enrolled", 0), 0)
+        audit = self.runtime.authority.list_audit(tenant, limit=200)
+        actions = [a["action"] for a in audit]
+        self.assertIn("stale_reengage_enrolled", actions)
+        self.assertIn("stale_reengage_drafted", actions)
+        for a in audit:
+            self.assertIn(
+                a["authority_state"],
+                ("auto", "needs-you", "gated", "human_approved"),
+            )
+
+
+# ---------------------------------------------------------------------------
 # Vision end-scope — intake, style, template fill, human one-push SMS, chain
 # ---------------------------------------------------------------------------
 
@@ -4691,7 +5127,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.1.1",
+            "v2.1.2",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code

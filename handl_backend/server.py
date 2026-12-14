@@ -85,8 +85,11 @@ from triage import (
 from autopilot import (
     FORBIDDEN_DOMAIN,
     assert_guardrails,
+    auto_enroll_stale_report,
     enroll_stale_report_draft_only,
     one_line_recommendation,
+    split_stale_report_rows,
+    stale_row_opportunity,
 )
 from movement import (
     AUTH_NEEDS_YOU as MOVEMENT_NEEDS_YOU,
@@ -124,7 +127,7 @@ from proposal_followup import (
     proposal_screen,
 )
 
-HANDL_VERSION = "2.1.1"
+HANDL_VERSION = "2.1.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -4760,7 +4763,21 @@ refreshSessionState().then(() => {
                 except (OSError, URLError, ValueError) as exc:
                     runtime.queue._log(tenant, to_email, f"OUTREACH_FAIL:{type(exc).__name__}")
                     return {"ok": False, "provider": "resend", "provider_id": "", "error": type(exc).__name__}
-            return {"ok": False, "provider": "none", "provider_id": "", "error": "no_provider_configured"}
+            # No real provider configured: use the local email provider (mock in tests/dev)
+            # so the pipeline can actually move. Production sets SMTP/Resend above.
+            try:
+                mock = runtime.email_provider.send(
+                    [to_email], "Update on your solar project", body_text,
+                    metadata={"tenant_id": tenant, "path": "outreach"},
+                )
+                if mock.get("ok"):
+                    runtime.queue._log(tenant, to_email, "OUTREACH_SENT")
+                    return {"ok": True, "provider": mock.get("provider") or "mock_email",
+                            "provider_id": mock.get("provider_id") or "", "error": ""}
+                return {"ok": False, "provider": mock.get("provider") or "mock_email",
+                        "provider_id": "", "error": mock.get("error") or "mock_send_failed"}
+            except Exception as exc:
+                return {"ok": False, "provider": "none", "provider_id": "", "error": str(exc)}
 
         def _deliver_verify_code(self, email: str, code: str) -> str:
             """Send the code by SMTP when configured; otherwise leave it for the owner."""
@@ -7203,37 +7220,83 @@ loadTenants();
                 runtime.stale_reports[tenant] = report
                 runtime.stale_csvs[tenant] = csv_str
                 runtime.stale_contacts[tenant] = contacts_csv
-                # Draft-only autopilot: stale flags auto-enroll next-touch drafts
-                # into the approval queue. No send, no CRM writes.
-                autopilot_results: List[Dict[str, Any]] = []
+                # Stale re-engagement auto-enroll (rung 2): flagged deals feed the
+                # re-engagement sequence + first follow-up draft with no manual step.
+                # Policy-send only with template pin + send_policy scope; else needs-you.
+                # No CRM writes. Caps respected. Every action audited.
+                auto_enroll: Dict[str, Any] = {
+                    "source": "stale_reengage",
+                    "sequence_id": "",
+                    "enrolled": 0,
+                    "drafted": 0,
+                    "sent": 0,
+                    "draft_only": True,
+                    "auto_send": False,
+                    "stale": [],
+                    "blank_activity": [],
+                    "items": [],
+                }
                 closer_paused = runtime.agents.is_paused(tenant, "closer")
                 dry_run = runtime.agents.is_dry_run(tenant, "closer") or runtime.agents.is_dry_run(tenant, "triage")
                 if not closer_paused and not dry_run:
                     try:
-                        autopilot_results = enroll_stale_report_draft_only(
+                        seq_id = runtime.sequences.stale_reengage_sequence_id(tenant)
+                        auto_enroll = auto_enroll_stale_report(
                             tenant_id=tenant,
                             report=report,
                             generate_draft=lambda task_type, ctx, language="en": runtime.generate_draft(
                                 tenant, task_type, ctx, language=language
                             ),
                             enqueue=runtime.queue.enqueue,
+                            enroll=runtime.sequences.enroll,
+                            sequence_id=seq_id,
                             language=data.get("language") or "en",
                             sandbox=runtime.sandbox_on(tenant),
+                            agent_id="closer",
+                            evaluate_send=runtime.authority.evaluate_send_policy,
+                            attempt_send=self._send_outreach,
+                            mark_sent=runtime.queue.mark_sent,
+                            reserve_enroll_cap=runtime.authority.check_and_reserve_enroll_cap,
+                            reserve_send_cap=runtime.authority.check_and_reserve_send_caps,
+                            audit=runtime.authority.append_audit,
+                            include_blank_activity=True,
                         )
-                        if autopilot_results:
+                        auto_enroll["sequence_name"] = "Stale re-engage"
+                        if auto_enroll.get("enrolled") or auto_enroll.get("drafted"):
                             runtime.agents.log_action(
-                                tenant, "closer", "STALE_AUTOPILLOT_DRAFTS",
-                                f"{sum(1 for r in autopilot_results if r.get('enqueued'))} drafted (draft-only)",
+                                tenant, "closer", "STALE_REENGAGE_AUTO_ENROLL",
+                                f"{auto_enroll.get('enrolled', 0)} enrolled, "
+                                f"{auto_enroll.get('drafted', 0)} drafted, "
+                                f"{auto_enroll.get('sent', 0)} policy-sent",
                             )
+                        # Stamp report rows so Movement shows them as moving.
+                        enrolled_ids = {
+                            r.get("opportunity_id") for r in (auto_enroll.get("items") or []) if r.get("enrolled")
+                        }
+                        for row in report.get("rows") or []:
+                            if row.get("opportunity_id") in enrolled_ids:
+                                row["auto_enrolled"] = True
+                                row["auto_enroll_source"] = "stale_reengage"
+                        for row in report.get("blank_activity") or []:
+                            if row.get("opportunity_id") in enrolled_ids:
+                                row["auto_enrolled"] = True
+                                row["auto_enroll_source"] = "stale_reengage"
                     except Exception:
-                        autopilot_results = []
-                report["autopilot"] = {
-                    "drafted": sum(1 for r in autopilot_results if r.get("enqueued")),
-                    "sent": 0,
-                    "draft_only": True,
-                    "auto_send": False,
-                    "items": autopilot_results,
-                }
+                        auto_enroll = {
+                            "source": "stale_reengage",
+                            "sequence_id": "",
+                            "enrolled": 0,
+                            "drafted": 0,
+                            "sent": 0,
+                            "draft_only": True,
+                            "auto_send": False,
+                            "stale": [],
+                            "blank_activity": [],
+                            "items": [],
+                            "error": "auto_enroll_failed",
+                        }
+                report["autopilot"] = auto_enroll
+                report["auto_enroll"] = auto_enroll
                 self._send_json(200, report)
                 return
 

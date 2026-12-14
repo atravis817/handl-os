@@ -30,6 +30,13 @@ REENGAGE_STEPS = [
     {"kind": "task", "delay_days": 3, "task_type": "sequence_task"},
 ]
 
+# Stale-pipeline re-engagement: flagged deals auto-enroll here so the chase keeps moving.
+STALE_REENGAGE_SEQUENCE_NAME = "Stale re-engage"
+STALE_REENGAGE_STEPS = [
+    {"kind": "draft", "delay_days": 0, "task_type": "followup_touch"},
+    {"kind": "task", "delay_days": 3, "task_type": "sequence_task"},
+]
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -189,6 +196,22 @@ class SequenceEngine:
 
     def reengage_sequence_id(self, tenant_id: str) -> str:
         return self.ensure_reengage_default(tenant_id).get("id", "")
+
+    def ensure_stale_reengage_default(self, tenant_id: str) -> Dict[str, Any]:
+        """Return the tenant's Stale re-engage cadence, creating it once."""
+        tid = (tenant_id or "").strip().lower()
+        for seq in self.list_sequences(tid):
+            if seq["name"] == STALE_REENGAGE_SEQUENCE_NAME:
+                return seq
+        return self.create_sequence(
+            tid,
+            STALE_REENGAGE_SEQUENCE_NAME,
+            steps=STALE_REENGAGE_STEPS,
+            stop_on_reply=True,
+        )
+
+    def stale_reengage_sequence_id(self, tenant_id: str) -> str:
+        return self.ensure_stale_reengage_default(tenant_id).get("id", "")
 
     # ---- enrollments ----
 

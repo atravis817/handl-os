@@ -369,43 +369,52 @@ def build_movement(
     blank_rows = list(report.get("blank_activity") or [])
     for row in stale_rows[:40]:
         oid = row.get("opportunity_id") or ""
+        auto_enrolled = bool(row.get("auto_enrolled"))
         items.append(_item(
             item_id=f"stale:{oid}",
             stream=STREAM_STALE,
             title=f"{row.get('contact_name') or row.get('name') or oid}",
-            subtitle=row.get("stage") or "stale",
+            subtitle=(row.get("stage") or "stale") + (" · auto-enrolled" if auto_enrolled else ""),
             agent_id="closer",
             process="stale_pipeline",
-            stage="flagged_stale",
-            authority_state=AUTH_NEEDS_YOU,
+            stage="auto_enrolled" if auto_enrolled else "flagged_stale",
+            authority_state=AUTH_AUTO if auto_enrolled else AUTH_NEEDS_YOU,
             reversible=True,
             reversibility_flag=REV_NA,
-            recommended_action="Draft the next touch for this stale deal",
+            recommended_action="Advance re-engagement sequence" if auto_enrolled else "Draft the next touch for this stale deal",
             recommended_action_id=f"stale_draft:{oid}",
             ts=row.get("last_activity") or "",
             opportunity_id=oid,
-            extra={"owner": row.get("owner") or "", "days_stale": row.get("days_stale") or row.get("days") or ""},
+            extra={"owner": row.get("owner") or "", "days_stale": row.get("days_stale") or row.get("days") or "",
+                   "auto_enrolled": auto_enrolled},
         ))
     for row in blank_rows[:20]:
         oid = row.get("opportunity_id") or ""
+        auto_enrolled = bool(row.get("auto_enrolled"))
         items.append(_item(
             item_id=f"stale_blank:{oid}",
             stream=STREAM_STALE,
             title=f"{row.get('contact_name') or row.get('name') or oid}",
-            subtitle="no activity recorded",
+            subtitle="no activity recorded" + (" · auto-enrolled" if auto_enrolled else ""),
             agent_id="hygiene",
             process="stale_pipeline",
-            stage="blank_activity",
+            stage="auto_enrolled_blank" if auto_enrolled else "blank_activity",
             authority_state=AUTH_AUTO,
             reversible=True,
             reversibility_flag=REV_NA,
-            recommended_action="Chase for a first activity note",
+            recommended_action="Advance re-engagement sequence" if auto_enrolled else "Chase for a first activity note",
             recommended_action_id=f"stale_draft:{oid}",
             ts="",
             opportunity_id=oid,
+            extra={"auto_enrolled": auto_enrolled},
         ))
 
     # --- Sequences ---
+    enr_by_id = {}
+    for en in enrollments or []:
+        eid = en.get("enrollment_id") or en.get("id") or ""
+        if eid:
+            enr_by_id[eid] = en
     for en in enrollments or []:
         eid = en.get("enrollment_id") or en.get("id") or ""
         items.append(_item(
@@ -426,24 +435,27 @@ def build_movement(
             extra={"current_step": en.get("current_step") or en.get("step_index") or 0},
         ))
     for st in sequence_steps or []:
-        if (st.get("status") or "").upper() not in ("DUE", "PENDING", "READY"):
+        if (st.get("status") or "").upper() not in ("DUE", "PENDING", "READY", "SCHEDULED"):
             continue
         sid = st.get("step_id") or st.get("id") or ""
+        enr = enr_by_id.get(st.get("enrollment_id") or "") or {}
+        step_opp = st.get("opportunity_id") or enr.get("opportunity_id") or ""
+        is_due = (st.get("status") or "").upper() in ("DUE", "PENDING", "READY")
         items.append(_item(
             item_id=f"step:{sid}",
             stream=STREAM_SEQUENCES,
-            title=f"Step {st.get('step_index', '')} · {st.get('opportunity_id') or ''}",
+            title=f"Step {st.get('step_index', '')} · {step_opp}",
             subtitle=st.get("task_type") or "sequence step",
             agent_id="closer",
             process="sequence_engine",
-            stage="due",
-            authority_state=AUTH_NEEDS_YOU,
+            stage="due" if is_due else "scheduled",
+            authority_state=AUTH_NEEDS_YOU if is_due else AUTH_AUTO,
             reversible=True,
             reversibility_flag=REV_NA,
-            recommended_action="Draft this due step",
-            recommended_action_id=f"step_draft:{sid}",
+            recommended_action="Draft this due step" if is_due else "",
+            recommended_action_id=f"step_draft:{sid}" if is_due else "",
             ts=st.get("due_at") or "",
-            opportunity_id=st.get("opportunity_id") or "",
+            opportunity_id=step_opp,
         ))
 
     # --- Agent jobs ---
