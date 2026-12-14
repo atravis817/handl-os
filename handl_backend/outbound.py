@@ -210,6 +210,7 @@ def one_push_approve_send_sms(
         item=item_payload,
         decision=_human_decision(item_payload),
         actor=actor,
+        authority_state="human_approved",
     )
 
     sent = provider.send(phone, body, metadata={"item_id": item.id, "opportunity_id": item.opportunity_id})

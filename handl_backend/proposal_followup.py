@@ -1058,6 +1058,7 @@ def one_push_approve_send_email(
         item=item_payload,
         decision=_human_decision(item_payload),
         actor=actor,
+        authority_state="human_approved",
     )
 
     sent = provider.send(

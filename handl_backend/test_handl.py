@@ -1441,6 +1441,7 @@ class TestAuthorityLayer(HttpTestBase):
         self.runtime.authority.record_send_handed_off(
             tenant_id=tenant, agent_id="closer", item_id="i2", to_email="a@b.com",
             provider="resend", provider_id="msg_123", actor=tenant,
+            authority_state="human_approved",
         )
         audit = self.runtime.authority.list_audit(tenant, limit=10)
         sent = next(a for a in audit if a["action"] == "send_handed_off")
@@ -4098,6 +4099,7 @@ class TestMovementData(TempDirMixin, unittest.TestCase):
             item={"id": "i1", "status": "APPROVED", "to_email": "a@b.com"},
             decision=type("D", (), {"matched_clauses": ["clauses"], "failed_clauses": [], "authority_state": "auto"})(),
             actor=tenant,
+            authority_state="auto",
         )
         rows = store.list_audit(tenant, limit=10)
         started = next(r for r in rows if r["action"] == "send_handoff_started")
@@ -4107,6 +4109,7 @@ class TestMovementData(TempDirMixin, unittest.TestCase):
         store.record_send_handed_off(
             tenant_id=tenant, agent_id="closer", item_id="i1", to_email="a@b.com",
             provider="resend", provider_id="msg_1", actor=tenant,
+            authority_state="auto",
         )
         rows = store.list_audit(tenant, limit=10)
         done = next(r for r in rows if r["action"] == "send_handed_off")
@@ -4121,6 +4124,29 @@ class TestMovementData(TempDirMixin, unittest.TestCase):
         failed = next(r for r in rows if r["action"] == "send_provider_failed")
         self.assertTrue(failed["reversible"])
         self.assertEqual(failed["reversibility"], "before_provider_handoff")
+
+    def test_authority_state_required_no_auto_default(self) -> None:
+        """HSEC hardening after 82b063c0: forgetting authority_state must fail loudly."""
+        from authority import AuthorityStore
+        import os as _os
+        store = AuthorityStore(db_path=_os.path.join(self._tmp, "req-state.db"))
+        with self.assertRaises(TypeError):
+            store.record_send_handed_off(
+                tenant_id="t", agent_id="a", item_id="i", to_email="x@y.com",
+                provider="mock", provider_id="1", actor="t",
+            )
+        with self.assertRaises(ValueError):
+            store.record_send_handed_off(
+                tenant_id="t", agent_id="a", item_id="i", to_email="x@y.com",
+                provider="mock", provider_id="1", actor="t", authority_state="bogus",
+            )
+        with self.assertRaises(TypeError):
+            store.record_send_handoff_started(
+                tenant_id="t", agent_id="a",
+                item={"id": "i", "status": "APPROVED", "to_email": "x@y.com"},
+                decision=type("D", (), {"matched_clauses": [], "failed_clauses": [], "authority_state": "auto"})(),
+                actor="t",
+            )
 
 
 class TestAutopilotGuardrails(TempDirMixin, unittest.TestCase):

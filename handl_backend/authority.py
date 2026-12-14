@@ -998,18 +998,21 @@ class AuthorityStore:
         )
 
     def record_send_handoff_started(
-        self, *, tenant_id: str, agent_id: str, item: Dict[str, Any], decision: PolicyDecision, actor: str
+        self, *, tenant_id: str, agent_id: str, item: Dict[str, Any], decision: PolicyDecision, actor: str,
+        authority_state: str,
     ) -> Dict[str, Any]:
         """Record that send passed policy and is about to be handed to provider.
 
         Reversibility is 'handoff_pending' / reversible=True UNTIL provider confirms.
-        authority_state reflects the decision: 'human_approved' for one-push,
-        'auto' for policy auto-send.
+        authority_state is required (no default): 'human_approved' for one-push,
+        'auto' for policy auto-send. Forgetting to declare it fails loudly
+        instead of silently claiming auto (HSEC hardening after 82b063c0).
         """
-        state = getattr(decision, "authority_state", AUTH_AUTO) or AUTH_AUTO
+        if authority_state not in VALID_AUTHORITY_STATES:
+            raise ValueError(f"authority_state required and must be one of {VALID_AUTHORITY_STATES}: {authority_state!r}")
         return self.append_audit(
             tenant_id=tenant_id, agent_id=agent_id, action="send_handoff_started",
-            authority_state=state, policy_clause=";".join(decision.matched_clauses),
+            authority_state=authority_state, policy_clause=";".join(decision.matched_clauses),
             before={"item_id": item.get("id"), "status": item.get("status"), "to_email": item.get("to_email")},
             after={"item_id": item.get("id"), "handoff": "started"},
             reversibility="before_provider_handoff", reversible=True, actor=actor,
@@ -1018,14 +1021,16 @@ class AuthorityStore:
 
     def record_send_handed_off(
         self, *, tenant_id: str, agent_id: str, item_id: str, to_email: str, provider: str, provider_id: str, actor: str,
-        authority_state: str = AUTH_AUTO,
+        authority_state: str,
     ) -> Dict[str, Any]:
         """Provider accepted the message. NOT reversible after handoff.
 
-        authority_state records how the send was authorized: 'human_approved'
-        for one-push, 'auto' for policy auto-send.
+        authority_state is required (no default): 'human_approved' for one-push,
+        'auto' for policy auto-send. Invalid or missing state fails loudly.
         """
-        state = authority_state if authority_state in VALID_AUTHORITY_STATES else AUTH_AUTO
+        if authority_state not in VALID_AUTHORITY_STATES:
+            raise ValueError(f"authority_state required and must be one of {VALID_AUTHORITY_STATES}: {authority_state!r}")
+        state = authority_state
         return self.append_audit(
             tenant_id=tenant_id, agent_id=agent_id, action="send_handed_off",
             authority_state=state, policy_clause="provider_accepted",

@@ -7496,6 +7496,7 @@ loadTenants();
                 # Handoff: mark started (reversible until provider accepts).
                 handoff_audit = runtime.authority.record_send_handoff_started(
                     tenant_id=tenant, agent_id=agent_id, item=item_payload, decision=decision, actor=tenant,
+                    authority_state=decision.authority_state,
                 )
                 sent = self._send_outreach(tenant, to_email, item.draft_text)
                 if not sent.get("ok"):
@@ -7510,6 +7511,7 @@ loadTenants();
                 runtime.authority.record_send_handed_off(
                     tenant_id=tenant, agent_id=agent_id, item_id=item.id, to_email=item.to_email,
                     provider=sent.get("provider") or "resend", provider_id=sent.get("provider_id") or "", actor=tenant,
+                    authority_state=decision.authority_state,
                 )
                 self._send_json(200, {"id": item.id, "status": item.status, "to_email": item.to_email, "authority_state": "auto", "reversible": False})
                 return
