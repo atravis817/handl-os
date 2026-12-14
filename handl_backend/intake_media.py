@@ -5,16 +5,20 @@ and proposal templates. Extraction is deterministic (regex/pattern) with an
 optional AI path when a model key is present. PII fields are sealed with
 token_seal-style encryption; raw media is stored sealed and expires.
 Intake lands as movement items + drafts — never silent CRM writes.
+
+Sealed at rest: body_sealed (transcript/OCR), media_sealed (audio/photo bytes),
+pii_sealed (extracted PII fields). context_json holds only non-PII metadata.
+Unsealing body/PII requires the read_pii capability at the API boundary.
 """
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -37,6 +41,26 @@ KIND_AUDIO = "audio"
 KIND_PHOTO = "photo"
 KIND_TEMPLATE = "template"
 KINDS = (KIND_AUDIO, KIND_PHOTO, KIND_TEMPLATE)
+
+# Keys of extract_deal_context that are PII (sealed; never plaintext in DB/list).
+PII_CONTEXT_KEYS = (
+    "contact_email",
+    "emails",
+    "phone",
+    "phones",
+    "contact_name",
+    "company_name",
+    "next_steps",
+)
+# Non-PII context keys that may sit in context_json for list/metadata.
+SAFE_CONTEXT_KEYS = (
+    "amounts",
+    "primary_amount",
+    "stages",
+    "timeline",
+    "quote_expiration",
+    "source_text_sha256",
+)
 
 # Never accept or store this domain.
 FORBIDDEN_SUBSTRINGS = (
@@ -118,13 +142,49 @@ def unseal_value(stored: Optional[str]) -> str:
         return ""
 
 
-def retention_days_for(kind: str) -> int:
+def split_context(ctx: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Split extracted context into (safe_metadata, pii_fields)."""
+    ctx = ctx or {}
+    pii: Dict[str, Any] = {}
+    for key in PII_CONTEXT_KEYS:
+        if key in ctx and ctx[key] not in ("", None, [], {}):
+            pii[key] = ctx[key]
+    safe: Dict[str, Any] = {}
+    for key in SAFE_CONTEXT_KEYS:
+        if key in ctx:
+            safe[key] = ctx[key]
+    # Counts only — never the values — so list/metadata can show "has PII".
+    safe["pii_present"] = {
+        "emails": len(pii.get("emails") or []),
+        "phones": len(pii.get("phones") or []),
+        "contact_name": bool(pii.get("contact_name")),
+        "company_name": bool(pii.get("company_name")),
+        "contact_email": bool(pii.get("contact_email")),
+        "phone": bool(pii.get("phone")),
+    }
+    return safe, pii
+
+
+def merge_context(safe: Dict[str, Any], pii: Dict[str, Any]) -> Dict[str, Any]:
+    """Rebuild the full context from safe metadata + unsealed PII fields."""
+    out = dict(safe or {})
+    out.pop("pii_present", None)
+    out.update(pii or {})
+    return out
+
+
+def default_retention_days(kind: str) -> int:
     k = (kind or "").strip().lower()
     if k == KIND_TEMPLATE:
         return RETENTION_TEMPLATE_DAYS
     if k == KIND_PHOTO:
         return RETENTION_PHOTO_DAYS
     return RETENTION_AUDIO_DAYS
+
+
+def retention_days_for(kind: str, tenant_id: str = "") -> int:
+    """Module-level retention lookup (defaults; per-tenant via MediaIntakeStore)."""
+    return default_retention_days(kind)
 
 
 def pii_fields_in(text: str) -> Dict[str, List[str]]:
@@ -204,11 +264,16 @@ def extract_deal_context(text: str) -> Dict[str, Any]:
 
 
 class MediaIntakeStore:
-    """SQLite-backed intake artifacts with sealed PII and retention."""
+    """SQLite-backed intake artifacts with sealed PII and retention.
 
-    def __init__(self, db_path: str = "") -> None:
+    At rest: body_sealed, media_sealed, pii_sealed (token_seal). context_json is
+    non-PII only. Unsealing requires has_read_pii=True at the get() call site.
+    """
+
+    def __init__(self, db_path: str = "", audit: Optional[Callable[..., Any]] = None) -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.audit = audit
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
@@ -224,6 +289,7 @@ class MediaIntakeStore:
                 task_type TEXT NOT NULL DEFAULT '',
                 opportunity_id TEXT NOT NULL DEFAULT '',
                 body_sealed TEXT NOT NULL DEFAULT '',
+                media_sealed TEXT NOT NULL DEFAULT '',
                 meta_json TEXT NOT NULL DEFAULT '{}',
                 context_json TEXT NOT NULL DEFAULT '{}',
                 pii_sealed TEXT NOT NULL DEFAULT '',
@@ -233,10 +299,149 @@ class MediaIntakeStore:
                 purged_at REAL
             )"""
         )
+        # Older DBs predate media_sealed; add it when missing.
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(media_intake)")}
+        if "media_sealed" not in cols:
+            self._conn.execute(
+                "ALTER TABLE media_intake ADD COLUMN media_sealed TEXT NOT NULL DEFAULT ''"
+            )
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_media_intake_tenant ON media_intake(tenant_id, created_at)"
         )
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS media_retention (
+                tenant_id TEXT PRIMARY KEY,
+                audio_days INTEGER NOT NULL DEFAULT 90,
+                photo_days INTEGER NOT NULL DEFAULT 90,
+                template_days INTEGER NOT NULL DEFAULT 365,
+                updated_at REAL NOT NULL DEFAULT 0
+            )"""
+        )
         self._conn.commit()
+        self._migrate_context_pii()
+
+    def _migrate_context_pii(self) -> None:
+        """Move any legacy plaintext PII out of context_json into pii_sealed."""
+        rows = self._conn.execute(
+            "SELECT id, context_json, pii_sealed FROM media_intake WHERE purged_at IS NULL"
+        ).fetchall()
+        changed = False
+        for row_id, context_json, pii_sealed in rows:
+            try:
+                ctx = json.loads(context_json or "{}")
+            except Exception:
+                ctx = {}
+            if not isinstance(ctx, dict):
+                continue
+            has_plaintext = any(
+                k in ctx and ctx[k] not in ("", None, [], {}) for k in PII_CONTEXT_KEYS
+            )
+            if not has_plaintext:
+                continue
+            safe, pii = split_context(ctx)
+            if pii_sealed:
+                try:
+                    existing = json.loads(unseal_value(pii_sealed) or "{}")
+                    if isinstance(existing, dict):
+                        merged = dict(existing)
+                        merged.update(pii)
+                        pii = merged
+                except Exception:
+                    pass
+            self._conn.execute(
+                "UPDATE media_intake SET context_json=?, pii_sealed=? WHERE id=?",
+                (json.dumps(safe, sort_keys=True), seal_value(json.dumps(pii, sort_keys=True)), row_id),
+            )
+            changed = True
+        if changed:
+            self._conn.commit()
+
+    # ---- retention config (per tenant) ----
+
+    def retention_days_for(self, kind: str, tenant_id: str = "") -> int:
+        k = (kind or "").strip().lower()
+        tid = (tenant_id or "").strip().lower()
+        if tid:
+            row = self._conn.execute(
+                "SELECT audio_days, photo_days, template_days FROM media_retention WHERE tenant_id = ?",
+                (tid,),
+            ).fetchone()
+            if row:
+                if k == KIND_TEMPLATE:
+                    return max(1, int(row[2]))
+                if k == KIND_PHOTO:
+                    return max(1, int(row[1]))
+                return max(1, int(row[0]))
+        return default_retention_days(k)
+
+    def set_retention_days(
+        self,
+        tenant_id: str,
+        *,
+        audio_days: Optional[int] = None,
+        photo_days: Optional[int] = None,
+        template_days: Optional[int] = None,
+    ) -> Dict[str, int]:
+        """Configure retention (days) per tenant. Audited when a callback is set."""
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            raise ValueError("tenant_id required")
+        before = {
+            "audio_days": self.retention_days_for(KIND_AUDIO, tid),
+            "photo_days": self.retention_days_for(KIND_PHOTO, tid),
+            "template_days": self.retention_days_for(KIND_TEMPLATE, tid),
+        }
+        row = self._conn.execute(
+            "SELECT audio_days, photo_days, template_days FROM media_retention WHERE tenant_id = ?",
+            (tid,),
+        ).fetchone()
+        cur = {
+            "audio_days": int(row[0]) if row else RETENTION_AUDIO_DAYS,
+            "photo_days": int(row[1]) if row else RETENTION_PHOTO_DAYS,
+            "template_days": int(row[2]) if row else RETENTION_TEMPLATE_DAYS,
+        }
+        for key, val in (
+            ("audio_days", audio_days),
+            ("photo_days", photo_days),
+            ("template_days", template_days),
+        ):
+            if val is None:
+                continue
+            iv = int(val)
+            if iv < 1 or iv > 3650:
+                raise ValueError(f"invalid_retention_days:{key}")
+            cur[key] = iv
+        self._conn.execute(
+            """INSERT INTO media_retention (tenant_id, audio_days, photo_days, template_days, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(tenant_id) DO UPDATE SET
+                 audio_days=excluded.audio_days, photo_days=excluded.photo_days,
+                 template_days=excluded.template_days, updated_at=excluded.updated_at""",
+            (tid, cur["audio_days"], cur["photo_days"], cur["template_days"], _now()),
+        )
+        self._conn.commit()
+        if self.audit:
+            try:
+                self.audit(
+                    tenant_id=tid,
+                    action="media_retention_set",
+                    before=before,
+                    after=cur,
+                    detail="Per-tenant intake retention days updated",
+                )
+            except Exception:
+                pass
+        return cur
+
+    def get_retention_days(self, tenant_id: str) -> Dict[str, int]:
+        tid = (tenant_id or "").strip().lower()
+        return {
+            "audio_days": self.retention_days_for(KIND_AUDIO, tid),
+            "photo_days": self.retention_days_for(KIND_PHOTO, tid),
+            "template_days": self.retention_days_for(KIND_TEMPLATE, tid),
+        }
+
+    # ---- write ----
 
     def accept(
         self,
@@ -245,12 +450,13 @@ class MediaIntakeStore:
         kind: str,
         filename: str = "",
         body: str = "",
+        media_b64: str = "",
         task_type: str = "",
         opportunity_id: str = "",
         meta: Optional[Dict[str, Any]] = None,
         extract: bool = True,
     ) -> Dict[str, Any]:
-        """Store one intake artifact. Body is sealed at rest. PII fields sealed separately."""
+        """Store one intake artifact. Body/media/PII sealed at rest."""
         tid = (tenant_id or "").strip().lower()
         k = (kind or "").strip().lower()
         if not tid:
@@ -262,6 +468,11 @@ class MediaIntakeStore:
         for bad in FORBIDDEN_SUBSTRINGS:
             if bad in lowered:
                 raise ValueError(f"GUARDRAIL_BLOCK: forbidden_domain:{bad}")
+        if media_b64:
+            media_l = media_b64.lower()
+            for bad in FORBIDDEN_SUBSTRINGS:
+                if bad in media_l:
+                    raise ValueError(f"GUARDRAIL_BLOCK: forbidden_domain:{bad}")
         if k == KIND_TEMPLATE and not text.strip():
             raise ValueError("empty_template")
 
@@ -270,21 +481,41 @@ class MediaIntakeStore:
             ctx = extract_deal_context(text)
 
         pii = pii_fields_in(text)
-        pii_blob = seal_value(json.dumps(pii, sort_keys=True)) if pii.get("emails") or pii.get("phones") else ""
+        # Fold extracted PII fields into the sealed PII blob (not context_json).
+        safe_ctx, ctx_pii = split_context(ctx)
+        blob: Dict[str, Any] = dict(pii)
+        for key, val in ctx_pii.items():
+            if key in ("emails", "phones"):
+                merged = list(dict.fromkeys(list(blob.get(key) or []) + list(val or [])))
+                blob[key] = merged[:20]
+            else:
+                blob[key] = val
+        has_pii = any(
+            blob.get(k) not in ("", None, [], {})
+            for k in ("emails", "phones", "contact_email", "phone", "contact_name", "company_name")
+        )
+        pii_blob = seal_value(json.dumps(blob, sort_keys=True)) if has_pii else ""
         body_sealed = seal_value(text) if text else ""
+        media_sealed = seal_value(media_b64) if media_b64 else ""
         content_sha = hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
         now = _now()
-        expires = now + retention_days_for(k) * 86400
+        expires = now + self.retention_days_for(k, tid) * 86400
         item_id = _new_id("media")
+        meta_out = dict(meta or {})
+        # Never keep raw media or PII in meta — only sizes/flags.
+        meta_out.pop("media_base64", None)
+        meta_out.pop("body", None)
+        meta_out["has_media"] = bool(media_b64)
+        meta_out["media_bytes"] = len(media_b64) if media_b64 else 0
         self._conn.execute(
             """INSERT INTO media_intake
-               (id, tenant_id, kind, filename, task_type, opportunity_id, body_sealed,
+               (id, tenant_id, kind, filename, task_type, opportunity_id, body_sealed, media_sealed,
                 meta_json, context_json, pii_sealed, content_sha256, created_at, expires_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 item_id, tid, k, (filename or "")[:200], (task_type or "").strip(),
-                (opportunity_id or "").strip(), body_sealed,
-                json.dumps(meta or {}, sort_keys=True), json.dumps(ctx, sort_keys=True),
+                (opportunity_id or "").strip(), body_sealed, media_sealed,
+                json.dumps(meta_out, sort_keys=True), json.dumps(safe_ctx, sort_keys=True),
                 pii_blob, content_sha, now, expires,
             ),
         )
@@ -295,57 +526,83 @@ class MediaIntakeStore:
             "filename": (filename or "")[:200],
             "task_type": task_type or "",
             "opportunity_id": opportunity_id or "",
+            # Full context is in-memory for draft building; DB/list stay redacted.
             "context": ctx,
-            "pii": {key: (len(vals) if isinstance(vals, list) else 0) for key, vals in pii.items()},
+            "pii": {key: (len(vals) if isinstance(vals, list) else (1 if vals else 0)) for key, vals in blob.items()},
             "created_at": _iso(now),
             "expires_at": _iso(expires),
-            "retention_days": retention_days_for(k),
+            "retention_days": self.retention_days_for(k, tid),
             "content_sha256": content_sha,
             "sealed": True,
+            "has_media": bool(media_b64),
         }
 
-    def get(self, tenant_id: str, item_id: str, *, unseal_body: bool = False) -> Optional[Dict[str, Any]]:
+    # ---- read ----
+
+    def get(
+        self,
+        tenant_id: str,
+        item_id: str,
+        *,
+        unseal_body: bool = False,
+        has_read_pii: Optional[bool] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Metadata is always safe. Unsealing body/PII/fields requires has_read_pii.
+
+        has_read_pii=False raises PermissionError. has_read_pii=None is treated
+        as denied when unseal_body is requested — callers must pass True explicitly
+        (or use the unseal_pii helper after checking the read_pii capability).
+        """
         tid = (tenant_id or "").strip().lower()
         row = self._conn.execute(
-            """SELECT id, tenant_id, kind, filename, task_type, opportunity_id, body_sealed,
+            """SELECT id, tenant_id, kind, filename, task_type, opportunity_id, body_sealed, media_sealed,
                       meta_json, context_json, pii_sealed, content_sha256, created_at, expires_at, purged_at
                FROM media_intake WHERE tenant_id = ? AND id = ?""",
             (tid, item_id),
         ).fetchone()
         if not row:
             return None
+        safe_ctx = json.loads(row[9] or "{}")
         out = {
             "id": row[0], "tenant_id": row[1], "kind": row[2], "filename": row[3],
             "task_type": row[4], "opportunity_id": row[5],
-            "meta": json.loads(row[7] or "{}"),
-            "context": json.loads(row[8] or "{}"),
-            "content_sha256": row[10],
-            "created_at": _iso(row[11]), "expires_at": _iso(row[12]),
-            "purged": bool(row[13]),
+            "meta": json.loads(row[8] or "{}"),
+            "context": safe_ctx,
+            "content_sha256": row[11],
+            "created_at": _iso(row[12]), "expires_at": _iso(row[13]),
+            "purged": bool(row[14]),
             "body_sealed": bool(row[6]),
+            "media_sealed": bool(row[7]),
         }
         if unseal_body:
+            if has_read_pii is not True:
+                raise PermissionError("read_pii capability required to unseal intake PII")
             out["body"] = unseal_value(row[6])
-            pii_raw = unseal_value(row[9])
-            out["pii"] = json.loads(pii_raw) if pii_raw else {}
+            out["media_base64"] = unseal_value(row[7])
+            pii_raw = unseal_value(row[10])
+            pii = json.loads(pii_raw) if pii_raw else {}
+            out["pii"] = pii
+            out["context"] = merge_context(safe_ctx, pii)
         return out
 
     def list(self, tenant_id: str, kind: str = "", limit: int = 100) -> List[Dict[str, Any]]:
+        """List metadata only — never sealed body/PII/media."""
         tid = (tenant_id or "").strip().lower()
         self.expire_old(tenant_id)
+        lim = max(1, min(int(limit or 100), 500))
         if kind:
             rows = self._conn.execute(
                 """SELECT id, kind, filename, task_type, opportunity_id, context_json, created_at, expires_at
                    FROM media_intake WHERE tenant_id = ? AND kind = ? AND purged_at IS NULL
                    ORDER BY created_at DESC LIMIT ?""",
-                (tid, kind, max(1, min(int(limit or 100), 500))),
+                (tid, kind, lim),
             ).fetchall()
         else:
             rows = self._conn.execute(
                 """SELECT id, kind, filename, task_type, opportunity_id, context_json, created_at, expires_at
                    FROM media_intake WHERE tenant_id = ? AND purged_at IS NULL
                    ORDER BY created_at DESC LIMIT ?""",
-                (tid, max(1, min(int(limit or 100), 500))),
+                (tid, lim),
             ).fetchall()
         return [
             {
@@ -356,33 +613,101 @@ class MediaIntakeStore:
             for r in rows
         ]
 
+    # ---- retention purge ----
+
     def expire_old(self, tenant_id: str = "") -> int:
-        """Purge expired media (retention). Body and PII blobs are wiped."""
+        """Purge expired media (retention). Body, media and PII blobs are wiped."""
         now = _now()
         if tenant_id:
             cur = self._conn.execute(
-                """UPDATE media_intake SET body_sealed='', pii_sealed='', purged_at=?
+                """UPDATE media_intake SET body_sealed='', media_sealed='', pii_sealed='', context_json='{}', purged_at=?
                    WHERE tenant_id = ? AND purged_at IS NULL AND expires_at <= ?""",
                 (now, (tenant_id or "").strip().lower(), now),
             )
         else:
             cur = self._conn.execute(
-                """UPDATE media_intake SET body_sealed='', pii_sealed='', purged_at=?
+                """UPDATE media_intake SET body_sealed='', media_sealed='', pii_sealed='', context_json='{}', purged_at=?
                    WHERE purged_at IS NULL AND expires_at <= ?""",
                 (now, now),
             )
         self._conn.commit()
         return cur.rowcount or 0
 
+    def purge_expired(self, tenant_id: str = "") -> Dict[str, Any]:
+        """Scheduled sweep: delete expired media + PII and audit the purge."""
+        now = _now()
+        tid = (tenant_id or "").strip().lower()
+        if tid:
+            doomed = self._conn.execute(
+                """SELECT id, tenant_id, kind FROM media_intake
+                   WHERE tenant_id = ? AND purged_at IS NULL AND expires_at <= ?""",
+                (tid, now),
+            ).fetchall()
+        else:
+            doomed = self._conn.execute(
+                """SELECT id, tenant_id, kind FROM media_intake
+                   WHERE purged_at IS NULL AND expires_at <= ?""",
+                (now,),
+            ).fetchall()
+        purged = self.expire_old(tenant_id)
+        by_tenant: Dict[str, List[str]] = {}
+        for row_id, row_tid, _kind in doomed:
+            by_tenant.setdefault((row_tid or "").strip().lower(), []).append(row_id)
+        if self.audit and (purged or doomed):
+            for t, ids in by_tenant.items():
+                try:
+                    self.audit(
+                        tenant_id=t,
+                        action="media_pii_purged",
+                        before={"item_ids": ids},
+                        after={"purged_count": len(ids), "reason": "retention_expired"},
+                        detail=f"Retention purge removed {len(ids)} expired intake media/PII row(s)",
+                        reversibility="irreversible",
+                        reversible=False,
+                    )
+                except Exception:
+                    pass
+        return {
+            "purged_count": purged,
+            "item_ids": [r[0] for r in doomed],
+            "tenants": sorted(by_tenant.keys()),
+            "at": _iso(now),
+        }
+
     def purge_expired_for_tests(self, tenant_id: str, item_id: str) -> int:
         """Force an item past retention (test helper; also used by admin cleanup)."""
         tid = (tenant_id or "").strip().lower()
         cur = self._conn.execute(
-            "UPDATE media_intake SET body_sealed='', pii_sealed='', purged_at=? WHERE tenant_id=? AND id=?",
+            """UPDATE media_intake SET body_sealed='', media_sealed='', pii_sealed='', context_json='{}', purged_at=?
+               WHERE tenant_id=? AND id=?""",
             (_now(), tid, item_id),
         )
         self._conn.commit()
         return cur.rowcount or 0
+
+
+def schedule_media_purge(
+    store: MediaIntakeStore,
+    interval_seconds: int = 3600,
+) -> threading.Thread:
+    """Run purge_expired() on startup and then once per interval (daemon thread)."""
+
+    def _loop() -> None:
+        while True:
+            try:
+                store.purge_expired()
+            except Exception as exc:
+                print(f"[handl-media-purge] failed: {exc}", flush=True)
+            time.sleep(max(60, int(interval_seconds)))
+
+    # Startup sweep before the thread waits for the first interval.
+    try:
+        store.purge_expired()
+    except Exception as exc:
+        print(f"[handl-media-purge] startup failed: {exc}", flush=True)
+    thread = threading.Thread(target=_loop, daemon=True, name="handl-media-purge")
+    thread.start()
+    return thread
 
 
 def context_to_draft_fields(ctx: Dict[str, Any]) -> Dict[str, Any]:

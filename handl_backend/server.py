@@ -19,9 +19,11 @@ from urllib.error import URLError
 
 from approval_queue import ApprovalQueue
 from authority import (
+    AUTH_AUTO,
     AUTH_GATED,
     AUTH_NEEDS_YOU,
     CAP_ENROLL_SEQUENCE,
+    CAP_READ_PII,
     COMPLAINT_SIGNALS,
     DEFAULT_POLICY,
     GRANTABLE_CAPABILITIES,
@@ -99,7 +101,7 @@ from intake_media import (
     MediaIntakeStore,
     context_to_draft_fields,
     extract_deal_context,
-    retention_days_for,
+    schedule_media_purge,
     KIND_AUDIO,
     KIND_PHOTO,
     KIND_TEMPLATE,
@@ -127,7 +129,7 @@ from proposal_followup import (
     proposal_screen,
 )
 
-HANDL_VERSION = "2.1.2"
+HANDL_VERSION = "2.1.3"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -306,7 +308,22 @@ class HandlRuntime:
         # Vision end-scope: sealed media intake + per-tenant style learning.
         if self.config.session_secret and not os.environ.get("HANDL_TOKEN_KEY") and not os.environ.get("HANDL_SESSION_SECRET"):
             os.environ["HANDL_SESSION_SECRET"] = self.config.session_secret
-        self.media_intake = MediaIntakeStore(db_path=db_path)
+        self.media_intake = MediaIntakeStore(
+            db_path=db_path,
+            audit=lambda **kw: self.authority.append_audit(
+                tenant_id=kw.get("tenant_id", ""),
+                agent_id=kw.get("agent_id", "system"),
+                action=kw.get("action", "media_purge"),
+                authority_state=kw.get("authority_state", AUTH_GATED),
+                policy_clause=kw.get("policy_clause", "intake_retention"),
+                before=kw.get("before"),
+                after=kw.get("after"),
+                reversibility=kw.get("reversibility", "irreversible"),
+                reversible=kw.get("reversible", False),
+                actor=kw.get("actor", "system"),
+                detail=kw.get("detail", ""),
+            ),
+        )
         self.style_profiles = StyleProfileStore(db_path=db_path)
         self.sms_provider = MOCK_SMS
         self.email_provider = MOCK_EMAIL
@@ -2981,8 +2998,10 @@ async function loadIntake() {
   box.innerHTML = items.length ? items.map(i => {
     const c = i.context || {};
     const qexp = c.quote_expiration || '';
+    const pii = c.pii_present || {};
+    const piiTag = (pii.emails || pii.phones || pii.contact_name || pii.contact_email) ? ' · PII sealed' : '';
     return '<div class="row"><div><strong>' + esc(i.kind) + '</strong> · ' + esc(i.filename || '(unnamed)') +
-      '<div style="font-size:11px;color:var(--muted);">' + esc(i.opportunity_id || '') + ' · ' + esc(String(c.contact_email || c.contact_name || '')) +
+      '<div style="font-size:11px;color:var(--muted);">' + esc(i.opportunity_id || '') + piiTag +
       (qexp ? ' · quote expires ' + esc(qexp) : '') +
       ' · purges ' + esc(String(i.expires_at || '').slice(0, 10)) + '</div></div></div>';
   }).join('') : '<p class="empty-state">No intake yet.</p>';
@@ -4639,6 +4658,28 @@ refreshSessionState().then(() => {
                 self._send_json(402, {"error": f"KILL_SWITCH_ACTIVE: Tenant '{tenant}' blocked ({reason})."})
             return False
 
+        def _can_read_pii(self, agent_id: str = "") -> bool:
+            """Unsealing intake PII body/fields requires the read_pii capability."""
+            tenant = self._tenant()
+            if not (tenant or "").strip():
+                return False
+            aid = (agent_id or "").strip() or tenant
+            try:
+                return bool(runtime.authority.has_scope(tenant, aid, CAP_READ_PII))
+            except Exception:
+                return False
+
+        def _require_read_pii(self, agent_id: str = "") -> bool:
+            """403 unless the actor holds read_pii."""
+            if self._can_read_pii(agent_id):
+                return True
+            self._send_json(403, {
+                "error": "read_pii_required",
+                "message": "Unsealing intake PII requires the read_pii capability.",
+                "capability": CAP_READ_PII,
+            })
+            return False
+
         def _visible_deals(self, deals: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             """Visibility groups: rep/field-tech see own; manager/owner see all."""
             tenant = self._tenant()
@@ -5875,10 +5916,49 @@ loadTenants();
                 kind = (parse_qs(urlparse(self.path).query).get("kind") or [""])[0]
                 items = runtime.media_intake.list(tenant, kind=kind, limit=100)
                 self._send_json(200, {"items": items, "count": len(items), "retention_days": {
-                    "audio": retention_days_for(KIND_AUDIO),
-                    "photo": retention_days_for(KIND_PHOTO),
-                    "template": retention_days_for(KIND_TEMPLATE),
-                }})
+                    "audio": runtime.media_intake.retention_days_for(KIND_AUDIO, tenant),
+                    "photo": runtime.media_intake.retention_days_for(KIND_PHOTO, tenant),
+                    "template": runtime.media_intake.retention_days_for(KIND_TEMPLATE, tenant),
+                }, "retention": runtime.media_intake.get_retention_days(tenant)})
+                return
+            if self.path.startswith("/intake/media/"):
+                # Metadata is always safe. ?unseal=1 requires read_pii and audits.
+                raw_path = self.path.split("?")[0]
+                item_id = raw_path[len("/intake/media/"):]
+                qs = parse_qs(urlparse(self.path).query)
+                want_unseal = (qs.get("unseal") or [""])[0] in ("1", "true", "yes")
+                agent_id = (qs.get("agent_id") or [""])[0].strip()
+                if want_unseal:
+                    if not self._require_read_pii(agent_id):
+                        return
+                try:
+                    rec = runtime.media_intake.get(
+                        tenant, item_id,
+                        unseal_body=want_unseal,
+                        has_read_pii=True if want_unseal else None,
+                    )
+                except PermissionError:
+                    self._send_json(403, {
+                        "error": "read_pii_required",
+                        "message": "Unsealing intake PII requires the read_pii capability.",
+                        "capability": CAP_READ_PII,
+                    })
+                    return
+                if not rec:
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                if want_unseal:
+                    try:
+                        runtime.authority.append_audit(
+                            tenant_id=tenant, agent_id=agent_id or tenant, action="intake_pii_unsealed",
+                            authority_state=AUTH_GATED, policy_clause="read_pii_capability",
+                            before={"item_id": item_id}, after={"unsealed": True},
+                            reversibility="reversible", reversible=True, actor=tenant,
+                            detail="Intake media PII unsealed via read_pii capability",
+                        )
+                    except Exception:
+                        pass
+                self._send_json(200, {"item": rec, "unsealed": bool(want_unseal)})
                 return
             if self.path == "/style":
                 prof = runtime.style_profiles.profile(tenant)
@@ -7684,7 +7764,7 @@ loadTenants();
                 kind = (data.get("kind") or "").strip().lower()
                 body = data.get("text") or data.get("transcript") or data.get("ocr_text") or data.get("body") or ""
                 filename = data.get("filename") or data.get("name") or ""
-                # Accept base64 media: store sealed blob length only in meta; extract from companion text.
+                # Accept base64 media: sealed at rest (media_sealed). Extract from companion text.
                 media_b64 = data.get("media_base64") or data.get("image_base64") or data.get("audio_base64") or ""
                 if media_b64 and not body:
                     # No ASR/OCR in-process: keep sealed bytes + ask for text via a later pass.
@@ -7695,6 +7775,7 @@ loadTenants();
                         kind=kind,
                         filename=filename,
                         body=body,
+                        media_b64=media_b64 or "",
                         task_type=data.get("task_type") or "",
                         opportunity_id=data.get("opportunity_id") or "",
                         meta={
@@ -7855,6 +7936,24 @@ loadTenants();
                     self._send_json(400, {"error": str(exc)})
                     return
                 self._send_json(200, {**out, "summary": style_summary(out.get("profile"))})
+                return
+
+            if self.path == "/intake/retention":
+                # Per-tenant retention days for intake media/PII (owner-gated, audited).
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                try:
+                    days = runtime.media_intake.set_retention_days(
+                        tenant,
+                        audio_days=data.get("audio_days"),
+                        photo_days=data.get("photo_days"),
+                        template_days=data.get("template_days"),
+                    )
+                except (ValueError, TypeError) as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, {"retention": days, "tenant_id": tenant})
                 return
 
             if self.path == "/template/fill":
@@ -8520,6 +8619,8 @@ def run_server(host: str = "", port: int = 0) -> None:
     harden_data_dir()
     runtime = HandlRuntime(config=config)
     schedule_daily_backup()
+    # Startup + periodic retention sweep: deletes expired media/PII and audits.
+    schedule_media_purge(runtime.media_intake)
     server = HTTPServer((bind_host, bind_port), create_handler(runtime))
     print(f"Handl headless backend listening on http://{bind_host}:{bind_port}")
     server.serve_forever()

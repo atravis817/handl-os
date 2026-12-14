@@ -1862,7 +1862,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.1.2", html)
+        self.assertIn("v2.1.3", html)
 
 
 
@@ -2614,10 +2614,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.1.2")
+        self.assertEqual(res["version"], "2.1.3")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.1.2", html)
+        self.assertIn("v2.1.3", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2728,7 +2728,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.1.2")
+        self.assertEqual(m["whats_new"]["version"], "2.1.3")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2850,7 +2850,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.1.2")
+        self.assertEqual(wn["version"], "2.1.3")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4776,8 +4776,8 @@ class TestMediaIntakeSealed(TempDirMixin, unittest.TestCase):
         self.assertTrue(row[0].startswith("seal1:"))
         self.assertNotIn("jane@example.com", row[0])
         self.assertTrue(row[1].startswith("seal1:"))
-        # Unseal recovers
-        got = store.get("intake@example.com", rec["id"], unseal_body=True)
+        # Unseal recovers (read_pii required)
+        got = store.get("intake@example.com", rec["id"], unseal_body=True, has_read_pii=True)
         self.assertIn("Jane Doe", got["body"])
         self.assertEqual(got["pii"]["emails"], ["jane@example.com"])
         # Photo + template
@@ -4801,7 +4801,7 @@ class TestMediaIntakeSealed(TempDirMixin, unittest.TestCase):
         rec = store.accept(tenant_id="ret@example.com", kind="audio", body="Customer: Bob phone 555-000-1111 email b@x.com")
         n = store.purge_expired_for_tests("ret@example.com", rec["id"])
         self.assertEqual(n, 1)
-        got = store.get("ret@example.com", rec["id"], unseal_body=True)
+        got = store.get("ret@example.com", rec["id"], unseal_body=True, has_read_pii=True)
         self.assertTrue(got["purged"])
         self.assertEqual(got.get("body", ""), "")
         # Forced expiry sweep
@@ -4817,6 +4817,223 @@ class TestMediaIntakeSealed(TempDirMixin, unittest.TestCase):
         store = MediaIntakeStore(db_path=os.path.join(self._tmp, "intake-bad.db"))
         with self.assertRaises(ValueError):
             store.accept(tenant_id="x@example.com", kind="audio", body="check REDACTED_CLIENT.net")
+
+
+class TestIntakePiiHardening(TempDirMixin, unittest.TestCase):
+    """Sealed at rest, retention purge + audit, read_pii gate, list no-leak, backup."""
+
+    def _store(self, name: str, audit=None):
+        from intake_media import MediaIntakeStore
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        return MediaIntakeStore(db_path=os.path.join(self._tmp, name), audit=audit)
+
+    def test_sealed_at_rest_no_plaintext_pii_in_db(self) -> None:
+        store = self._store("pii-seal.db")
+        body = (
+            "Customer: Jane Doe email jane@example.com phone 555-123-4567 "
+            "amount: 12000 next step: send proposal in 3 days"
+        )
+        rec = store.accept(
+            tenant_id="pii@example.com", kind="audio",
+            filename="notes.m4a", body=body,
+            media_b64="AUJDQkFGAA==", opportunity_id="OPP-PII",
+        )
+        row = store._conn.execute(
+            "SELECT body_sealed, media_sealed, meta_json, context_json, pii_sealed FROM media_intake WHERE id=?",
+            (rec["id"],),
+        ).fetchone()
+        self.assertTrue(row[0].startswith("seal1:"))
+        self.assertTrue(row[1].startswith("seal1:"))
+        self.assertTrue(row[4].startswith("seal1:"))
+        blob = " | ".join(str(x) for x in row)
+        for secret in ("jane@example.com", "555-123-4567", "Jane Doe", "AUJDQkFG"):
+            self.assertNotIn(secret, blob)
+        # context_json is non-PII only
+        ctx = json.loads(row[3])
+        self.assertNotIn("contact_email", ctx)
+        self.assertNotIn("contact_name", ctx)
+        self.assertNotIn("phone", ctx)
+        self.assertNotIn("emails", ctx)
+        self.assertIn("primary_amount", ctx)
+        self.assertTrue(ctx.get("pii_present", {}).get("contact_email"))
+        # Unseal with read_pii recovers everything
+        got = store.get("pii@example.com", rec["id"], unseal_body=True, has_read_pii=True)
+        self.assertIn("Jane Doe", got["body"])
+        self.assertEqual(got["pii"]["contact_email"], "jane@example.com")
+        self.assertEqual(got["context"]["contact_name"], "Jane Doe")
+        self.assertEqual(got["media_base64"], "AUJDQkFGAA==")
+
+    def test_read_pii_gate_on_unseal(self) -> None:
+        store = self._store("pii-gate.db")
+        rec = store.accept(
+            tenant_id="gate@example.com", kind="photo",
+            body="Customer: Bob email bob@example.com phone 555-000-2222",
+        )
+        # Metadata without unseal is always allowed
+        meta = store.get("gate@example.com", rec["id"])
+        self.assertIsNotNone(meta)
+        self.assertNotIn("body", meta)
+        self.assertNotIn("bob@example.com", json.dumps(meta))
+        # Unseal without read_pii is denied
+        with self.assertRaises(PermissionError):
+            store.get("gate@example.com", rec["id"], unseal_body=True, has_read_pii=False)
+        with self.assertRaises(PermissionError):
+            store.get("gate@example.com", rec["id"], unseal_body=True)
+        # With read_pii it unseals
+        got = store.get("gate@example.com", rec["id"], unseal_body=True, has_read_pii=True)
+        self.assertIn("bob@example.com", got["body"])
+
+    def test_list_does_not_leak_sealed_content(self) -> None:
+        store = self._store("pii-list.db")
+        store.accept(
+            tenant_id="list@example.com", kind="audio",
+            body="Customer: Leak Test email leak@example.com phone 555-999-8888 next step: call",
+        )
+        items = store.list("list@example.com")
+        self.assertEqual(len(items), 1)
+        blob = json.dumps(items)
+        for secret in ("leak@example.com", "555-999-8888", "Leak Test"):
+            self.assertNotIn(secret, blob)
+        self.assertNotIn("body_sealed", blob)
+        self.assertNotIn("seal1:", blob)
+        self.assertTrue(items[0]["context"].get("pii_present"))
+
+    def test_purge_deletes_and_audits(self) -> None:
+        audits = []
+
+        def _audit(**kw):
+            audits.append(kw)
+
+        store = self._store("pii-purge.db", audit=_audit)
+        rec = store.accept(
+            tenant_id="purge@example.com", kind="audio",
+            body="Customer: Gone email gone@example.com phone 555-444-3333",
+            media_b64="UERGREFUQQ==",
+        )
+        store._conn.execute("UPDATE media_intake SET expires_at = 0 WHERE id=?", (rec["id"],))
+        store._conn.commit()
+        result = store.purge_expired()
+        self.assertGreaterEqual(result["purged_count"], 1)
+        self.assertIn(rec["id"], result["item_ids"])
+        row = store._conn.execute(
+            "SELECT body_sealed, media_sealed, pii_sealed, context_json, purged_at FROM media_intake WHERE id=?",
+            (rec["id"],),
+        ).fetchone()
+        self.assertEqual(row[0], "")
+        self.assertEqual(row[1], "")
+        self.assertEqual(row[2], "")
+        self.assertEqual(row[3], "{}")
+        self.assertIsNotNone(row[4])
+        # Audited purge
+        self.assertTrue(audits)
+        purge_audits = [a for a in audits if a.get("action") == "media_pii_purged"]
+        self.assertTrue(purge_audits)
+        self.assertEqual(purge_audits[0].get("tenant_id"), "purge@example.com")
+        self.assertIn(rec["id"], (purge_audits[0].get("before") or {}).get("item_ids") or [])
+
+    def test_retention_config_honored(self) -> None:
+        store = self._store("pii-retention.db")
+        days = store.set_retention_days("ret@example.com", audio_days=7, photo_days=14, template_days=30)
+        self.assertEqual(days["audio_days"], 7)
+        self.assertEqual(days["photo_days"], 14)
+        self.assertEqual(days["template_days"], 30)
+        self.assertEqual(store.retention_days_for("audio", "ret@example.com"), 7)
+        self.assertEqual(store.retention_days_for("photo", "ret@example.com"), 14)
+        self.assertEqual(store.retention_days_for("template", "ret@example.com"), 30)
+        # Another tenant keeps defaults
+        self.assertEqual(store.retention_days_for("audio", "other@example.com"), 90)
+        rec = store.accept(tenant_id="ret@example.com", kind="audio", body="hello email a@b.com")
+        # expires_at is now + 7 days
+        row = store._conn.execute("SELECT expires_at, created_at FROM media_intake WHERE id=?", (rec["id"],)).fetchone()
+        span = (row[0] - row[1]) / 86400.0
+        self.assertAlmostEqual(span, 7.0, places=3)
+        self.assertEqual(rec["retention_days"], 7)
+
+    def test_backup_dumps_no_plaintext_pii(self) -> None:
+        import backup as backup_mod
+        store = self._store("pii-backup.db")
+        store.accept(
+            tenant_id="bak@example.com", kind="audio",
+            body="Customer: Backup Person email backup.person@example.com phone 555-777-6666",
+            media_b64="QkFDS1VQ",
+        )
+        dest = backup_mod.run_backup(db_path=str(store.db_path), backup_dir=os.path.join(self._tmp, "baks"))
+        self.assertTrue(dest)
+        with open(dest, "rb") as fh:
+            raw = fh.read()
+        for secret in (b"backup.person@example.com", b"555-777-6666", b"Backup Person", b"QkFDS1VQ"):
+            self.assertNotIn(secret, raw)
+        self.assertIn(b"seal1:", raw)
+
+
+class TestIntakeReadPiiHttpGate(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro"},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def test_list_and_unseal_read_pii_gate(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("pii-gate-http@example.com")
+        code, res, _ = self.request("/intake/media", {
+            "kind": "audio",
+            "filename": "notes.m4a",
+            "transcript": "Customer: Jane Doe email jane@example.com phone 555-123-4567 amount: 100",
+            "opportunity_id": "OPP-PII-HTTP",
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        item_id = res["intake"]["id"]
+        # List must not leak
+        code, listing, _ = self.request("/intake/media", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertNotIn("jane@example.com", json.dumps(listing))
+        self.assertNotIn("Jane Doe", json.dumps(listing))
+        self.assertNotIn("seal1:", json.dumps(listing))
+        # Metadata GET without unseal is safe
+        code, meta, _ = self.request("/intake/media/" + item_id, method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertNotIn("jane@example.com", json.dumps(meta))
+        self.assertNotIn("body", meta.get("item") or {})
+        # Unseal without read_pii → 403
+        code, body = self.request_error("/intake/media/" + item_id + "?unseal=1", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "read_pii_required")
+        # Grant read_pii to the signed-in user (agent_id = their email)
+        code, gres, _ = self.request("/account/scope", {
+            "agent_id": "pii-gate-http@example.com", "capability": "read_pii", "op": "grant",
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("read_pii", gres.get("scopes") or [])
+        # Unseal with read_pii → full body + audited
+        code, full, _ = self.request("/intake/media/" + item_id + "?unseal=1", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        item = full.get("item") or {}
+        self.assertIn("jane@example.com", item.get("body") or "")
+        self.assertEqual((item.get("pii") or {}).get("contact_email"), "jane@example.com")
+        self.assertTrue(full.get("unsealed"))
+        audit = self.runtime.authority.list_audit("pii-gate-http@example.com", limit=50)
+        self.assertTrue(any(a.get("action") == "intake_pii_unsealed" for a in audit))
+
+    def test_retention_endpoint_owner_gated_and_honored(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("pii-ret-http@example.com")
+        code, res, _ = self.request("/intake/retention", {
+            "audio_days": 3, "photo_days": 5, "template_days": 10,
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["retention"]["audio_days"], 3)
+        code, listing, _ = self.request("/intake/media", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual((listing.get("retention") or {}).get("audio_days"), 3)
+        # Accept honors the configured days
+        code, rec, _ = self.request("/intake/media", {
+            "kind": "audio", "text": "Customer: R email r@x.com", "opportunity_id": "OPP-R",
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(rec["intake"]["retention_days"], 3)
 
 
 class TestStyleLearning(HttpTestBase):
@@ -5127,7 +5344,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.1.2",
+            "v2.1.3",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
