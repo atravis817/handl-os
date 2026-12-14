@@ -18,6 +18,17 @@ from urllib import request as urlrequest
 from urllib.error import URLError
 
 from approval_queue import ApprovalQueue
+from authority import (
+    AUTH_GATED,
+    AUTH_NEEDS_YOU,
+    CAP_ENROLL_SEQUENCE,
+    COMPLAINT_SIGNALS,
+    DEFAULT_POLICY,
+    GRANTABLE_CAPABILITIES,
+    SEND_AUTHORITY_ENABLED,
+    VALID_CAPABILITIES,
+    template_hash,
+)
 from agents import AgentRegistry
 from adoption import AdoptionCoach, signals_from_runtime, SETUP_STEPS
 from auth_store import AuthStore, data_dir
@@ -245,6 +256,9 @@ class HandlRuntime:
         self.stale_csvs: Dict[str, str] = {}
         self.stale_contacts: Dict[str, str] = {}
         self.delivery = DeliveryChecklist(db_path=db_path)
+        # Authority layer (Step 1): scopes/caps/policy/audit. Send authority remains OFF.
+        from authority import AuthorityStore
+        self.authority = AuthorityStore(db_path=db_path)
         self.intake_agent = VirtualIntakeAgent(queue=self.queue, agents=self.agents)
         self.integrations = IntegrationManager()
         self.adoption = AdoptionCoach(store=self.kill_switch)
@@ -1036,6 +1050,16 @@ def create_handler(runtime: HandlRuntime):
         <span style="font-size:11px;color:var(--muted);">Retention: local SQLite + daily backup (14)</span>
         <button class="btn btn-sm btn-ghost" onclick="exportAuditCsv()">CSV</button>
         <button class="btn btn-sm btn-ghost" onclick="exportAuditJson()">JSON</button>
+      </div>
+    </div>
+    <div class="card" id="movementCard" style="margin-bottom:12px;">
+      <div class="card-head"><h2>Movement</h2><span style="font-size:11px;color:var(--muted);">Authority state · reversible until handoff</span></div>
+      <div id="movementSummary" style="font-size:12px;color:var(--muted);margin-bottom:8px;">Loading movement…</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Agent</th><th>Action</th><th>State</th><th>Reversibility</th></tr></thead>
+          <tbody id="movementTable"></tbody>
+        </table>
       </div>
     </div>
     <div class="card" id="auditSummary" style="margin-bottom:12px;"></div>
@@ -2316,6 +2340,32 @@ function exportAuditCsv() {
   downloadCsv('handl-audit.csv', rows);
 }
 async function loadAudit() {
+  // Movement (authority) view
+  try {
+    const mres = await fetch('/authority/movement');
+    const mdata = await readJson(mres);
+    const mrows = (mres.ok && mdata && mdata.items) ? mdata.items : [];
+    window.__sendAuthorityEnabled = false;
+    const msum = document.getElementById('movementSummary');
+    if (msum) msum.textContent = mrows.length ? (mrows.length + ' authority events · send authority OFF') : 'No authority events yet. Send authority is OFF (draft-only).';
+    const mt = document.getElementById('movementTable');
+    if (mt) mt.innerHTML = mrows.length ? mrows.map(r => {
+      const st = r.authority_state || 'gated';
+      const tag = st === 'auto' ? 'ok' : (st === 'needs-you' ? 'warn' : '');
+      const rev = r.reversible ? 'reversible (before handoff)' : (r.reversibility === 'handed_off' ? 'handed off · not reversible' : (r.reversibility || 'not reversible'));
+      return `<tr>
+        <td style="color:var(--muted);white-space:nowrap;">${esc(formatAuditTs(r.ts))}</td>
+        <td>${esc(r.agent_id || 'system')}</td>
+        <td><span class="tag">${esc(r.action || '')}</span><div style="font-size:11px;color:var(--muted);margin-top:2px;">${esc(r.detail || '')}</div></td>
+        <td><span class="tag ${tag}">${esc(st)}</span></td>
+        <td style="font-size:12px;color:${r.reversible ? 'var(--amber)' : 'var(--muted)'};">${esc(rev)}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="5" class="empty-state">No movement yet. Policy decisions and authority changes will appear here.</td></tr>';
+  } catch (e) {
+    const mt = document.getElementById('movementTable');
+    if (mt) mt.innerHTML = '<tr><td colspan="5" class="empty-state">Movement unavailable.</td></tr>';
+  }
+
   const res = await fetch('/audit');
   const data = await readJson(res);
   const log = res.ok ? (data.log || []) : [];
@@ -2325,7 +2375,9 @@ async function loadAudit() {
     const acts = {};
     log.forEach(l => { const k = (l.action || '').split(':')[0]; acts[k] = (acts[k] || 0) + 1; });
     const chips = Object.keys(acts).slice(0, 8).map(k => '<span class="tag ok" style="margin-right:6px;">' + esc(k) + ' ' + acts[k] + '</span>').join('');
-    sum.innerHTML = '<div class="card-head"><h2>Compliance summary</h2><span style="font-size:11px;color:var(--muted);">Immutable log · ' + log.length + ' events</span></div><div>' + (chips || '<span style="font-size:12px;color:var(--muted);">No events yet.</span>') + '</div>';
+    const chain = data.authority_chain;
+    const chainHtml = chain ? '<span class="tag ' + (chain.ok ? 'ok' : 'bad') + '" style="margin-right:6px;">chain: ' + (chain.ok ? 'verified' : 'BROKEN') + '</span>' : '';
+    sum.innerHTML = '<div class="card-head"><h2>Compliance summary</h2><span style="font-size:11px;color:var(--muted);">Immutable log · ' + log.length + ' events</span></div><div>' + chainHtml + (chips || '<span style="font-size:12px;color:var(--muted);">No events yet.</span>') + '</div>';
   }
   document.getElementById('auditTable').innerHTML = log.length ? log.map(l => `
     <tr><td style="color:var(--muted);white-space:nowrap;">${esc(formatAuditTs(l.timestamp))}</td><td>${esc(l.item_id)}</td><td><span class="tag ok">${esc(l.action)}</span></td></tr>`).join('')
@@ -4101,8 +4153,11 @@ refreshSessionState().then(() => {
             else:
                 self._send_json(401, {"error": "unauthorized_admin"})
 
-        def _send_outreach(self, tenant: str, to_email: str, body_text: str) -> str:
-            """Send a drafted outreach message via Resend HTTP API."""
+        def _send_outreach(self, tenant: str, to_email: str, body_text: str) -> dict:
+            """Send a drafted outreach message via Resend HTTP API.
+
+            Returns {ok, provider, provider_id, error}. Never called unless policy allows.
+            """
             smtp_host = os.environ.get("HANDL_SMTP_HOST", "")
             smtp_password = os.environ.get("HANDL_SMTP_PASSWORD", "")
             from_addr = os.environ.get("HANDL_SMTP_FROM", "onboarding@resend.dev")
@@ -4126,13 +4181,20 @@ refreshSessionState().then(() => {
                         method="POST",
                     )
                     with urlrequest.urlopen(req, timeout=15) as resp:
+                        raw = resp.read().decode("utf-8", errors="replace")
                         if resp.status in (200, 201):
+                            provider_id = ""
+                            try:
+                                provider_id = (json.loads(raw) or {}).get("id") or ""
+                            except Exception:
+                                provider_id = ""
                             runtime.queue._log(tenant, to_email, "OUTREACH_SENT")
-                            return "email"
+                            return {"ok": True, "provider": "resend", "provider_id": provider_id, "error": ""}
+                        return {"ok": False, "provider": "resend", "provider_id": "", "error": f"http_{resp.status}"}
                 except (OSError, URLError, ValueError) as exc:
                     runtime.queue._log(tenant, to_email, f"OUTREACH_FAIL:{type(exc).__name__}")
-                    return "failed"
-            return "failed"
+                    return {"ok": False, "provider": "resend", "provider_id": "", "error": type(exc).__name__}
+            return {"ok": False, "provider": "none", "provider_id": "", "error": "no_provider_configured"}
 
         def _deliver_verify_code(self, email: str, code: str) -> str:
             """Send the code by SMTP when configured; otherwise leave it for the owner."""
@@ -4731,7 +4793,20 @@ loadTenants();
             if self.path == "/audit":
                 log = runtime.queue.list_audit(tenant, limit=200)
                 agent_actions = runtime.agents.list_actions(tenant, limit=100)
+                authority_rows = runtime.authority.list_audit(tenant, limit=100)
                 merged = log + [{**a, "item_id": a.get("agent_id", ""), "action": f"AGENT_{a.get('action', '')}", "category": "agent"} for a in agent_actions]
+                merged += [{
+                    "timestamp": a.get("ts", ""),
+                    "tenant_id": a.get("tenant_id", tenant),
+                    "item_id": a.get("agent_id", ""),
+                    "action": f"AUTH_{a.get('action','').upper()}",
+                    "category": "authority",
+                    "authority_state": a.get("authority_state"),
+                    "reversible": a.get("reversible"),
+                    "reversibility": a.get("reversibility"),
+                    "audit_id": a.get("audit_id"),
+                    "detail": a.get("detail"),
+                } for a in authority_rows]
                 merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
                 categories = {}
                 for e in merged:
@@ -4741,6 +4816,7 @@ loadTenants();
                     "log": merged[:200],
                     "categories": categories,
                     "count": len(merged),
+                    "authority_chain": runtime.authority.verify_audit_chain(tenant),
                 })
                 return
             if self.path == "/agents":
@@ -4755,14 +4831,178 @@ loadTenants();
                 self._send_json(200, {"actions": runtime.agents.list_actions(tenant, limit=50)})
                 return
             if self.path == "/account/scope":
-                self._send_json(200, {
+                agent_id = (parse_qs(urlparse(self.path).query).get("agent_id") or [""])[0].strip()
+                payload = {
                     "scope": runtime.kill_switch.get_agent_scope(tenant),
                     "valid_scopes": list(VALID_AGENT_SCOPES),
                     "default": DEFAULT_AGENT_SCOPE,
-                })
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                }
+                if agent_id:
+                    payload["agent_id"] = agent_id
+                    payload["capabilities"] = runtime.authority.get_scopes(tenant, agent_id)
+                    payload["frozen"] = runtime.authority.is_frozen(tenant, agent_id)
+                    payload["rung"] = runtime.authority.get_rung(tenant, agent_id)
+                self._send_json(200, payload)
                 return
             if self.path == "/account/credits":
                 self._send_json(200, runtime.kill_switch.credit_summary(tenant))
+                return
+            if self.path == "/authority/scopes":
+                if not self._require_role("owner", "manager"):
+                    return
+                agent_id = (parse_qs(urlparse(self.path).query).get("agent_id") or [""])[0].strip()
+                agents = {}
+                for a in runtime.agents.list_agents(tenant):
+                    aid = a.get("id") or a.get("agent_id") or ""
+                    if not aid:
+                        continue
+                    if agent_id and aid != agent_id:
+                        continue
+                    agents[aid] = {
+                        "agent_id": aid,
+                        "capabilities": runtime.authority.get_scopes(tenant, aid),
+                        "frozen": runtime.authority.is_frozen(tenant, aid),
+                        "rung": runtime.authority.get_rung(tenant, aid),
+                    }
+                self._send_json(200, {
+                    "agents": agents,
+                    "grantable_capabilities": list(GRANTABLE_CAPABILITIES),
+                    "valid_capabilities": list(VALID_CAPABILITIES),
+                    "send_caps": ["send_policy", "send_exception"],
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                })
+                return
+            if self.path == "/authority/policy":
+                if not self._require_role("owner", "manager"):
+                    return
+                self._send_json(200, {
+                    "config": runtime.authority.get_policy_config(tenant),
+                    "defaults": dict(DEFAULT_POLICY),
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                })
+                return
+            if self.path == "/authority/audit":
+                if not self._require_role("owner", "manager"):
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                limit = int((qs.get("limit") or ["200"])[0] or 200)
+                rows = runtime.authority.list_audit(tenant, limit=limit)
+                chain = runtime.authority.verify_audit_chain(tenant)
+                self._send_json(200, {"log": rows, "chain": chain, "count": len(rows)})
+                return
+            if self.path == "/authority/movement":
+                if not self._require_role("owner", "manager"):
+                    return
+                # Minimal movement surface: recent authority audit rows with state tags.
+                rows = runtime.authority.list_audit(tenant, limit=100)
+                items = []
+                for r in rows:
+                    items.append({
+                        "id": r.get("audit_id"),
+                        "ts": r.get("ts"),
+                        "agent_id": r.get("agent_id"),
+                        "action": r.get("action"),
+                        "authority_state": r.get("authority_state"),
+                        "reversible": r.get("reversible"),
+                        "reversibility": r.get("reversibility"),
+                        "detail": r.get("detail"),
+                        "policy_clause": r.get("policy_clause"),
+                    })
+                self._send_json(200, {"items": items, "count": len(items)})
+                return
+            if self.path == "/authority/freeze":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                agent_id = (data.get("agent_id") or "").strip()
+                frozen = bool(data.get("frozen"))
+                reason = (data.get("reason") or "").strip()
+                if not agent_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "agent_id is required."})
+                    return
+                rec = runtime.authority.set_freeze(tenant, agent_id, frozen=frozen, actor=tenant, reason=reason)
+                runtime.queue._log(tenant, agent_id, "AGENT_FROZEN" if frozen else "AGENT_UNFROZEN")
+                self._send_json(200, rec)
+                return
+            if self.path == "/authority/policy":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                try:
+                    cfg = runtime.authority.set_policy_config(tenant, data.get("config") or data, actor=tenant)
+                except (ValueError, TypeError) as exc:
+                    self._send_json(400, {"error": "invalid_policy_config", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, "policy", "AUTH_POLICY_CONFIG_SET")
+                self._send_json(200, {"config": cfg, "send_authority_enabled": SEND_AUTHORITY_ENABLED})
+                return
+            if self.path == "/authority/rung/raise":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                agent_id = (data.get("agent_id") or "").strip()
+                rung = (data.get("rung") or "draft_only").strip()
+                reason = (data.get("reason") or "").strip()
+                if not agent_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "agent_id is required."})
+                    return
+                try:
+                    rec = runtime.authority.raise_rung(tenant, agent_id, rung=rung, actor=tenant, reason=reason)
+                except ValueError as exc:
+                    self._send_json(400, {"error": "rung_denied", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, agent_id, f"RUNG_RAISED:{rung}")
+                self._send_json(200, {**rec, "send_authority_enabled": SEND_AUTHORITY_ENABLED})
+                return
+            if self.path == "/authority/template/approve":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                template_id = (data.get("template_id") or data.get("task_type") or "").strip()
+                task_type = (data.get("task_type") or template_id).strip()
+                draft_text = data.get("draft_text") or ""
+                if not template_id or not draft_text:
+                    self._send_json(400, {"error": "invalid_request", "message": "template_id (or task_type) and draft_text are required."})
+                    return
+                rec = runtime.authority.approve_template_pin(tenant, template_id, task_type, draft_text, actor=tenant)
+                runtime.queue._log(tenant, template_id, "TEMPLATE_PIN_APPROVED")
+                self._send_json(200, rec)
+                return
+            if self.path == "/authority/template/revoke":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                template_id = (data.get("template_id") or "").strip()
+                reason = (data.get("reason") or "revoked").strip()
+                if not template_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "template_id is required."})
+                    return
+                count = runtime.authority.revoke_template_pins(tenant, template_id, actor=tenant, reason=reason)
+                runtime.queue._log(tenant, template_id, f"TEMPLATE_PIN_REVOKED:{count}")
+                self._send_json(200, {"template_id": template_id, "revoked": count})
+                return
+            if self.path == "/authority/complaint":
+                # Concrete complaint signal (hard bounce/spam complaint/bad send mark). Owner/manager can mark.
+                if not self._require_role("owner", "manager"):
+                    return
+                data = self._read_json()
+                agent_id = (data.get("agent_id") or "closer").strip() or "closer"
+                signal = (data.get("signal") or "").strip().lower()
+                item_id = (data.get("item_id") or "").strip()
+                detail = (data.get("detail") or "").strip()
+                if signal not in COMPLAINT_SIGNALS:
+                    self._send_json(400, {"error": "invalid_signal", "message": f"signal must be one of: {sorted(COMPLAINT_SIGNALS)}"})
+                    return
+                try:
+                    rec = runtime.authority.record_complaint_signal(
+                        tenant_id=tenant, agent_id=agent_id, signal=signal, actor=tenant, item_id=item_id, detail=detail,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_request", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, item_id or agent_id, f"COMPLAINT_SIGNAL:{signal}")
+                self._send_json(200, {"ok": True, "demotion": rec, "signal": signal})
                 return
             if self.path == "/account/flags":
                 self._send_json(200, {
@@ -5896,6 +6136,12 @@ loadTenants();
             ):
                 if not self._require_role("owner", "manager"):
                     return
+            elif _path in ("/authority/freeze", "/authority/policy", "/authority/rung/raise", "/authority/template/approve", "/authority/template/revoke"):
+                if not self._require_role("owner"):
+                    return
+            elif _path == "/authority/complaint":
+                if not self._require_role("owner", "manager"):
+                    return
 
             if self.path == "/helper/ask":
                 data = self._read_json()
@@ -6522,6 +6768,7 @@ loadTenants();
                 return
 
             if self.path.startswith("/queue/") and self.path.endswith("/send"):
+                # Policy-gated send (Step 1: send authority OFF). No silent fallback to send.
                 item_id = self.path.split("/")[2]
                 data = self._read_json() if self.headers.get("Content-Length") else {}
                 to_email = (data.get("to_email") or "").strip()
@@ -6530,16 +6777,92 @@ loadTenants();
                 except KeyError:
                     self._send_json(404, {"error": "not_found", "message": "Draft not found."})
                     return
+                # Caller may supply template_id; default to task_type (templates-only rung).
+                template_id = (data.get("template_id") or item.task_type or "").strip()
                 to_email = to_email or (item.to_email or "").strip()
-                if not to_email or "@" not in to_email:
-                    self._send_json(400, {"error": "missing_recipient", "message": "Add a recipient email before sending."})
+                opportunity = self._find_deal(tenant, item.opportunity_id)
+                agent_id = (data.get("agent_id") or "closer").strip() or "closer"
+                item_payload = {
+                    "id": item.id,
+                    "task_type": item.task_type,
+                    "draft_text": item.draft_text,
+                    "to_email": to_email,
+                    "opportunity_id": item.opportunity_id,
+                    "template_id": template_id,
+                    "channel": "email",
+                    "status": item.status,
+                }
+                # SEND-TIME policy evaluation (TOCTOU: re-evaluates contact/opportunity/template/caps now).
+                decision = runtime.authority.evaluate_send_policy(
+                    tenant_id=tenant, agent_id=agent_id, item=item_payload, opportunity=opportunity,
+                )
+                if not decision.allowed:
+                    runtime.authority.note_send_blocked(
+                        tenant_id=tenant, agent_id=agent_id, item=item_payload, decision=decision, actor=tenant,
+                    )
+                    status = 400 if "recipient_missing" in decision.failed_clauses else 409
+                    self._send_json(status, {
+                        "error": "send_blocked_by_policy",
+                        "message": "Send blocked by policy. Draft remains in needs-you state; no message was sent.",
+                        "authority_state": decision.authority_state,
+                        "reason": decision.reason,
+                        "failed_clauses": decision.failed_clauses,
+                        "matched_clauses": decision.matched_clauses,
+                        "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                    })
                     return
+
+                # Defense in depth: even if a future config bug returns allowed, Step 1 hard gate.
+                if not SEND_AUTHORITY_ENABLED:
+                    decision.failed_clauses.append("send_authority_disabled")
+                    runtime.authority.note_send_blocked(
+                        tenant_id=tenant, agent_id=agent_id, item=item_payload, decision=decision, actor=tenant,
+                    )
+                    self._send_json(409, {
+                        "error": "send_authority_disabled",
+                        "message": "Send authority is disabled. No message was sent.",
+                        "authority_state": AUTH_GATED,
+                    })
+                    return
+
+                # Reserve caps at send time (persisted). Unknown state => fail closed.
+                caps_ok, cap_failures, cap_snapshot = runtime.authority.check_and_reserve_send_caps(tenant, agent_id)
+                if not caps_ok:
+                    cap_decision = decision
+                    cap_decision.allowed = False
+                    cap_decision.failed_clauses = cap_failures
+                    cap_decision.authority_state = AUTH_GATED
+                    cap_decision.reason = cap_failures[0] if cap_failures else "cap_denied"
+                    runtime.authority.note_send_blocked(
+                        tenant_id=tenant, agent_id=agent_id, item=item_payload, decision=cap_decision, actor=tenant,
+                    )
+                    self._send_json(409, {
+                        "error": "send_blocked_by_caps",
+                        "message": "Send blocked by caps. No message was sent.",
+                        "authority_state": AUTH_GATED,
+                        "failed_clauses": cap_failures,
+                    })
+                    return
+
+                # Handoff: mark started (reversible until provider accepts).
+                handoff_audit = runtime.authority.record_send_handoff_started(
+                    tenant_id=tenant, agent_id=agent_id, item=item_payload, decision=decision, actor=tenant,
+                )
                 sent = self._send_outreach(tenant, to_email, item.draft_text)
-                if sent != "email":
+                if not sent.get("ok"):
+                    runtime.authority.record_send_provider_failure(
+                        tenant_id=tenant, agent_id=agent_id, item_id=item.id, to_email=to_email,
+                        error=sent.get("error") or "send_failed", actor=tenant,
+                    )
                     self._send_json(502, {"error": "send_failed", "message": "Could not deliver this message. Try again or open it in Mail."})
                     return
+                # Provider accepted => NOT reversible after handoff.
                 item = runtime.queue.mark_sent(tenant, item_id, to_email)
-                self._send_json(200, {"id": item.id, "status": item.status, "to_email": item.to_email})
+                runtime.authority.record_send_handed_off(
+                    tenant_id=tenant, agent_id=agent_id, item_id=item.id, to_email=item.to_email,
+                    provider=sent.get("provider") or "resend", provider_id=sent.get("provider_id") or "", actor=tenant,
+                )
+                self._send_json(200, {"id": item.id, "status": item.status, "to_email": item.to_email, "authority_state": "auto", "reversible": False})
                 return
 
             if self.path == "/queue/approve_all":
@@ -6576,8 +6899,18 @@ loadTenants();
                 item_id = self.path.split("/")[2]
                 data = self._read_json()
                 try:
+                    existing = runtime.queue._get(tenant, item_id)
+                except KeyError:
+                    existing = None
+                try:
                     item = runtime.queue.update_draft(tenant, item_id, data.get("draft_text") or "")
-                    self._send_json(200, {"id": item.id, "status": item.status, "draft_text": item.draft_text})
+                    # Template edit invalidates pinned approval until re-approved (Step 1).
+                    template_id = (item.task_type or (existing.task_type if existing else "") or "").strip()
+                    if template_id:
+                        runtime.authority.revoke_template_pins(
+                            tenant, template_id, actor=tenant, reason="draft_edited_reapproval_required",
+                        )
+                    self._send_json(200, {"id": item.id, "status": item.status, "draft_text": item.draft_text, "template_pin_invalidated": bool(template_id)})
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
                 except ValueError as exc:
@@ -6586,15 +6919,151 @@ loadTenants();
 
             if self.path == "/account/scope":
                 data = self._read_json()
+                # New: per-agent capability grant/revoke (owner-gated, audited). Send caps not grantable.
+                if data.get("agent_id") or data.get("capability"):
+                    if not self._require_role("owner"):
+                        return
+                    agent_id = (data.get("agent_id") or "").strip()
+                    capability = (data.get("capability") or "").strip()
+                    op = (data.get("op") or "grant").strip().lower()
+                    if not agent_id or not capability:
+                        self._send_json(400, {"error": "invalid_request", "message": "agent_id and capability are required."})
+                        return
+                    try:
+                        if op == "revoke":
+                            result = runtime.authority.revoke_scope(tenant, agent_id, capability, actor=tenant)
+                        else:
+                            result = runtime.authority.grant_scope(tenant, agent_id, capability, actor=tenant)
+                        # Keep legacy visible scope label in sync for existing UI.
+                        caps = set(result.get("scopes") or [])
+                        legacy = "draft"
+                        if "crm_write" in caps or "enroll_sequence" in caps or "spend" in caps:
+                            legacy = "write-with-approve"
+                        if "draft" in caps and len(caps) == 1:
+                            legacy = "draft"
+                        runtime.kill_switch.set_agent_scope(tenant, legacy if legacy in VALID_AGENT_SCOPES else "draft")
+                        runtime.queue._log(tenant, agent_id, f"SCOPE_{op.upper()}:{capability}")
+                        self._send_json(200, {
+                            "agent_id": agent_id,
+                            "scopes": result.get("scopes", []),
+                            "scope": runtime.kill_switch.get_agent_scope(tenant),
+                            "grantable_capabilities": list(GRANTABLE_CAPABILITIES),
+                            "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                        })
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                    return
+                # Legacy path: coarse scope string (kept for backward compat).
+                if not self._require_role("owner", "manager"):
+                    return
                 scope = (data.get("scope") or "").strip()
                 try:
                     saved = runtime.kill_switch.set_agent_scope(tenant, scope)
                     runtime.queue._log(tenant, "scope", f"AGENT_SCOPE_SET:{saved}")
-                    self._send_json(200, {"scope": saved, "valid_scopes": list(VALID_AGENT_SCOPES)})
+                    runtime.authority.append_audit(
+                        tenant_id=tenant, agent_id="", action="legacy_scope_set", authority_state=AUTH_GATED,
+                        policy_clause="owner_gated_legacy_scope",
+                        before={}, after={"scope": saved}, reversibility="reversible", reversible=True,
+                        actor=tenant, detail=f"Legacy scope set to {saved}",
+                    )
+                    self._send_json(200, {"scope": saved, "valid_scopes": list(VALID_AGENT_SCOPES), "send_authority_enabled": SEND_AUTHORITY_ENABLED})
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
 
+            if self.path == "/authority/freeze":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                agent_id = (data.get("agent_id") or "").strip()
+                frozen = bool(data.get("frozen"))
+                reason = (data.get("reason") or "").strip()
+                if not agent_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "agent_id is required."})
+                    return
+                rec = runtime.authority.set_freeze(tenant, agent_id, frozen=frozen, actor=tenant, reason=reason)
+                runtime.queue._log(tenant, agent_id, "AGENT_FROZEN" if frozen else "AGENT_UNFROZEN")
+                self._send_json(200, rec)
+                return
+            if self.path == "/authority/policy":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                try:
+                    cfg = runtime.authority.set_policy_config(tenant, data.get("config") or data, actor=tenant)
+                except (ValueError, TypeError) as exc:
+                    self._send_json(400, {"error": "invalid_policy_config", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, "policy", "AUTH_POLICY_CONFIG_SET")
+                self._send_json(200, {"config": cfg, "send_authority_enabled": SEND_AUTHORITY_ENABLED})
+                return
+            if self.path == "/authority/rung/raise":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                agent_id = (data.get("agent_id") or "").strip()
+                rung = (data.get("rung") or "draft_only").strip()
+                reason = (data.get("reason") or "").strip()
+                if not agent_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "agent_id is required."})
+                    return
+                try:
+                    rec = runtime.authority.raise_rung(tenant, agent_id, rung=rung, actor=tenant, reason=reason)
+                except ValueError as exc:
+                    self._send_json(400, {"error": "rung_denied", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, agent_id, f"RUNG_RAISED:{rung}")
+                self._send_json(200, {**rec, "send_authority_enabled": SEND_AUTHORITY_ENABLED})
+                return
+            if self.path == "/authority/template/approve":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                template_id = (data.get("template_id") or data.get("task_type") or "").strip()
+                task_type = (data.get("task_type") or template_id).strip()
+                draft_text = data.get("draft_text") or ""
+                if not template_id or not draft_text:
+                    self._send_json(400, {"error": "invalid_request", "message": "template_id (or task_type) and draft_text are required."})
+                    return
+                rec = runtime.authority.approve_template_pin(tenant, template_id, task_type, draft_text, actor=tenant)
+                runtime.queue._log(tenant, template_id, "TEMPLATE_PIN_APPROVED")
+                self._send_json(200, rec)
+                return
+            if self.path == "/authority/template/revoke":
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                template_id = (data.get("template_id") or "").strip()
+                reason = (data.get("reason") or "revoked").strip()
+                if not template_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "template_id is required."})
+                    return
+                count = runtime.authority.revoke_template_pins(tenant, template_id, actor=tenant, reason=reason)
+                runtime.queue._log(tenant, template_id, f"TEMPLATE_PIN_REVOKED:{count}")
+                self._send_json(200, {"template_id": template_id, "revoked": count})
+                return
+            if self.path == "/authority/complaint":
+                # Concrete complaint signal (hard bounce/spam complaint/bad send mark). Owner/manager can mark.
+                if not self._require_role("owner", "manager"):
+                    return
+                data = self._read_json()
+                agent_id = (data.get("agent_id") or "closer").strip() or "closer"
+                signal = (data.get("signal") or "").strip().lower()
+                item_id = (data.get("item_id") or "").strip()
+                detail = (data.get("detail") or "").strip()
+                if signal not in COMPLAINT_SIGNALS:
+                    self._send_json(400, {"error": "invalid_signal", "message": f"signal must be one of: {sorted(COMPLAINT_SIGNALS)}"})
+                    return
+                try:
+                    rec = runtime.authority.record_complaint_signal(
+                        tenant_id=tenant, agent_id=agent_id, signal=signal, actor=tenant, item_id=item_id, detail=detail,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_request", "message": str(exc)})
+                    return
+                runtime.queue._log(tenant, item_id or agent_id, f"COMPLAINT_SIGNAL:{signal}")
+                self._send_json(200, {"ok": True, "demotion": rec, "signal": signal})
+                return
             if self.path == "/account/flags":
                 if not self._require_role("owner"):
                     return

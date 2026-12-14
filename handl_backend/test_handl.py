@@ -586,7 +586,9 @@ class TestAuthFlows(HttpTestBase):
             {},
             headers={"Cookie": cookie},
         )
-        self.assertIn(code, (400, 502))
+        # Step 1: send authority is OFF; policy blocks before provider. Missing recipient also blocked.
+        self.assertIn(code, (400, 409, 502))
+        self.assertIn(body.get("error", ""), ("send_blocked_by_policy", "send_authority_disabled", "missing_recipient", "send_failed"))
 
     def test_optional_integration_api_key(self) -> None:
         cookie = self._login_fresh("keyuser@example.com")
@@ -1268,6 +1270,189 @@ class TestBrowseModeLockedUx(HttpTestBase):
         self.assertIn(code, (401, 402, 403))
 
 
+class TestAuthorityLayer(HttpTestBase):
+    def _seed_authed(self, email="owner@example.com"):
+        # admin-grant so we have an active tenant, then login session
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro", "seats": 3},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        code, res = self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        # if already exists, fine
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        return cookie, email
+
+    def _seed_queue_item_with_contact(self, tenant, to_email="lead@example.com", opp="OPP-001"):
+        # store pipeline so opportunity is a known CRM contact on that opportunity
+        self.runtime.store_pipeline(
+            tenant,
+            "Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases,Email\n"
+            f"{opp},Alex Rivera,Stage 4,18,,0,{to_email}\n",
+            [{"opportunity_id": opp, "name": "Alex Rivera", "stage": "Stage 4", "days_in_stage": 18, "reasons": ["stalled"], "email": to_email}],
+            {"total_opportunities": 1, "do_first_count": 1},
+        )
+        draft = self.runtime.model.generate_draft("stage4_followup", {"customer_name": "Alex"}, "en")
+        item = self.runtime.queue.enqueue(tenant, opp, "stage4_followup", draft, to_email=to_email)
+        # approve (disclaimer present) so it's in realistic state
+        try:
+            item = self.runtime.queue.approve(tenant, item.id)
+        except Exception:
+            pass
+        return item
+
+    def test_scope_grant_audited_and_owner_gated(self):
+        cookie, tenant = self._seed_authed("scopeowner@example.com")
+        # grant a non-send capability
+        code, res, _ = self.request("/account/scope", {"agent_id": "closer", "capability": "crm_write", "op": "grant"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("crm_write", res.get("scopes", []))
+        # audit has scope grant
+        audit = self.runtime.authority.list_audit(tenant, limit=50)
+        actions = [a["action"] for a in audit]
+        self.assertIn("scope_grant", actions)
+        grant = next(a for a in audit if a["action"] == "scope_grant")
+        self.assertEqual(grant["actor"], tenant)
+        self.assertEqual(grant["after"]["granted"], "crm_write")
+        # send caps not grantable
+        code, body = self.request_error("/account/scope", {"agent_id": "closer", "capability": "send_policy", "op": "grant"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 400)
+        self.assertIn("capability_not_grantable", body.get("error", ""))
+
+    def test_template_hash_pin_invalidation(self):
+        cookie, tenant = self._seed_authed("pin@example.com")
+        item = self._seed_queue_item_with_contact(tenant, to_email="lead@example.com", opp="OPP-001")
+        # approve pin for current draft
+        code, res, _ = self.request("/authority/template/approve", {
+            "template_id": item.task_type, "task_type": item.task_type, "draft_text": item.draft_text,
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        ok, h = self.runtime.authority.is_template_pin_valid(tenant, item.task_type, item.task_type, item.draft_text)
+        self.assertTrue(ok)
+        # edit draft text => hash changes => pin invalid
+        edited = item.draft_text + " edited"
+        ok2, h2 = self.runtime.authority.is_template_pin_valid(tenant, item.task_type, item.task_type, edited)
+        self.assertFalse(ok2)
+        self.assertNotEqual(h, h2)
+        # revoke also invalidates
+        code, res, _ = self.request("/authority/template/approve", {
+            "template_id": "t2", "task_type": "followup_touch", "draft_text": "hello",
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(self.runtime.authority.is_template_pin_valid(tenant, "t2", "followup_touch", "hello")[0])
+        code, res, _ = self.request("/authority/template/revoke", {"template_id": "t2", "reason": "edited"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(self.runtime.authority.is_template_pin_valid(tenant, "t2", "followup_touch", "hello")[0])
+
+    def test_send_time_re_evaluation_blocks_stale_contact(self):
+        cookie, tenant = self._seed_authed("toctou@example.com")
+        item = self._seed_queue_item_with_contact(tenant, to_email="lead@example.com", opp="OPP-TOC")
+        # approve template pin so template clause would pass if evaluated alone
+        self.request("/authority/template/approve", {
+            "template_id": item.task_type, "task_type": item.task_type, "draft_text": item.draft_text,
+        }, headers={"Cookie": cookie})
+        # Change opportunity contact AFTER draft/pin (TOCTOU) - recipient no longer matches CRM contact
+        self.runtime.store_pipeline(
+            tenant,
+            "Opportunity ID,Opportunity Name,Stage,Days in Stage,Track C,Open Cases,Email\n"
+            "OPP-TOC,Alex Rivera,Stage 4,18,,0,other@example.com\n",
+            [{"opportunity_id": "OPP-TOC", "name": "Alex Rivera", "stage": "Stage 4", "days_in_stage": 18, "reasons": ["stalled"], "email": "other@example.com"}],
+            {"total_opportunities": 1, "do_first_count": 1},
+        )
+        code, body = self.request_error("/queue/" + item.id + "/send", {"to_email": "lead@example.com"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 409)
+        self.assertEqual(body.get("error"), "send_blocked_by_policy")
+        self.assertIn("recipient_not_known_contact_on_opportunity", body.get("failed_clauses", []))
+        # no silent send - item not SENT
+        refreshed = self.runtime.queue._get(tenant, item.id)
+        self.assertNotEqual(refreshed.status, "SENT")
+        # audit recorded block + demotion
+        audit = self.runtime.authority.list_audit(tenant, limit=50)
+        actions = [a["action"] for a in audit]
+        self.assertIn("send_blocked", actions)
+        self.assertIn("rung_demoted", actions)
+
+    def test_persisted_caps_survive_restart_and_fail_closed(self):
+        cookie, tenant = self._seed_authed("caps@example.com")
+        # configure tiny caps
+        code, res, _ = self.request("/authority/policy", {"config": {
+            "tenant_send_per_hour": 1, "tenant_send_per_day": 1, "agent_send_per_hour": 1, "agent_send_per_day": 1
+        }}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        # simulate a restart by creating a new AuthorityStore on same db
+        from authority import AuthorityStore
+        a2 = AuthorityStore(db_path=self.runtime.db_path)
+        cfg = a2.get_policy_config(tenant)
+        self.assertEqual(cfg["tenant_send_per_day"], 1)
+        # reserve one send -> consumes persisted cap
+        ok, failures, snap = a2.check_and_reserve_send_caps(tenant, "closer")
+        self.assertTrue(ok)
+        # new store sees consumed cap (survived "restart")
+        a3 = AuthorityStore(db_path=self.runtime.db_path)
+        ok2, failures2, _ = a3.check_and_reserve_send_caps(tenant, "closer")
+        self.assertFalse(ok2)
+        self.assertTrue(any("cap_exceeded" in f for f in failures2))
+        # config audit exists
+        audit = a3.list_audit(tenant, limit=50)
+        self.assertTrue(any(a["action"] == "policy_config_set" for a in audit))
+
+    def test_audit_hash_chain_append_only(self):
+        cookie, tenant = self._seed_authed("chain@example.com")
+        # generate some audited events
+        self.request("/authority/policy", {"config": {"agent_send_per_day": 7}}, headers={"Cookie": cookie})
+        self.request("/account/scope", {"agent_id": "closer", "capability": "crm_write", "op": "grant"}, headers={"Cookie": cookie})
+        chain = self.runtime.authority.verify_audit_chain(tenant)
+        self.assertTrue(chain["ok"])
+        self.assertGreaterEqual(chain["count"], 2)
+        # tamper attempt: direct DB update should break chain verification
+        conn = self.runtime.authority._conn
+        conn.execute("UPDATE authority_audit SET detail = 'tampered' WHERE tenant_id = ? AND seq = (SELECT MIN(seq) FROM authority_audit WHERE tenant_id = ?)", (tenant, tenant))
+        conn.commit()
+        broken = self.runtime.authority.verify_audit_chain(tenant)
+        self.assertFalse(broken["ok"])
+
+    def test_complaint_signal_demotes(self):
+        cookie, tenant = self._seed_authed("complaint@example.com")
+        # raise would be blocked in step 1 anyway; set rung directly via store for setup
+        # demote on complaint
+        code, res, _ = self.request("/authority/complaint", {"agent_id": "closer", "signal": "hard_bounce", "item_id": "q1", "detail": "550"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["demotion"]["rung"], "draft_only")
+        self.assertEqual(self.runtime.authority.get_rung(tenant, "closer"), "draft_only")
+        audit = self.runtime.authority.list_audit(tenant, limit=20)
+        self.assertTrue(any(a["action"] == "complaint_signal" for a in audit))
+        self.assertTrue(any(a["action"] == "rung_demoted" for a in audit))
+        # invalid signal rejected
+        code, body = self.request_error("/authority/complaint", {"agent_id": "closer", "signal": "vibes"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 400)
+
+    def test_reversibility_flag_correctness(self):
+        # handed-off record must be non-reversible; provider failure must be reversible
+        tenant = "rev@example.com"
+        self.runtime.kill_switch.set_status(tenant, True, "pro", "active")
+        # provider failure case
+        self.runtime.authority.record_send_provider_failure(
+            tenant_id=tenant, agent_id="closer", item_id="i1", to_email="a@b.com", error="timeout", actor=tenant,
+        )
+        audit = self.runtime.authority.list_audit(tenant, limit=10)
+        fail = next(a for a in audit if a["action"] == "send_provider_failed")
+        self.assertTrue(fail["reversible"])
+        self.assertEqual(fail["reversibility"], "before_provider_handoff")
+        # handed off case
+        self.runtime.authority.record_send_handed_off(
+            tenant_id=tenant, agent_id="closer", item_id="i2", to_email="a@b.com",
+            provider="resend", provider_id="msg_123", actor=tenant,
+        )
+        audit = self.runtime.authority.list_audit(tenant, limit=10)
+        sent = next(a for a in audit if a["action"] == "send_handed_off")
+        self.assertFalse(sent["reversible"])
+        self.assertEqual(sent["reversibility"], "handed_off")
+
+    def test_send_authority_disabled_flag_off(self):
+        # global step-1 gate
+        from authority import SEND_AUTHORITY_ENABLED
+        self.assertFalse(SEND_AUTHORITY_ENABLED)
+
+
 class TestRelayStage4Answers(unittest.TestCase):
     def test_stage4_question_reports_pipeline_not_approval_queue_only(self) -> None:
         from server import relay_rule_answer
@@ -1645,7 +1830,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v1.25.1", html)
+        self.assertIn("v1.26.0", html)
 
 
 
@@ -2397,10 +2582,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_1_25_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "1.25.1")
+        self.assertEqual(res["version"], "1.26.0")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v1.25.1", html)
+        self.assertIn("v1.26.0", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2511,7 +2696,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "1.25.1")
+        self.assertEqual(m["whats_new"]["version"], "1.26.0")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2633,7 +2818,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "1.25.1")
+        self.assertEqual(wn["version"], "1.26.0")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
