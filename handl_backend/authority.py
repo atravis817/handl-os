@@ -166,6 +166,39 @@ class AuthorityStore:
         # success but before the audit flip. Conservative: only mark handed_off when a
         # matching SENT queue row exists for the same item.
         self._reconcile_handoff_rows()
+        # Flag-cycle footgun (HSEC): if send authority is ever turned off, sweep live
+        # send_policy/send_exception grants so re-enable requires an owner re-grant.
+        self._sweep_send_scopes_if_disabled()
+
+    def _sweep_send_scopes_if_disabled(self) -> None:
+        """Remove send capability grants while SEND_AUTHORITY_ENABLED is False.
+
+        agent_scopes rows survive a flag flip. Without this sweep, disabling send
+        authority for an incident and later re-enabling it would silently re-arm
+        previously granted send_policy scopes. Sweep makes re-enable deliberate.
+        """
+        if SEND_AUTHORITY_ENABLED:
+            return
+        rows = self._conn.execute(
+            "SELECT tenant_id, agent_id, capability FROM agent_scopes WHERE capability IN (?, ?)",
+            (CAP_SEND_POLICY, CAP_SEND_EXCEPTION),
+        ).fetchall()
+        if not rows:
+            return
+        for tenant_id, agent_id, capability in rows:
+            before = {"agent_id": agent_id, "scopes": sorted(set(self.get_scopes(tenant_id, agent_id)))}
+            self._conn.execute(
+                "DELETE FROM agent_scopes WHERE tenant_id = ? AND agent_id = ? AND capability = ?",
+                (tenant_id, agent_id, capability),
+            )
+            self._conn.commit()
+            self.append_audit(
+                tenant_id=tenant_id, agent_id=agent_id, action="scope_revoke", authority_state=AUTH_GATED,
+                policy_clause="flag_off_send_scope_sweep",
+                before=before, after={"agent_id": agent_id, "revoked": capability, "reason": "send_authority_disabled"},
+                reversibility="reversible", reversible=True, actor="system",
+                detail=f"Swept {capability} on boot because SEND_AUTHORITY_ENABLED is False",
+            )
 
     def _init_schema(self) -> None:
         c = self._conn

@@ -1322,6 +1322,33 @@ class TestAuthorityLayer(HttpTestBase):
         self.assertEqual(code, 400)
         self.assertIn("dual_send_grant_forbidden", body.get("error", ""))
 
+    def test_flag_off_sweeps_send_scopes_on_boot(self) -> None:
+        """HSEC flag-cycle footgun: disabling send authority sweeps send grants."""
+        import authority as authority_mod
+        from authority import AuthorityStore, CAP_SEND_POLICY, CAP_SEND_EXCEPTION
+        import os as _os
+        db = _os.path.join(self._tmp, "sweep.db")
+        store = AuthorityStore(db_path=db)
+        store.grant_scope("t@example.com", "closer", CAP_SEND_POLICY, actor="t@example.com")
+        self.assertIn(CAP_SEND_POLICY, store.get_scopes("t@example.com", "closer"))
+        # Simulate flag-off boot on the same DB.
+        original = authority_mod.SEND_AUTHORITY_ENABLED
+        try:
+            authority_mod.SEND_AUTHORITY_ENABLED = False
+            authority_mod.GRANTABLE_CAPABILITIES = authority_mod.BASE_GRANTABLE_CAPABILITIES
+            AuthorityStore(db_path=db)
+        finally:
+            authority_mod.SEND_AUTHORITY_ENABLED = original
+            authority_mod.GRANTABLE_CAPABILITIES = authority_mod.BASE_GRANTABLE_CAPABILITIES + (
+                (authority_mod.CAP_SEND_POLICY, authority_mod.CAP_SEND_EXCEPTION) if original else ()
+            )
+        store2 = AuthorityStore(db_path=db)
+        self.assertNotIn(CAP_SEND_POLICY, store2.get_scopes("t@example.com", "closer"))
+        self.assertNotIn(CAP_SEND_EXCEPTION, store2.get_scopes("t@example.com", "closer"))
+        audit = store2.list_audit("t@example.com", limit=20)
+        swept = [a for a in audit if a.get("policy_clause") == "flag_off_send_scope_sweep"]
+        self.assertTrue(swept, "sweep must be audited")
+
     def test_template_hash_pin_invalidation(self):
         cookie, tenant = self._seed_authed("pin@example.com")
         item = self._seed_queue_item_with_contact(tenant, to_email="lead@example.com", opp="OPP-001")
