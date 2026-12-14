@@ -2704,7 +2704,7 @@ function pfRender(rec) {
     ? '<p class="empty-state" style="text-align:left;">Missing quote facts: ' + missing + '. Handl never invents prices or system sizes — add the facts and the draft appears.</p>'
     : '<pre style="white-space:pre-wrap;font-size:13px;background:var(--glass);border:1px solid var(--border);border-radius:10px;padding:12px;margin:0;">' + esc(rec.body || '') + '</pre>';
   const attachmentHtml = att
-    ? '<div class="mv-meta"><span class="mv-tag">' + esc(att.filename) + '</span><span class="mv-tag">' + esc(String(att.size || 0)) + ' bytes</span><span class="mv-tag">file attachment · not a share link</span></div>'
+    ? '<div class="mv-meta"><span class="mv-tag">' + esc(att.filename) + '</span><span class="mv-tag">' + (att.content_pending ? 'content pending' : esc(String(att.size || 0)) + ' bytes') + '</span><span class="mv-tag">file attachment · not a share link</span></div>'
     : '<p class="empty-state" style="text-align:left;margin:0;">No proposal PDF attached yet.</p>';
   const sent = (rec.status || '').toUpperCase() === 'SENT';
   const actions = sent
@@ -7699,6 +7699,11 @@ loadTenants();
                             parsed_pdf = parse_proposal_filename(body)
                             if parsed_pdf:
                                 attachment = {"filename": parsed_pdf}
+                        if attachment is None and (filename or "").strip().lower().endswith(".pdf"):
+                            # The intake artifact itself is the proposal PDF —
+                            # keep it as a filename-only record (content pending),
+                            # never silently dropped from the draft.
+                            attachment = {"filename": (filename or "").strip()}
                         pf_payload = {
                             "opportunity_id": opportunity_id,
                             "customer_name": cust,
@@ -7710,6 +7715,11 @@ loadTenants();
                             "task_type": "proposal_followup",
                             "send_mode": "one",
                         }
+                        # Company from intake facts (e.g. "Company: Acme Solar") —
+                        # fills the profile path when it knows no company.
+                        intake_company = (ctx_all.get("company_name") or fields.get("company_name") or "").strip()
+                        if intake_company:
+                            pf_payload["company_name"] = intake_company
                         if isinstance(data.get("company_profile"), dict) and data.get("company_profile"):
                             pf_payload["company_profile"] = data.get("company_profile")
                         if isinstance(data.get("signature"), dict) and data.get("signature"):

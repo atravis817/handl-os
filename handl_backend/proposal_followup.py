@@ -286,19 +286,25 @@ def normalize_recipients(raw: Optional[List[Any]]) -> List[Dict[str, str]]:
     return out
 
 
-def normalize_attachment(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def normalize_attachment(raw: Any) -> Optional[Dict[str, Any]]:
     """The proposal rides as a FILE. Share links are refused.
 
     A filename without bytes is kept as a filename-only record (content pending)
-    so the attachment is present on the draft — never silently dropped.
+    so the attachment is present on the draft — never silently dropped. A bare
+    filename string is such a record; only URL-shaped strings are refused.
     """
     if not raw:
         return None
     if isinstance(raw, str):
-        raise ProposalFollowupError(
-            "share_link_not_allowed",
-            "Attach the proposal PDF as a file, not a share link.",
-        )
+        text = raw.strip()
+        if not text:
+            return None
+        if URL_RE.match(text) or "/" in text or "\\" in text:
+            raise ProposalFollowupError(
+                "share_link_not_allowed",
+                "Attach the proposal PDF as a file, not a share link.",
+            )
+        raw = {"filename": text}
     url = (raw.get("url") or raw.get("link") or raw.get("share_link") or "").strip()
     filename = (raw.get("filename") or raw.get("name") or "").strip()
     if url or URL_RE.match(filename):
@@ -388,10 +394,22 @@ def _warranty_sentence(warranties: List[str]) -> str:
 
 
 def _company_sentence(profile: Dict[str, Any]) -> str:
-    bits: List[str] = []
+    """Blurb from real company facts only. Missing facts are never invented.
+
+    Leads with the company name when known (from the profile or intake facts);
+    without one, the sentence stays a clear generic that claims no unstated facts.
+    """
+    name = (profile.get("company_name") or "").strip()
     years = (profile.get("years_in_business") or "").strip()
     installs = (profile.get("installs") or "").strip()
-    if years and installs:
+    bits: List[str] = []
+    if name and years and installs:
+        bits.append(f"{name} has been in business for {years} years and has completed {installs} installations.")
+    elif name and years:
+        bits.append(f"{name} has been in business for {years} years.")
+    elif name and installs:
+        bits.append(f"{name} has completed {installs} installations.")
+    elif years and installs:
         bits.append(f"We bring {years} years in business and {installs} installations to every project.")
     elif years:
         bits.append(f"We bring {years} years in business to every project.")
@@ -399,11 +417,27 @@ def _company_sentence(profile: Dict[str, Any]) -> str:
         bits.append(f"We have completed {installs} installations.")
     services = (profile.get("services_handled") or "").strip()
     if services:
-        bits.append(f"We handle {services} from start to finish.")
+        if name:
+            bits.append(f"{name} handles {services} from start to finish.")
+        else:
+            bits.append(f"We handle {services} from start to finish.")
     extra = (profile.get("blurb_extra") or "").strip()
     if extra:
         bits.append(extra)
     return " ".join(bits)
+
+
+def _signature_block(sig: Optional[Dict[str, str]], style_sign_off: str = "") -> str:
+    """Playbook signature shape: sign-off / Name / Company / Phone.
+
+    Missing facts get honest bracketed placeholders — the block is never bare
+    and never carries an invented real-looking name, company, or phone.
+    """
+    sign_off = (style_sign_off or "").strip() or "Best regards"
+    name = (sig.get("name") or "").strip() or "[Your name]"
+    company = (sig.get("company") or "").strip() or "[Your company]"
+    phone = (sig.get("phone") or "").strip() or "[Your phone]"
+    return "\n".join([sign_off, name, company, phone])
 
 
 def build_body(
@@ -412,6 +446,7 @@ def build_body(
     quote: Dict[str, str],
     company_profile: Dict[str, Any],
     signature: Optional[Dict[str, str]] = None,
+    attachment: Optional[Dict[str, Any]] = None,
     highlights: str = "",
     next_step: str = "",
     spanish_close: bool = False,
@@ -422,13 +457,24 @@ def build_body(
 
     Every figure here comes from `quote` or `company_profile` — missing facts are
     omitted, never invented. (Callers must gap-check CORE_FACTS first.)
+
+    Honesty guard: the body only claims the proposal is attached when an
+    attachment record actually exists — otherwise the wording says so.
     """
     name = (customer_name or "there").strip() or "there"
     quote = quote or {}
     profile = company_profile or DEFAULT_COMPANY_PROFILE
     sig = signature or {}
 
-    system_clause = f"Your proposal is attached for your {quote['system_size']} system" if quote.get("system_size") else "Your proposal is attached"
+    has_attachment = bool(attachment)
+    if has_attachment and quote.get("system_size"):
+        system_clause = f"Your proposal is attached for your {quote['system_size']} system"
+    elif has_attachment:
+        system_clause = "Your proposal is attached"
+    elif quote.get("system_size"):
+        system_clause = f"Here are your proposal details for your {quote['system_size']} system"
+    else:
+        system_clause = "Here are your proposal details"
     payment_clause = ""
     if quote.get("monthly_payment"):
         payment_clause = f"Your monthly payment is ${_money(quote['monthly_payment'])}"
@@ -463,13 +509,7 @@ def build_body(
     if spanish_close:
         paragraphs.append(SPANISH_CLOSE)
 
-    sign_off = (style_sign_off or "").strip() or "Best regards"
-    sig_lines = [sign_off]
-    for key in ("name", "company", "phone"):
-        val = (sig.get(key) or "").strip()
-        if val:
-            sig_lines.append(val)
-    paragraphs.append("\n".join(sig_lines))
+    paragraphs.append(_signature_block(sig, style_sign_off))
 
     body = "\n\n".join(paragraphs).strip() + "\n" + DISCLAIMER_EN.strip()
     assert_guardrails(body, TASK_FOLLOWUP)
@@ -485,17 +525,11 @@ def build_nudge_body(
     """Short 3-day nudge. Facts-light on purpose — nothing to invent."""
     name = (customer_name or "there").strip() or "there"
     sig = signature or {}
-    sign_off = (style_sign_off or "").strip() or "Best regards"
-    sig_lines = [sign_off]
-    for key in ("name", "company", "phone"):
-        val = (sig.get(key) or "").strip()
-        if val:
-            sig_lines.append(val)
     body = (
         f"Hi {name},\n\n"
         "Just wanted to make sure you saw the proposal — happy to answer any questions "
         "or find a time to go over it together.\n\n"
-        + "\n".join(sig_lines)
+        + _signature_block(sig, style_sign_off)
         + "\n"
         + DISCLAIMER_EN.strip()
     )
@@ -711,16 +745,19 @@ class ProposalFollowupStore:
             if key in DEFAULT_COMPANY_PROFILE:
                 raw_profile[key] = val
         profile = merge_company_profile(raw_profile)
-        signature = data.get("signature") if isinstance(data.get("signature"), dict) else {}
-        if not any((signature.get(k) or "").strip() for k in ("name", "company", "phone")):
-            # User signature from the company profile (name / company / phone).
-            derived = {
-                "name": (profile.get("signature_name") or "").strip(),
-                "company": (profile.get("company_name") or "").strip(),
-                "phone": (profile.get("signature_phone") or "").strip(),
-            }
-            if any(derived.values()):
-                signature = derived
+        # Intake facts fill what the profile does not know (e.g. "Company: Acme
+        # Solar" in the intake text) — never the other way around.
+        intake_company = (data.get("company_name") or "").strip()
+        if intake_company and not (profile.get("company_name") or "").strip():
+            profile["company_name"] = intake_company
+        # Signature: explicit values win, then the company profile, then honest
+        # placeholders in the body. Nothing here invents a name or phone.
+        raw_sig = data.get("signature") if isinstance(data.get("signature"), dict) else {}
+        signature = {
+            "name": (raw_sig.get("name") or profile.get("signature_name") or "").strip(),
+            "company": (raw_sig.get("company") or profile.get("company_name") or "").strip(),
+            "phone": (raw_sig.get("phone") or profile.get("signature_phone") or "").strip(),
+        }
         language = ((data.get("language") or data.get("language_preference") or "en") or "en").strip().lower()
         spanish_pref = language.startswith("es") or bool(data.get("spanish_preference"))
         spanish_close = bool(data.get("spanish_close")) and spanish_pref
@@ -776,6 +813,7 @@ class ProposalFollowupStore:
                     quote=quote,
                     company_profile=profile,
                     signature=signature,
+                    attachment=attachment,
                     highlights=highlights,
                     next_step=next_step,
                     spanish_close=spanish_close,
@@ -855,15 +893,19 @@ class ProposalFollowupStore:
         violations = guardrail_violations(body, rec.get("task_type") or TASK_FOLLOWUP)
         if violations:
             raise ProposalFollowupError("GUARDRAIL_BLOCK", "Draft failed guardrails.", violations=violations)
+        # The attachment flag must track the attachment record (honest modal/chips).
+        flags = dict(rec.get("flags") or {})
+        flags["attachment_file"] = bool(attachment)
         ts = _now_iso()
         # The old approval is kept only as history — it no longer covers this
         # content (approval_state reports stale_approval; sends require re-approve).
         self._conn.execute(
             "UPDATE proposal_followups SET recipients_json=?, subject=?, body=?, attachment_json=?, "
-            "status=?, updated_at=? WHERE id=? AND tenant_id=?",
+            "flags_json=?, status=?, updated_at=? WHERE id=? AND tenant_id=?",
             (
                 json.dumps(recipients), subject, body,
                 json.dumps(attachment) if attachment else "null",
+                json.dumps(flags, sort_keys=True),
                 STATUS_PENDING, ts, item_id, tenant_id,
             ),
         )

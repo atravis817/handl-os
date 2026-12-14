@@ -4747,7 +4747,7 @@ class TestProposalFollowupFlow(TempDirMixin, unittest.TestCase):
         amounts = {m.replace(",", "") for m in re.findall(r"\$\s?(\d[\d,]*\.?\d*)", body)}
         self.assertTrue(amounts <= {"255.08"}, amounts)
         # Configurable company blurb + warranties — not a hardcoded installer.
-        self.assertIn("30 years in business", body)
+        self.assertIn("in business for 30 years", body)
         self.assertIn("120,000+", body)
         self.assertIn("design, permits, utility paperwork, and permission to operate", body)
         self.assertIn("workmanship warranty", body)
@@ -5407,7 +5407,7 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         self.assertIn("Acme Solar", body)
         self.assertIn("(REDACTED_PHONE", body)
         # 4. Company profile blurb + warranties sections applied.
-        self.assertIn("30 years in business", body)
+        self.assertIn("in business for 30 years", body)
         self.assertIn("120,000+", body)
         self.assertIn("design, permits, utility paperwork, and permission to operate", body)
         self.assertIn("workmanship warranty", body)
@@ -5569,6 +5569,138 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         row = next(i for i in payload["items"] if i["id"] == "queue:" + item.id)
         self.assertEqual(row["authority_state"], "human_approved")
         self.assertNotEqual(row["authority_state"], "auto")
+
+    # 44750aa0 — composer honesty: filename attachment + signature/company fallback.
+    def test_intake_filename_wires_attachment_and_modal_shows_file(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("qa-44750-attach@example.com")
+        code, res, _ = self.request("/intake/media", {
+            "kind": "template",
+            "filename": "Jane_Doe_Proposal.pdf",
+            "opportunity_id": "OPP-QA-44750",
+            "task_type": "proposal",
+            "text": (
+                "Customer: Jane Doe\n"
+                "Email: jane.doe@example.com\n"
+                "Company: Acme Solar\n"
+                "Monthly payment: $255.08\n"
+                "System size: 9.43 kW\n"
+                "Quote expiration: 2026-12-31\n"
+            ),
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        pf_id = res.get("proposal_followup_id") or (res.get("intake") or {}).get("proposal_followup_id")
+        self.assertTrue(pf_id, res)
+        code, rec, _ = self.request("/proposal-followup/" + pf_id, method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        item = rec.get("item") or rec
+        screen = rec.get("screen") or {}
+        # 1. The intake filename rides through as the proposal PDF attachment
+        #    (filename-only, content pending) — never dropped to null.
+        att = item.get("attachment") or {}
+        self.assertEqual(att.get("filename"), "Jane_Doe_Proposal.pdf")
+        self.assertTrue(att.get("content_pending"))
+        self.assertTrue((item.get("flags") or {}).get("attachment_file"))
+        # 2. The Movement review-modal screen shows the file, so the modal never
+        #    says "No proposal PDF attached yet" while the body claims attached.
+        self.assertEqual((screen.get("attachment") or {}).get("filename"), "Jane_Doe_Proposal.pdf")
+        self.assertNotIn("No proposal PDF", str(screen))
+        self.assertIn("Your proposal is attached", item.get("body") or "")
+        # 3. Same file on the Movement card the modal opens from.
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        pf_rows = [i for i in mv.get("items") or [] if str(i.get("id") or "").startswith("pf:")]
+        self.assertTrue(pf_rows)
+        mv_att = ((pf_rows[0].get("proposal_screen") or {}).get("attachment") or {})
+        self.assertEqual(mv_att.get("filename"), "Jane_Doe_Proposal.pdf")
+
+    def test_body_omits_attachment_claim_when_no_attachment(self) -> None:
+        from proposal_followup import ProposalFollowupStore
+
+        store = ProposalFollowupStore(db_path=os.path.join(self._tmp, "qa-44750-noatt.db"))
+        res = store.create("qa-44750@example.com", {
+            "opportunity_id": "OPP-QA-44750-NOATT",
+            "customer_name": "Jane Doe",
+            "recipients": [{"email": "jane.doe@example.com", "name": "Jane Doe"}],
+            "quote": {"monthly_payment": "255.08", "system_size": "9.43 kW"},
+        })
+        d = res["drafts"][0]
+        body = d["body"]
+        # Honesty guard: with no attachment the body must not claim one.
+        self.assertNotIn("attached", body)
+        self.assertIn("Here are your proposal details for your 9.43 kW system", body)
+        self.assertFalse(d["flags"]["attachment_file"])
+        # With an attachment the claim appears — and it is true.
+        res2 = store.create("qa-44750@example.com", {
+            "opportunity_id": "OPP-QA-44750-ATT",
+            "customer_name": "Jane Doe",
+            "recipients": [{"email": "jane.doe@example.com", "name": "Jane Doe"}],
+            "quote": {"monthly_payment": "255.08", "system_size": "9.43 kW"},
+            "attachment": {"filename": "Jane_Doe_Proposal.pdf"},
+        })
+        d2 = res2["drafts"][0]
+        self.assertIn("Your proposal is attached", d2["body"])
+        self.assertTrue(d2["flags"]["attachment_file"])
+        self.assertTrue((d2.get("attachment") or {}).get("content_pending"))
+
+    def test_signature_uses_intake_company_and_name_fallback(self) -> None:
+        import re
+
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("qa-44750-sig@example.com")
+        code, res, _ = self.request("/intake/media", {
+            "kind": "template",
+            "filename": "deal-context.txt",
+            "opportunity_id": "OPP-QA-44750-SIG",
+            "task_type": "proposal",
+            "text": (
+                "Customer: Jane Doe\n"
+                "Email: jane.doe@example.com\n"
+                "Company: Acme Solar\n"
+                "Monthly payment: $255.08\n"
+                "System size: 9.43 kW\n"
+            ),
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        pf_id = res.get("proposal_followup_id") or (res.get("intake") or {}).get("proposal_followup_id")
+        self.assertTrue(pf_id, res)
+        code, rec, _ = self.request("/proposal-followup/" + pf_id, method="GET", headers={"Cookie": cookie})
+        body = (rec.get("item") or rec).get("body") or ""
+        # Signature keeps the playbook shape with honest placeholders — the
+        # company comes from intake facts and the name falls back, never bare.
+        self.assertIn("Best regards", body)
+        self.assertIn("[Your name]", body)
+        self.assertIn("Acme Solar", body)
+        # Blurb uses the extracted company name instead of an empty-generic line.
+        self.assertIn("Acme Solar handles", body)
+        # No invented prices and no invented real-looking phone.
+        amounts = {m.replace(",", "") for m in re.findall(r"\$\s?(\d[\d,]*\.?\d*)", body)}
+        self.assertTrue(amounts <= {"255.08"}, amounts)
+        self.assertNotRegex(body, r"\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}")
+        # Intake context surfaces Company: ... for the profile fallback path.
+        from intake_media import extract_deal_context
+        self.assertEqual(extract_deal_context("Company: Acme Solar\n").get("company_name"), "Acme Solar")
+
+    def test_signature_playbook_shape_with_profile_facts(self) -> None:
+        from proposal_followup import ProposalFollowupStore
+
+        store = ProposalFollowupStore(db_path=os.path.join(self._tmp, "qa-44750-shape.db"))
+        store.save_company_profile("qa-44750-shape@example.com", {
+            "company_name": "Acme Solar",
+            "signature_name": "REDACTED_NAME",
+            "signature_phone": "(REDACTED_PHONE",
+        })
+        res = store.create("qa-44750-shape@example.com", {
+            "opportunity_id": "OPP-QA-44750-SHAPE",
+            "customer_name": "Jane Doe",
+            "recipients": [{"email": "jane.doe@example.com", "name": "Jane Doe"}],
+            "quote": {"monthly_payment": "255.08", "system_size": "9.43 kW"},
+        })
+        body = res["drafts"][0]["body"]
+        # Playbook signature: sign-off / Name / Company / Phone — from the
+        # profile path, nothing invented.
+        self.assertIn("Best regards\nREDACTED_NAME\nAcme Solar\n(REDACTED_PHONE", body)
+        self.assertNotIn("[Your name]", body)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,10 @@ NAME_RE = re.compile(
     r"\b(?i:customer|homeowner|contact|client|name)\s*[:\-–]\s*"
     r"([A-Z][A-Za-z.'-]*(?:[ \t]+[A-Z][A-Za-z.']*){0,3})"
 )
+COMPANY_RE = re.compile(
+    r"\b(?i:company|business|organization|org)\s*[:\-–]\s*"
+    r"([A-Z][A-Za-z0-9&.,'\-]*(?:[ \t]+[A-Z0-9][A-Za-z0-9&.,'\-]*){0,3})"
+)
 AMOUNT_WORD_RE = re.compile(
     r"\b(?:amount|price|total|estimate|cost|contract)\s*[:\-–]\s*\$?\s?([0-9][0-9,]*(?:\.[0-9]{2})?)",
     re.I,
@@ -166,6 +170,10 @@ def extract_deal_context(text: str) -> Dict[str, Any]:
     next_steps = [m.strip() for m in NEXT_STEP_RE.findall(raw) if m.strip()]
     name_match = NAME_RE.search(raw)
     contact_name = name_match.group(1).strip() if name_match else ""
+    # Sender company from intake facts (e.g. "Company: Acme Solar") — for the
+    # signature/blurb, never invented when the text does not state it.
+    company_match = COMPANY_RE.search(raw)
+    company_name = company_match.group(1).strip().rstrip(",;.") if company_match else ""
 
     # Timelines: "in 3 days", "by Friday", "next week"
     timeline = ""
@@ -183,6 +191,7 @@ def extract_deal_context(text: str) -> Dict[str, Any]:
         "phone": phones[0].strip() if phones else "",
         "phones": list(dict.fromkeys(phones)),
         "contact_name": contact_name,
+        "company_name": company_name,
         "amounts": amounts,
         "primary_amount": amounts[0] if amounts else None,
         "stages": list(dict.fromkeys(stages)),
@@ -383,6 +392,7 @@ def context_to_draft_fields(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "customer_name": ctx.get("contact_name") or "there",
         "contact_email": ctx.get("contact_email") or "",
         "phone": ctx.get("phone") or "",
+        "company_name": ctx.get("company_name") or "",
         "amount": ctx.get("primary_amount"),
         "stages": ctx.get("stages") or [],
         "next_step": (ctx.get("next_steps") or [""])[0],
