@@ -70,7 +70,9 @@ DEFAULT_CAPS = (CAP_DRAFT,)
 AUTH_AUTO = "auto"
 AUTH_NEEDS_YOU = "needs-you"
 AUTH_GATED = "gated"
-VALID_AUTHORITY_STATES = (AUTH_AUTO, AUTH_NEEDS_YOU, AUTH_GATED)
+# Explicit human approve+send (one-push). Not policy auto-send.
+AUTH_HUMAN_APPROVED = "human_approved"
+VALID_AUTHORITY_STATES = (AUTH_AUTO, AUTH_NEEDS_YOU, AUTH_GATED, AUTH_HUMAN_APPROVED)
 
 CHANNEL_EMAIL = "email"
 ALLOWED_CHANNELS = {CHANNEL_EMAIL}
@@ -1001,10 +1003,13 @@ class AuthorityStore:
         """Record that send passed policy and is about to be handed to provider.
 
         Reversibility is 'handoff_pending' / reversible=True UNTIL provider confirms.
+        authority_state reflects the decision: 'human_approved' for one-push,
+        'auto' for policy auto-send.
         """
+        state = getattr(decision, "authority_state", AUTH_AUTO) or AUTH_AUTO
         return self.append_audit(
             tenant_id=tenant_id, agent_id=agent_id, action="send_handoff_started",
-            authority_state=AUTH_AUTO, policy_clause=";".join(decision.matched_clauses),
+            authority_state=state, policy_clause=";".join(decision.matched_clauses),
             before={"item_id": item.get("id"), "status": item.get("status"), "to_email": item.get("to_email")},
             after={"item_id": item.get("id"), "handoff": "started"},
             reversibility="before_provider_handoff", reversible=True, actor=actor,
@@ -1012,12 +1017,18 @@ class AuthorityStore:
         )
 
     def record_send_handed_off(
-        self, *, tenant_id: str, agent_id: str, item_id: str, to_email: str, provider: str, provider_id: str, actor: str
+        self, *, tenant_id: str, agent_id: str, item_id: str, to_email: str, provider: str, provider_id: str, actor: str,
+        authority_state: str = AUTH_AUTO,
     ) -> Dict[str, Any]:
-        """Provider accepted the message. NOT reversible after handoff."""
+        """Provider accepted the message. NOT reversible after handoff.
+
+        authority_state records how the send was authorized: 'human_approved'
+        for one-push, 'auto' for policy auto-send.
+        """
+        state = authority_state if authority_state in VALID_AUTHORITY_STATES else AUTH_AUTO
         return self.append_audit(
             tenant_id=tenant_id, agent_id=agent_id, action="send_handed_off",
-            authority_state=AUTH_AUTO, policy_clause="provider_accepted",
+            authority_state=state, policy_clause="provider_accepted",
             before={"item_id": item_id, "to_email": to_email, "reversible": True},
             after={"item_id": item_id, "to_email": to_email, "provider": provider, "provider_id": provider_id, "reversible": False},
             reversibility="handed_off", reversible=False, actor=actor,

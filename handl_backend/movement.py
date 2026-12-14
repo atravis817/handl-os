@@ -70,9 +70,9 @@ def authority_state_for_queue(status: str, send_authority_enabled: bool = False)
     if st == "REJECTED":
         return AUTH_GATED
     if st == "APPROVED":
-        # Ready, but send authority is OFF — gated until a human sends (or
-        # send authority is enabled later).
-        return AUTH_AUTO if send_authority_enabled else AUTH_GATED
+        # Ready for the human one-push send. Policy auto-send stays OFF unless
+        # send authority is enabled — the item needs a human, it is not blocked.
+        return AUTH_AUTO if send_authority_enabled else AUTH_NEEDS_YOU
     if st == "SENT":
         return AUTH_AUTO
     return AUTH_GATED
@@ -139,7 +139,7 @@ def _queue_items_as_movement(
             rec_id = f"approve:{it.get('id', '')}"
         elif status == "APPROVED":
             stage = "approved_ready"
-            rec = "Send when you are ready (send authority is OFF)"
+            rec = "One-push send when you are ready (policy auto-send OFF)"
             rec_id = f"send:{it.get('id', '')}"
         elif status == "SENT":
             stage = "handed_off"
@@ -522,6 +522,6 @@ def build_movement(
             "moving": len(moving),
             "streams": {key: sum(1 for i in items if i.get("stream") == key) for key in STREAM_ORDER},
             "send_authority_enabled": bool(send_authority_enabled),
-            "send_authority_note": "OFF — draft-only autopilot" if not send_authority_enabled else "ON",
+            "send_authority_note": "OFF — policy auto-send disabled; human one-push approve+send available" if not send_authority_enabled else "ON",
         },
     }

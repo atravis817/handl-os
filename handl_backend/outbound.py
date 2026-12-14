@@ -238,6 +238,7 @@ def one_push_approve_send_sms(
         provider=sent.get("provider") or provider.name,
         provider_id=sent.get("provider_id") or "",
         actor=actor,
+        authority_state="human_approved",
     )
 
     chained: Optional[Dict[str, Any]] = None
@@ -257,6 +258,7 @@ def one_push_approve_send_sms(
         "provider_id": sent.get("provider_id") or "",
         "reversible": False,
         "reversibility": "handed_off",
+        "authority_state": "human_approved",
         "audit_ids": [handoff.get("audit_id"), handed.get("audit_id")],
         "chained": chained,
         "human_approved": True,
@@ -269,7 +271,7 @@ class _HumanDecision:
 
     def __init__(self, item: Dict[str, Any]) -> None:
         self.allowed = True
-        self.authority_state = "auto"
+        self.authority_state = "human_approved"
         self.reason = "human_one_push_approve"
         self.failed_clauses: List[str] = []
         self.matched_clauses: List[str] = [

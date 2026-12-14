@@ -107,8 +107,11 @@ CONTACT_PHONE_COLS = (
     "Contact Phone",
     "Primary Contact Phone",
     "Contact: Phone",
-    "Phone",
 )
+# Generic "Phone" is ambiguous (often the opportunity/company number).
+# It is intentionally NOT a contact-phone column — it falls through to
+# OPP_PHONE_COLS so the source label stays honest.
+CONTACT_PHONE_COLS_AMBIGUOUS = ("Phone",)
 CONTACT_MOBILE_COLS = (
     "Contact Mobile",
     "Primary Contact Mobile",
@@ -403,6 +406,10 @@ def _is_placeholder_email(email: str) -> bool:
     if domain in PLACEHOLDER_EMAIL_DOMAINS:
         return True
     if any(domain.endswith("." + d) for d in PLACEHOLDER_EMAIL_DOMAINS if "." in d):
+        return True
+    # RFC 2606/6761 reserved TLDs are never real deliverable addresses.
+    tld = domain.rsplit(".", 1)[-1] if "." in domain else domain
+    if tld in ("invalid", "test", "example", "localhost", "local", "alt"):
         return True
     if local in PLACEHOLDER_EMAIL_LOCALS:
         return True
@@ -784,9 +791,20 @@ def _merge_duplicates(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]],
             for oid in other.get("merged_opportunity_ids") or []:
                 if oid and oid not in ids:
                     ids.append(oid)
+            # A real contact phone from a duplicate beats an opportunity fallback.
+            if (
+                other.get("contact_phone")
+                and keep.get("phone_source") in ("", "opportunity")
+                and other.get("phone_source") == "contact"
+            ):
+                keep["contact_phone"] = other["contact_phone"]
+                keep["phone_source"] = "contact"
+                flags.discard("phone_from_opportunity")
             for field in ("contact_name", "contact_phone", "contact_mobile", "contact_email", "mailing_address", "address_state", "contact_title"):
                 if not keep.get(field) and other.get(field):
                     keep[field] = other.get(field)
+                    if field == "contact_phone" and other.get("phone_source"):
+                        keep["phone_source"] = other["phone_source"]
             if not keep.get("account") and other.get("account"):
                 keep["account"] = other["account"]
         # A field supplied by a duplicate satisfies its "missing" flag.

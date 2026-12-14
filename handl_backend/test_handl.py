@@ -4046,7 +4046,8 @@ class TestMovementData(TempDirMixin, unittest.TestCase):
         from movement import authority_state_for_queue, reversibility, build_movement
 
         self.assertEqual(authority_state_for_queue("PENDING_APPROVAL"), "needs-you")
-        self.assertEqual(authority_state_for_queue("APPROVED", send_authority_enabled=False), "gated")
+        # APPROVED with send authority OFF needs a human one-push send — not gated.
+        self.assertEqual(authority_state_for_queue("APPROVED", send_authority_enabled=False), "needs-you")
         self.assertEqual(authority_state_for_queue("APPROVED", send_authority_enabled=True), "auto")
         self.assertEqual(authority_state_for_queue("SENT"), "auto")
 
@@ -5083,6 +5084,245 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         cookie = self._pro("pf-authz@example.com")
         code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
         self.assertFalse(mv["summary"]["send_authority_enabled"])
+
+
+# ---------------------------------------------------------------------------
+# QA ticket regressions (v2.0.0 golden-path)
+# ---------------------------------------------------------------------------
+class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
+    # 82b063c0 — one-push send audited as human_approved; UI honest; no auto-send.
+    def test_one_push_sms_audited_as_human_approved(self) -> None:
+        from authority import AuthorityStore, SEND_AUTHORITY_ENABLED, VALID_AUTHORITY_STATES
+        from outbound import MockSmsProvider, one_push_approve_send_sms
+        from approval_queue import ApprovalQueue
+
+        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        self.assertIn("human_approved", VALID_AUTHORITY_STATES)
+        queue = ApprovalQueue(db_path=os.path.join(self._tmp, "qa-sms.db"))
+        auth = AuthorityStore(db_path=os.path.join(self._tmp, "qa-sms-auth.db"))
+        tenant = "qa-sms@example.com"
+        item = queue.enqueue(
+            tenant, "OPP-QA", "followup_touch",
+            "Hi Alex, quick check-in. Estimates are preliminary and subject to site survey, utility, and AHJ approval.",
+            to_email="alex@example.com",
+        )
+        provider = MockSmsProvider()
+        # No human call => nothing sent (policy auto-send stays off).
+        self.assertEqual(len(provider.sent), 0)
+        self.assertEqual(queue._get(tenant, item.id).status, "PENDING_APPROVAL")
+        result = one_push_approve_send_sms(
+            tenant_id=tenant, queue=queue, authority=auth, item_id=item.id,
+            actor=tenant, to_phone="555-123-4567", provider=provider,
+        )
+        self.assertTrue(result["human_approved"])
+        self.assertEqual(result["authority_state"], "human_approved")
+        self.assertFalse(result["policy_auto_send"])
+        self.assertFalse(result["reversible"])
+        audit = auth.list_audit(tenant, limit=20)
+        started = next(a for a in audit if a["action"] == "send_handoff_started")
+        handed = next(a for a in audit if a["action"] == "send_handed_off")
+        self.assertEqual(started["authority_state"], "human_approved")
+        self.assertEqual(handed["authority_state"], "human_approved")
+        # reversible flips only at handoff
+        self.assertTrue(started["reversible"])
+        self.assertFalse(handed["reversible"])
+
+    def test_movement_chip_does_not_claim_draft_only(self) -> None:
+        from movement import build_movement, authority_state_for_queue
+
+        # APPROVED with send authority OFF needs a human one-push — not gated.
+        self.assertEqual(authority_state_for_queue("APPROVED", send_authority_enabled=False), "needs-you")
+        payload = build_movement(
+            queue_items=[
+                {"id": "q1", "opportunity_id": "OPP-1", "task_type": "proposal", "status": "APPROVED",
+                 "draft_text": "hi", "to_email": "a@b.com"},
+            ],
+            send_authority_enabled=False,
+        )
+        note = payload["summary"]["send_authority_note"]
+        self.assertNotIn("draft-only", note.lower())
+        self.assertIn("one-push", note.lower())
+        item = next(i for i in payload["items"] if i["id"] == "queue:q1")
+        self.assertEqual(item["authority_state"], "needs-you")
+        self.assertIn("one-push", (item.get("recommended_action") or "").lower())
+
+    def test_index_chip_and_intake_nav_truthful(self) -> None:
+        import server as server_mod
+        src = open(server_mod.__file__, encoding="utf-8").read()
+        # 81b8b83b: intake must be in the showTab pane list so the pane unhides.
+        self.assertIn("'intake'", src)
+        self.assertIn("tab-intake", src)
+        # 82b063c0: chip must not claim draft-only when one-push send is available.
+        self.assertNotIn("Send authority OFF · draft-only", src)
+        self.assertIn("one-push send", src)
+
+    # 0bc34c98 — intake template lands in proposal_followup with playbook email.
+    def test_intake_template_wires_proposal_followup_store(self) -> None:
+        from proposal_followup import ProposalFollowupStore, extract_quote_facts
+
+        template_text = (
+            "Customer: Maria Mota\n"
+            "Emails: maria@example.com, ana@example.com (daughter-in-law)\n"
+            "Monthly payment: $255.08\n"
+            "System size: 9.43 kW\n"
+            "Annual production: 12400 kWh\n"
+            "Financing: Lightreach Lease\n"
+            "Escalator: 0\n"
+            "Quote expiration: 2026-12-31\n"
+            "Quote number: 474383\n"
+            "Spanish preferred\n"
+            "Next step: book a call this week\n"
+        )
+        facts = extract_quote_facts(template_text)
+        self.assertEqual(facts.get("monthly_payment"), "255.08")
+        self.assertEqual(facts.get("system_size"), "9.43 kW")
+        self.assertEqual(facts.get("expiration"), "2026-12-31")
+        self.assertEqual(facts.get("quote_number"), "474383")
+
+        store = ProposalFollowupStore(db_path=os.path.join(self._tmp, "qa-pf.db"))
+        res = store.create("qa-pf@example.com", {
+            "opportunity_id": "OPP-PF-QA",
+            "customer_name": "Maria Mota",
+            "recipients": [
+                {"email": "maria@example.com", "name": "Maria Mota"},
+                {"email": "ana@example.com", "name": "Ana Mota", "relation": "family"},
+            ],
+            "quote": facts,
+            "language_preference": "es",
+            "spanish_close": True,
+            "attachment": {"filename": "Maria_Mota_Proposal.pdf", "content_base64": "JVBERi0xLjQK"},
+            "signature": {"name": "Alex Rep", "company": "Acme Solar", "phone": "(555) 010-2233"},
+            "company_profile": {"company_name": "Acme Solar", "years_in_business": "30", "installs": "120,000+"},
+        })
+        self.assertEqual(res["missing_facts"], [])
+        draft = res["drafts"][0]
+        # Playbook email, not raw pasted context.
+        body = draft["body"]
+        self.assertIn("Hi Maria", body)
+        self.assertIn("Thank you for taking the time", body)
+        self.assertIn("$255.08", body)
+        self.assertIn("9.43 kW", body)
+        self.assertIn("Acme Solar", body)
+        self.assertIn("warranty", body.lower())
+        self.assertIn("Avíseme", body)  # Spanish flag from notes
+        self.assertIn("Estimates are preliminary", body)
+        self.assertTrue(draft["subject"])
+        # Multi-recipient To + PDF attachment + per-email approval fingerprint.
+        self.assertEqual(sorted(draft["to"]), ["ana@example.com", "maria@example.com"])
+        self.assertEqual(draft["attachment"]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertTrue(draft["fingerprint"])
+        self.assertTrue(draft["flags"]["spanish_preference"])
+        self.assertEqual(draft["flags"]["quote_expiration"], "2026-12-31")
+        # Movement card exposes the Review-email screen id.
+        self.assertEqual(draft["id"][:3], "pf-")
+        listed = store.list("qa-pf@example.com")
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["id"], draft["id"])
+
+    # a46f2431 — expiration comes from the text, never default today+365.
+    def test_quote_expiration_parsed_from_text_not_default_plus_365(self) -> None:
+        from proposal_followup import parse_quote_expiration, extract_quote_facts
+        import datetime as _dt
+
+        self.assertEqual(parse_quote_expiration("Quote expiration: 2026-12-31"), "2026-12-31")
+        self.assertEqual(parse_quote_expiration("Quote expires on 12/31/2026"), "2026-12-31")
+        self.assertEqual(parse_quote_expiration("Valid until Dec 31, 2026"), "2026-12-31")
+        # No date in text => empty (never today+365).
+        self.assertEqual(parse_quote_expiration("Quote expiration: TBD"), "")
+        facts = extract_quote_facts("Monthly payment: $255.08\nSystem size: 9.43 kW\nQuote expiration: 2026-12-31")
+        self.assertEqual(facts["expiration"], "2026-12-31")
+        wrong = (_dt.date.today() + _dt.timedelta(days=365)).isoformat()
+        self.assertNotEqual(facts["expiration"], wrong)
+
+    # b08f8728 — phone_source labels the real source; contact phone joins.
+    def test_phone_source_labels_opportunity_vs_contact(self) -> None:
+        from stale_pipeline import build_stale_report
+
+        # Generic "Phone" column is opportunity-side — never mislabeled 'contact'.
+        csv_generic = (
+            "Opportunity ID,Opportunity Name,Stage,Created Date,Last Activity,Last Modified,Opportunity Owner,Opportunity Owner Email,Billing State,Primary Contact,Contact Email,Phone\n"
+            "OPP-G1,Generic Phone,1 Appointment Set,2026-02-01,2026-06-01,2026-12-01,Alice Rep,alice@real.com,NY,Jane Smith,jane@real.com,555-019-9199\n"
+        )
+        report = build_stale_report(csv_generic, as_of="2026-12-13")
+        row = report["rows"][0]
+        self.assertEqual(row["contact_phone"], "(555) 019-9199")
+        self.assertEqual(row["phone_source"], "opportunity")
+        self.assertIn("phone_from_opportunity", row["flags"])
+
+        # True contact column still labels 'contact'.
+        csv_contact = (
+            "Opportunity ID,Opportunity Name,Stage,Created Date,Last Activity,Last Modified,Opportunity Owner,Opportunity Owner Email,Billing State,Primary Contact,Contact Phone,Contact Email,Opportunity Phone\n"
+            "OPP-C1,Contact Phone,1 Appointment Set,2026-02-01,2026-06-01,2026-12-01,Alice Rep,alice@real.com,NY,Jane Smith,555-010-2102,jane@real.com,555-019-9199\n"
+        )
+        report2 = build_stale_report(csv_contact, as_of="2026-12-13")
+        row2 = report2["rows"][0]
+        self.assertEqual(row2["contact_phone"], "(555) 010-2102")
+        self.assertEqual(row2["phone_source"], "contact")
+        self.assertNotIn("phone_from_opportunity", row2["flags"])
+
+    # f099b1d5 — .invalid (and reserved TLDs) are placeholder emails.
+    def test_invalid_tld_email_flagged_as_placeholder(self) -> None:
+        from stale_pipeline import build_stale_report, _is_placeholder_email
+
+        self.assertTrue(_is_placeholder_email("someone@example.invalid"))
+        self.assertTrue(_is_placeholder_email("test@foo.invalid"))
+        self.assertTrue(_is_placeholder_email("a@example.com"))
+        self.assertFalse(_is_placeholder_email("real@realcorp.com"))
+
+        csv_text = (
+            "Opportunity ID,Opportunity Name,Stage,Created Date,Last Activity,Last Modified,Opportunity Owner,Opportunity Owner Email,Billing State,Primary Contact,Contact Phone,Contact Email,Opportunity Phone\n"
+            "OPP-I1,Invalid Tld,1 Appointment Set,2026-02-05,2026-08-01,2026-12-01,Bob Rep,bob@real.com,NJ,Test Person,555-011-0111,foo@example.invalid,555-011-0111\n"
+        )
+        report = build_stale_report(csv_text, as_of="2026-12-13")
+        row = report["rows"][0]
+        self.assertIn("placeholder_email", row["flags"])
+        self.assertEqual(row["contact_email"], "")
+
+
+class TestQaIntakeProposalFollowupHttp(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro"},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def test_intake_template_end_to_end_pf_modal_reachable(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("qa-intake-pf@example.com")
+        code, res, _ = self.request("/intake/media", {
+            "kind": "template",
+            "filename": "deal-context.txt",
+            "opportunity_id": "OPP-QA-PF",
+            "task_type": "proposal",
+            "text": (
+                "Customer: Maria Mota email maria@example.com and ana@example.com\n"
+                "Monthly payment: $255.08\n"
+                "System size: 9.43 kW\n"
+                "Quote expiration: 2026-12-31\n"
+                "Spanish preferred\n"
+            ),
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        pf_id = res.get("proposal_followup_id") or (res.get("intake") or {}).get("proposal_followup_id")
+        self.assertTrue(pf_id, res)
+        # /proposal-followup items is no longer empty — pfOpen can load it.
+        code, listing, _ = self.request("/proposal-followup", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(listing.get("items"))
+        self.assertTrue(any(i.get("id") == pf_id for i in listing["items"]))
+        code, rec, _ = self.request("/proposal-followup/" + pf_id, method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(rec)
+        # Movement card offers Review email (pf_review), not only generic approve/edit.
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        rec_ids = [i.get("recommended_action_id") or "" for i in mv.get("items") or []]
+        self.assertTrue(any(r.startswith("pf_review:") or r.startswith("pf_gap:") for r in rec_ids), rec_ids)
+        # Quote expiration parsed from the text — not today+365.
+        listed_item = next(i for i in listing["items"] if i.get("id") == pf_id)
+        self.assertEqual((listed_item.get("flags") or {}).get("quote_expiration"), "2026-12-31")
 
 
 if __name__ == "__main__":

@@ -103,6 +103,106 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# Date shapes accepted in template/deal text: 2026-12-31, 12/31/2026, Dec 31 2026.
+_ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_US_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+_MONTH_NAME_RE = re.compile(
+    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b",
+    re.I,
+)
+_MONTH_NUMS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+               "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+_EXPIRATION_KEY_RE = re.compile(
+    r"(?:quote\s+)?(?:expir\w*|expires?\s+on|valid\s+(?:until|thru|through)|good\s+through|expiration\s+date)\s*[:\-–]?\s*",
+    re.I,
+)
+
+
+def _fmt_iso_date(year: int, month: int, day: int) -> str:
+    try:
+        return f"{year:04d}-{month:02d}-{day:02d}"
+    except Exception:
+        return ""
+
+
+def parse_quote_expiration(text: str) -> str:
+    """Pull the quote expiration date out of free text.
+
+    Uses the date that appears in the text. Never invents a default like
+    today+365 — when no date is found the result is empty (a needs-you gap).
+    """
+    raw = (text or "")
+    # Prefer a date sitting next to an expiration keyword.
+    for match in _EXPIRATION_KEY_RE.finditer(raw):
+        tail = raw[match.end():match.end() + 40]
+        for date_re, conv in (
+            (_ISO_DATE_RE, lambda m: _fmt_iso_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))),
+            (_US_DATE_RE, lambda m: _fmt_iso_date(int(m.group(3)), int(m.group(1)), int(m.group(2)))),
+            (_MONTH_NAME_RE, lambda m: _fmt_iso_date(
+                int(m.group(3)), _MONTH_NUMS.get(m.group(1).lower()[:3], 0), int(m.group(2)))),
+        ):
+            dm = date_re.search(tail)
+            if dm:
+                return conv(dm)
+    return ""
+
+
+def extract_quote_facts(text: str) -> Dict[str, str]:
+    """Deterministic quote-fact extraction from template/deal free text.
+
+    Only surfaces what the text actually contains — never invents figures and
+    never defaults the expiration to today+365.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return {}
+    facts: Dict[str, str] = {}
+
+    m = re.search(
+        r"monthly\s+payment\s*[:\-–]?\s*\$?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
+        raw, re.I,
+    )
+    if m:
+        facts["monthly_payment"] = m.group(1).replace(",", "")
+    else:
+        m = re.search(r"\$\s?([0-9][0-9,]*(?:\.[0-9]{2})?)\s*(?:/|per\s*)?mo", raw, re.I)
+        if m:
+            facts["monthly_payment"] = m.group(1).replace(",", "")
+
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*kW\b", raw, re.I)
+    if m:
+        facts["system_size"] = f"{m.group(1)} kW"
+
+    m = re.search(r"([0-9][0-9,]*)\s*(?:kWh|kwh|annual)", raw)
+    if m:
+        facts["annual_kwh"] = m.group(1).replace(",", "")
+
+    m = re.search(
+        r"(?:financing|financing\s+product|product)\s*[:\-–]\s*([^\n.;]{2,60})",
+        raw, re.I,
+    )
+    if m:
+        facts["financing_product"] = m.group(1).strip()
+
+    m = re.search(r"escalator\s*[:\-–]?\s*([0-9]+(?:\.[0-9]+)?)\s*%?", raw, re.I)
+    if m:
+        facts["escalator"] = m.group(1)
+
+    m = re.search(r"rate\s*[:\-–]?\s*([0-9]+(?:\.[0-9]+)?)\s*%?", raw, re.I)
+    if m:
+        facts["rate"] = m.group(1)
+
+    m = re.search(r"quote\s*(?:number|#|no\.?)\s*[:\-–]?\s*([A-Za-z0-9-]{2,20})", raw, re.I)
+    if m:
+        facts["quote_number"] = m.group(1).strip()
+
+    exp = parse_quote_expiration(raw)
+    if exp:
+        facts["expiration"] = exp
+
+    return facts
+
+
 def normalize_quote(raw: Optional[Dict[str, Any]]) -> Dict[str, str]:
     """Keep only known quote/deal fact keys, as trimmed strings. No invention."""
     out: Dict[str, str] = {}
@@ -995,6 +1095,7 @@ def one_push_approve_send_email(
         provider=sent.get("provider") or provider.name,
         provider_id=sent.get("provider_id") or "",
         actor=actor,
+        authority_state="human_approved",
     )
 
     chained: Optional[Dict[str, Any]] = None
@@ -1016,6 +1117,7 @@ def one_push_approve_send_email(
         "provider_id": sent.get("provider_id") or "",
         "reversible": False,
         "reversibility": "handed_off",
+        "authority_state": "human_approved",
         "audit_ids": [handoff.get("audit_id"), handed.get("audit_id")],
         "chained": chained,
         "human_approved": True,
@@ -1030,7 +1132,7 @@ class _HumanDecision:
 
     def __init__(self, item: Dict[str, Any]) -> None:
         self.allowed = True
-        self.authority_state = "auto"
+        self.authority_state = "human_approved"
         self.reason = "human_one_push_approve"
         self.failed_clauses: List[str] = []
         self.matched_clauses: List[str] = [

@@ -2090,7 +2090,7 @@ function showTab(tab, el) {
   if (el) el.classList.add('active');
   const asideEl = document.querySelector('aside');
   if (asideEl) asideEl.classList.remove('open');
-  ['movement', 'mission', 'queue', 'inbox', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
+  ['movement', 'mission', 'queue', 'inbox', 'relay', 'pipeline', 'miner', 'voice', 'intake', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
     const pane = document.getElementById('tab-' + t);
     if (pane) pane.classList.toggle('hidden', tab !== t);
   });
@@ -2098,6 +2098,7 @@ function showTab(tab, el) {
   if (tab === 'audit') loadAudit();
   if (tab === 'inbox') loadMailbox();
   if (tab === 'pipeline') loadPipelineRows();
+  if (tab === 'intake') { loadIntake(); loadStyle(); }
   if (tab === 'owner') loadInAppTenants();
   if (tab === 'mission') { loadMovementStrip(); loadMission(); loadAgents(true); loadSequences(); loadStalePresets(); }
   if (tab === 'account') { loadAgentScope(); loadCredits(); loadSecurity(); loadFlags(); }
@@ -2598,7 +2599,7 @@ async function loadMovement() {
     const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
     set('mvTotal', total); set('mvNeeds', needs); set('mvAuto', auto); set('mvGated', gated);
     const sa = document.getElementById('mvSendAuth');
-    if (sa) sa.textContent = (data.summary && data.summary.send_authority_enabled) ? 'Send authority ON' : 'Send authority OFF · draft-only';
+    if (sa) sa.textContent = (data.summary && data.summary.send_authority_enabled) ? 'Send authority ON' : 'Send authority OFF · auto-send off · one-push send';
     const needsList = document.getElementById('mvNeedsList');
     if (needsList) {
       const rows = data.needs_you || [];
@@ -7646,19 +7647,74 @@ loadTenants();
                 draft_text = ""
                 draft_error = ""
                 chained = None
+                proposal_followup_id = ""
                 if body and (opportunity_id or fields.get("contact_email") or fields.get("contact_name")):
                     if not opportunity_id:
                         opportunity_id = "INTAKE-" + record["id"][-8:].upper()
                     if kind == KIND_TEMPLATE or task_type in ("proposal", "proposal_recap", "estimate"):
-                        # Template fill path (disclaimer lock).
-                        template_body = body if kind == KIND_TEMPLATE else ""
-                        if template_body:
-                            filled = fill_and_guard(template_body, fields, task_type=task_type or "proposal")
-                        else:
-                            filled = builtin_proposal(fields)
-                        draft_text = filled.get("draft_text") or ""
-                        draft_error = filled.get("error") or ""
-                        task_type = task_type or "proposal"
+                        # Proposal/template intake: compose the playbook email in
+                        # the proposal_followup store (facts-only builder), so the
+                        # Movement card opens the Review-email modal. Not a raw
+                        # template dump into the generic queue.
+                        from proposal_followup import extract_quote_facts
+                        ctx_all = record.get("context") or {}
+                        quote_facts = extract_quote_facts(body)
+                        emails = list(ctx_all.get("emails") or [])
+                        contact_email = fields.get("contact_email") or (emails[0] if emails else "")
+                        recipients = []
+                        seen_emails = set()
+                        if contact_email:
+                            recipients.append({"email": contact_email, "name": fields.get("customer_name") or ""})
+                            seen_emails.add(contact_email.lower())
+                        for em in emails:
+                            if em.lower() not in seen_emails:
+                                recipients.append({"email": em, "name": "", "relation": "family"})
+                                seen_emails.add(em.lower())
+                        lowered_body = (body or "").lower()
+                        spanish_pref = ("spanish" in lowered_body) or ("español" in lowered_body)
+                        attachment = None
+                        att_in = data.get("attachment") or {}
+                        media_b64 = data.get("media_base64") or data.get("image_base64") or data.get("audio_base64") or ""
+                        if isinstance(att_in, dict) and (att_in.get("content_base64") or att_in.get("data_b64")):
+                            attachment = att_in
+                        elif media_b64 and (filename or "").lower().endswith(".pdf"):
+                            attachment = {
+                                "filename": filename or "proposal.pdf",
+                                "content_base64": media_b64,
+                            }
+                        pf_payload = {
+                            "opportunity_id": opportunity_id,
+                            "customer_name": fields.get("customer_name") or "",
+                            "recipients": recipients,
+                            "quote": quote_facts,
+                            "language_preference": "es" if spanish_pref else "en",
+                            "spanish_close": bool(spanish_pref),
+                            "attachment": attachment,
+                            "signature": {},
+                            "task_type": "proposal_followup",
+                            "send_mode": "one",
+                        }
+                        try:
+                            style = runtime.style_profiles.profile(tenant)
+                            pf_result = runtime.proposal_followups.create(
+                                tenant,
+                                pf_payload,
+                                style_sign_off=(style.get("sign_off") or ""),
+                                sandbox=runtime.sandbox_on(tenant),
+                            )
+                            pf_drafts = pf_result.get("drafts") or []
+                            if pf_drafts:
+                                proposal_followup_id = pf_drafts[0].get("id") or ""
+                                draft_text = pf_drafts[0].get("body") or ""
+                                record["proposal_followup_id"] = proposal_followup_id
+                                record["proposal_followup_ids"] = [d.get("id") for d in pf_drafts]
+                                record["missing_facts"] = pf_result.get("missing_facts") or []
+                                record["draft_text_preview"] = (draft_text or "")[:160]
+                                record["recommended_action"] = f"Review proposal email for {opportunity_id}"
+                                record["recommended_action_id"] = f"pf_review:{proposal_followup_id}"
+                        except Exception as exc:
+                            draft_error = str(exc)
+                        task_type = task_type or "proposal_followup"
                     else:
                         task_type = task_type or "followup_touch"
                         try:
@@ -7666,7 +7722,7 @@ loadTenants();
                             draft_text = apply_style(draft_text, runtime.style_profiles.profile(tenant), task_type=task_type)
                         except Exception as exc:
                             draft_error = str(exc)
-                    if draft_text and not draft_error:
+                    if draft_text and not draft_error and not proposal_followup_id:
                         try:
                             from autopilot import assert_guardrails
                             assert_guardrails(draft_text, task_type)
@@ -7687,6 +7743,8 @@ loadTenants();
                     "intake": record,
                     "context": record.get("context") or {},
                     "queue_item_id": record.get("queue_item_id"),
+                    "proposal_followup_id": proposal_followup_id,
+                    "proposal_followup_ids": record.get("proposal_followup_ids") or [],
                     "movement": runtime.movement_payload(tenant),
                 })
                 return
