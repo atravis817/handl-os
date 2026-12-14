@@ -55,12 +55,21 @@ NEXT_STEP_RE = re.compile(
 )
 NAME_RE = re.compile(
     r"\b(?i:customer|homeowner|contact|client|name)\s*[:\-–]\s*"
-    r"((?:[A-Z][a-z]+\s+){0,2}[A-Z][a-z]+)"
+    r"([A-Z][A-Za-z.'-]*(?:[ \t]+[A-Z][A-Za-z.']*){0,3})"
 )
 AMOUNT_WORD_RE = re.compile(
     r"\b(?:amount|price|total|estimate|cost|contract)\s*[:\-–]\s*\$?\s?([0-9][0-9,]*(?:\.[0-9]{2})?)",
     re.I,
 )
+
+
+def _quote_expiration_in(text: str) -> str:
+    """Quote expiration from the text via the one shared parser (never today+365)."""
+    try:
+        from proposal_followup import parse_quote_expiration
+        return parse_quote_expiration(text or "")
+    except Exception:
+        return ""
 
 
 def _now() -> float:
@@ -179,6 +188,8 @@ def extract_deal_context(text: str) -> Dict[str, Any]:
         "stages": list(dict.fromkeys(stages)),
         "next_steps": next_steps[:5],
         "timeline": timeline,
+        # Quote expiration from the text itself (never today+365).
+        "quote_expiration": _quote_expiration_in(raw),
         "source_text_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
     }
 

@@ -715,6 +715,7 @@ def create_handler(runtime: HandlRuntime):
   .mv-meta { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
   .mv-tag { display:inline-flex; align-items:center; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:650; letter-spacing:0.01em; border:1px solid var(--border); color:var(--muted); }
   .mv-tag.auto { color:var(--green); border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.1); }
+  .mv-tag.human { color:var(--green); border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.1); }
   .mv-tag.needs-you { color:var(--amber); border-color:rgba(245,158,11,0.3); background:rgba(245,158,11,0.1); }
   .mv-tag.gated { color:var(--accent); border-color:rgba(99,102,241,0.28); background:rgba(99,102,241,0.1); }
   .mv-tag.rev { color:var(--amber); }
@@ -2329,7 +2330,7 @@ function staleRowTable(rows, emptyTitle, emptyBlurb) {
   return `<div class="table-wrap"><table>
     <thead><tr>
       <th style="text-align:left;">Owner</th><th style="text-align:left;">Opportunity</th><th style="text-align:left;">Stage</th>
-      <th style="text-align:left;">Last activity</th><th style="text-align:left;">Contact</th><th style="text-align:left;">Phone</th>
+      <th style="text-align:left;">Last activity</th><th style="text-align:left;">Contact</th><th style="text-align:left;">Contact Phone</th>
       <th style="text-align:left;">Email</th><th style="text-align:left;">Flags</th>
     </tr></thead>
     <tbody>${shown.map(r => `<tr>
@@ -2338,7 +2339,7 @@ function staleRowTable(rows, emptyTitle, emptyBlurb) {
       <td>${esc(r.stage || '')}</td>
       <td>${esc(r.last_activity || 'blank activity')}${r.days_stale != null ? `<div style="font-size:10px;color:var(--muted);">${esc(String(r.days_stale))}d stale</div>` : ''}</td>
       <td>${esc(r.contact_name || '—')}</td>
-      <td>${esc(r.contact_phone || '—')}${r.phone_source === 'opportunity' ? '<div style="font-size:10px;color:var(--muted);">main phone fallback</div>' : ''}</td>
+      <td>${r.phone_source === 'opportunity' ? '—<div style="font-size:10px;color:var(--muted);">opp main: ' + esc(r.contact_phone || '') + ' (not contact)</div>' : esc(r.contact_phone || '—')}</td>
       <td>${esc(r.contact_email || '—')}</td>
       <td>${staleFlagTags(r.flags)}</td>
     </tr>`).join('')}</tbody>
@@ -2555,7 +2556,7 @@ function exportAuditCsv() {
 function mvEsc(s) { return esc(s == null ? '' : String(s)); }
 function mvTag(state) {
   const st = state || 'gated';
-  const cls = st === 'auto' ? 'auto' : (st === 'needs-you' ? 'needs-you' : 'gated');
+  const cls = st === 'auto' ? 'auto' : (st === 'needs-you' ? 'needs-you' : (st === 'human_approved' ? 'human' : 'gated'));
   return '<span class="mv-tag ' + cls + '">' + mvEsc(st) + '</span>';
 }
 function mvRevTag(item) {
@@ -2976,9 +2977,11 @@ async function loadIntake() {
   const items = (res.ok && d.items) || [];
   box.innerHTML = items.length ? items.map(i => {
     const c = i.context || {};
+    const qexp = c.quote_expiration || '';
     return '<div class="row"><div><strong>' + esc(i.kind) + '</strong> · ' + esc(i.filename || '(unnamed)') +
       '<div style="font-size:11px;color:var(--muted);">' + esc(i.opportunity_id || '') + ' · ' + esc(String(c.contact_email || c.contact_name || '')) +
-      ' · expires ' + esc(String(i.expires_at || '').slice(0, 10)) + '</div></div></div>';
+      (qexp ? ' · quote expires ' + esc(qexp) : '') +
+      ' · purges ' + esc(String(i.expires_at || '').slice(0, 10)) + '</div></div></div>';
   }).join('') : '<p class="empty-state">No intake yet.</p>';
 }
 
@@ -7658,15 +7661,20 @@ loadTenants();
                         # the proposal_followup store (facts-only builder), so the
                         # Movement card opens the Review-email modal. Not a raw
                         # template dump into the generic queue.
-                        from proposal_followup import extract_quote_facts
+                        from proposal_followup import extract_quote_facts, parse_proposal_filename
                         ctx_all = record.get("context") or {}
                         quote_facts = extract_quote_facts(body)
                         emails = list(ctx_all.get("emails") or [])
                         contact_email = fields.get("contact_email") or (emails[0] if emails else "")
+                        # Customer name from intake facts (never the "there" default).
+                        cust = (fields.get("customer_name") or ctx_all.get("contact_name") or "").strip()
+                        if cust.lower() == "there":
+                            cust = ""
+                        cust = cust or (data.get("customer_name") or "").strip()
                         recipients = []
                         seen_emails = set()
                         if contact_email:
-                            recipients.append({"email": contact_email, "name": fields.get("customer_name") or ""})
+                            recipients.append({"email": contact_email, "name": cust})
                             seen_emails.add(contact_email.lower())
                         for em in emails:
                             if em.lower() not in seen_emails:
@@ -7679,23 +7687,33 @@ loadTenants();
                         media_b64 = data.get("media_base64") or data.get("image_base64") or data.get("audio_base64") or ""
                         if isinstance(att_in, dict) and (att_in.get("content_base64") or att_in.get("data_b64")):
                             attachment = att_in
+                        elif isinstance(att_in, dict) and (att_in.get("filename") or att_in.get("name")):
+                            # Filename-only attachment record (bytes may ride separately).
+                            attachment = att_in
                         elif media_b64 and (filename or "").lower().endswith(".pdf"):
                             attachment = {
                                 "filename": filename or "proposal.pdf",
                                 "content_base64": media_b64,
                             }
+                        if attachment is None:
+                            parsed_pdf = parse_proposal_filename(body)
+                            if parsed_pdf:
+                                attachment = {"filename": parsed_pdf}
                         pf_payload = {
                             "opportunity_id": opportunity_id,
-                            "customer_name": fields.get("customer_name") or "",
+                            "customer_name": cust,
                             "recipients": recipients,
                             "quote": quote_facts,
                             "language_preference": "es" if spanish_pref else "en",
                             "spanish_close": bool(spanish_pref),
                             "attachment": attachment,
-                            "signature": {},
                             "task_type": "proposal_followup",
                             "send_mode": "one",
                         }
+                        if isinstance(data.get("company_profile"), dict) and data.get("company_profile"):
+                            pf_payload["company_profile"] = data.get("company_profile")
+                        if isinstance(data.get("signature"), dict) and data.get("signature"):
+                            pf_payload["signature"] = data.get("signature")
                         try:
                             style = runtime.style_profiles.profile(tenant)
                             pf_result = runtime.proposal_followups.create(

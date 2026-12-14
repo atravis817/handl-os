@@ -61,6 +61,9 @@ DEFAULT_COMPANY_PROFILE: Dict[str, Any] = {
         "production guarantee",
     ],
     "blurb_extra": "",
+    # User signature block (playbook: name / company / phone).
+    "signature_name": "",
+    "signature_phone": "",
 }
 
 DEFAULT_NEXT_STEP = (
@@ -203,6 +206,34 @@ def extract_quote_facts(text: str) -> Dict[str, str]:
     return facts
 
 
+# Proposal PDF filename in free text: "Proposal: X.pdf", "Attachment: X.pdf",
+# "File: X.pdf" / "Filename: X.pdf", or a bare X.pdf token.
+_PDF_LABELED_RE = re.compile(
+    r"(?:proposal|attachment|file|filename|pdf|document)\s*[:\-–]\s*([^\s;,]+\.(?:pdf))",
+    re.I,
+)
+_PDF_BARE_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9_\-]*\.(?:pdf))", re.I)
+
+
+def parse_proposal_filename(text: str) -> str:
+    """Pull a proposal PDF filename out of free text. Empty when none is present.
+
+    Never invents a filename and never treats a share URL as a file.
+    """
+    raw = (text or "")
+    m = _PDF_LABELED_RE.search(raw)
+    if m:
+        name = (m.group(1) or "").strip().strip(",;")
+        if name and not URL_RE.match(name):
+            return name
+    m = _PDF_BARE_RE.search(raw)
+    if m:
+        name = (m.group(1) or "").strip().strip(",;")
+        if name and not URL_RE.match(name):
+            return name
+    return ""
+
+
 def normalize_quote(raw: Optional[Dict[str, Any]]) -> Dict[str, str]:
     """Keep only known quote/deal fact keys, as trimmed strings. No invention."""
     out: Dict[str, str] = {}
@@ -256,7 +287,11 @@ def normalize_recipients(raw: Optional[List[Any]]) -> List[Dict[str, str]]:
 
 
 def normalize_attachment(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The proposal rides as a FILE. Share links are refused."""
+    """The proposal rides as a FILE. Share links are refused.
+
+    A filename without bytes is kept as a filename-only record (content pending)
+    so the attachment is present on the draft — never silently dropped.
+    """
     if not raw:
         return None
     if isinstance(raw, str):
@@ -274,6 +309,7 @@ def normalize_attachment(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
     data_b64 = (raw.get("content_base64") or raw.get("data_b64") or "").strip()
     size = raw.get("size")
     content: bytes = b""
+    has_bytes = bool(data_b64) or (raw.get("content") is not None)
     if data_b64:
         try:
             content = base64.b64decode(data_b64)
@@ -289,7 +325,7 @@ def normalize_attachment(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
         size = int(size or 0)
     except (TypeError, ValueError):
         size = 0
-    if size <= 0:
+    if has_bytes and size <= 0:
         raise ProposalFollowupError("invalid_attachment", "Attachment file is empty.")
     att: Dict[str, Any] = {
         "filename": filename,
@@ -301,6 +337,10 @@ def normalize_attachment(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
     }
     if content:
         att["data_b64"] = base64.b64encode(content).decode("ascii")
+    else:
+        # Filename-only: the proposal file is named in the input but its bytes
+        # were not uploaded here. Keep the record so the modal sees the file.
+        att["content_pending"] = True
     return att
 
 
@@ -664,8 +704,23 @@ class ProposalFollowupStore:
         send_mode = (data.get("send_mode") or "one").strip().lower() or "one"
         if send_mode not in ("one", "separate"):
             raise ProposalFollowupError("invalid_request", "send_mode must be 'one' or 'separate'.")
-        profile = merge_company_profile(data.get("company_profile")) if data.get("company_profile") else self.company_profile(tid)
+        # Tenant company profile (saved config) is the base; any keys the caller
+        # supplies win. Partial overrides never wipe the saved blurb/warranties.
+        raw_profile = dict(self.company_profile(tid))
+        for key, val in (data.get("company_profile") or {}).items():
+            if key in DEFAULT_COMPANY_PROFILE:
+                raw_profile[key] = val
+        profile = merge_company_profile(raw_profile)
         signature = data.get("signature") if isinstance(data.get("signature"), dict) else {}
+        if not any((signature.get(k) or "").strip() for k in ("name", "company", "phone")):
+            # User signature from the company profile (name / company / phone).
+            derived = {
+                "name": (profile.get("signature_name") or "").strip(),
+                "company": (profile.get("company_name") or "").strip(),
+                "phone": (profile.get("signature_phone") or "").strip(),
+            }
+            if any(derived.values()):
+                signature = derived
         language = ((data.get("language") or data.get("language_preference") or "en") or "en").strip().lower()
         spanish_pref = language.startswith("es") or bool(data.get("spanish_preference"))
         spanish_close = bool(data.get("spanish_close")) and spanish_pref
@@ -673,6 +728,8 @@ class ProposalFollowupStore:
         highlights = (data.get("highlights") or "").strip()
         next_step = (data.get("next_step") or "").strip()
         customer_name = (data.get("customer_name") or data.get("name") or "").strip()
+        if customer_name.lower() == "there":
+            customer_name = ""
         if not customer_name:
             first = recipients[0] if recipients else {}
             customer_name = (first.get("name") or "").strip() or (first.get("email") or "").split("@")[0]

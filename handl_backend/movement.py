@@ -48,6 +48,8 @@ STREAM_LABELS = {
 AUTH_AUTO = "auto"
 AUTH_NEEDS_YOU = "needs-you"
 AUTH_GATED = "gated"
+# A human one-push approve+send — honest, distinct from policy auto-send.
+AUTH_HUMAN = "human_approved"
 
 REV_BEFORE = "before_provider_handoff"
 REV_HANDED = "handed_off"
@@ -76,6 +78,23 @@ def authority_state_for_queue(status: str, send_authority_enabled: bool = False)
     if st == "SENT":
         return AUTH_AUTO
     return AUTH_GATED
+
+
+def send_authority_map(authority_rows: Optional[List[Dict[str, Any]]]) -> Dict[str, str]:
+    """item_id -> authority_state from send audit records (newest record wins).
+
+    The itemized stream must render the real state of the send — human_approved
+    for a one-push, not a generic auto.
+    """
+    states: Dict[str, str] = {}
+    for r in authority_rows or []:
+        action = r.get("action") or ""
+        if action not in ("send_handed_off", "send_handoff_started"):
+            continue
+        item_id = (r.get("after") or {}).get("item_id") or (r.get("before") or {}).get("item_id") or ""
+        if item_id and item_id not in states:
+            states[item_id] = r.get("authority_state") or AUTH_AUTO
+    return states
 
 
 def _item(
@@ -125,12 +144,17 @@ def _queue_items_as_movement(
     send_authority_enabled: bool = False,
     default_agent: str = "closer",
     default_process: str = "draft_autopilot",
+    send_states: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for it in items or []:
         status = (it.get("status") or "").upper()
         rev = reversibility(status)
         state = authority_state_for_queue(status, send_authority_enabled)
+        if status == "SENT" and send_states:
+            # Real authority_state from the send/audit record (human_approved
+            # for a one-push) — never a generic auto claim.
+            state = send_states.get(str(it.get("id") or "")) or state
         task = it.get("task_type") or "draft"
         opp = it.get("opportunity_id") or ""
         if status == "PENDING_APPROVAL":
@@ -194,7 +218,11 @@ def _proposal_screen(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _proposal_items_as_movement(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _proposal_items_as_movement(
+    records: List[Dict[str, Any]],
+    *,
+    send_states: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, Any]]:
     """Proposal follow-up drafts: needs-you cards with the review screen inline."""
     out: List[Dict[str, Any]] = []
     for rec in records or []:
@@ -229,7 +257,9 @@ def _proposal_items_as_movement(records: List[Dict[str, Any]]) -> List[Dict[str,
             subtitle = ", ".join(rec.get("to") or []) or "sent"
             rec_action = ""
             rec_id = ""
-            state = AUTH_AUTO
+            # Real authority_state from the send/audit record (human_approved
+            # for the one-push) — never a generic auto claim.
+            state = (send_states or {}).get(str(rec.get("id") or "")) or AUTH_HUMAN
             stage = "handed_off"
         else:
             title = f"Proposal nudge draft for {name}"
@@ -289,17 +319,20 @@ def build_movement(
     """
     items: List[Dict[str, Any]] = []
 
+    # Real authority_state of each send, from the send/audit record.
+    send_states = send_authority_map(authority_rows)
+
     # --- Approval queue (drafts awaiting sign-off / approved / sent) ---
     q_items = list(queue_items or [])
     pending = [i for i in q_items if (i.get("status") or "").upper() == "PENDING_APPROVAL"]
     approved = [i for i in q_items if (i.get("status") or "").upper() == "APPROVED"]
     sent = [i for i in q_items if (i.get("status") or "").upper() == "SENT"]
-    items.extend(_queue_items_as_movement(pending, stream=STREAM_APPROVAL, send_authority_enabled=send_authority_enabled))
-    items.extend(_queue_items_as_movement(approved, stream=STREAM_DRAFTS, send_authority_enabled=send_authority_enabled))
-    items.extend(_queue_items_as_movement(sent, stream=STREAM_SENDS, send_authority_enabled=send_authority_enabled))
+    items.extend(_queue_items_as_movement(pending, stream=STREAM_APPROVAL, send_authority_enabled=send_authority_enabled, send_states=send_states))
+    items.extend(_queue_items_as_movement(approved, stream=STREAM_DRAFTS, send_authority_enabled=send_authority_enabled, send_states=send_states))
+    items.extend(_queue_items_as_movement(sent, stream=STREAM_SENDS, send_authority_enabled=send_authority_enabled, send_states=send_states))
 
     # --- Proposal follow-up (draft-only emails awaiting their one-push) ---
-    items.extend(_proposal_items_as_movement(proposal_followups or []))
+    items.extend(_proposal_items_as_movement(proposal_followups or [], send_states=send_states))
 
     # --- Triage / deal health ---
     for d in deals or []:

@@ -5350,6 +5350,226 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         listed_item = next(i for i in listing["items"] if i.get("id") == pf_id)
         self.assertEqual((listed_item.get("flags") or {}).get("quote_expiration"), "2026-12-31")
 
+    # 03c133a4 — composer gaps: name, PDF attachment, signature, company profile.
+    def test_intake_composer_uses_name_attachment_signature_and_company(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("qa-composer@example.com")
+        # Save the tenant company profile (blurb + warranties + user signature).
+        code, prof_res, _ = self.request("/proposal-followup/company", {
+            "company_profile": {
+                "company_name": "Acme Solar",
+                "years_in_business": "30",
+                "installs": "120,000+",
+                "services_handled": "design, permits, utility paperwork, and permission to operate",
+                "warranties": [
+                    "workmanship warranty",
+                    "equipment warranty",
+                    "roof penetration warranty",
+                    "production guarantee",
+                ],
+                "signature_name": "REDACTED_NAME",
+                "signature_phone": "(REDACTED_PHONE",
+            },
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, res, _ = self.request("/intake/media", {
+            "kind": "template",
+            "filename": "deal-context.txt",
+            "opportunity_id": "OPP-QA-RECHECK",
+            "task_type": "proposal",
+            "text": (
+                "Customer: QA Recheck\n"
+                "Email: qa.recheck@example.com\n"
+                "Monthly payment: $255.08\n"
+                "System size: 9.43 kW\n"
+                "Quote expiration: 2026-12-31\n"
+                "Proposal: First_Last_REDACTED_CLIENT_Proposal.pdf\n"
+            ),
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        pf_id = res.get("proposal_followup_id") or (res.get("intake") or {}).get("proposal_followup_id")
+        self.assertTrue(pf_id, res)
+        code, rec, _ = self.request("/proposal-followup/" + pf_id, method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        item = rec.get("item") or rec
+        body = item.get("body") or ""
+        # 1. Customer name from intake facts — not the "there" default.
+        self.assertIn("Hi QA Recheck", body)
+        self.assertNotIn("Hi there", body)
+        self.assertEqual((item.get("customer_name") or "").strip(), "QA Recheck")
+        # 2. Proposal PDF attachment parsed from the filename in the input.
+        att = item.get("attachment") or {}
+        self.assertEqual(att.get("filename"), "First_Last_REDACTED_CLIENT_Proposal.pdf")
+        self.assertTrue((item.get("flags") or {}).get("attachment_file"))
+        self.assertNotIn("No proposal PDF", str(rec.get("screen") or item.get("attachment") or ""))
+        # 3. Signature is the user signature (name / company / phone), not bare sign-off.
+        self.assertIn("REDACTED_NAME", body)
+        self.assertIn("Acme Solar", body)
+        self.assertIn("(REDACTED_PHONE", body)
+        # 4. Company profile blurb + warranties sections applied.
+        self.assertIn("30 years in business", body)
+        self.assertIn("120,000+", body)
+        self.assertIn("design, permits, utility paperwork, and permission to operate", body)
+        self.assertIn("workmanship warranty", body)
+        self.assertIn("production guarantee", body)
+        self.assertIn("10 minutes this week", body)
+
+    def test_parse_proposal_filename_and_filename_only_attachment(self) -> None:
+        from proposal_followup import normalize_attachment, parse_proposal_filename, ProposalFollowupError
+
+        self.assertEqual(
+            parse_proposal_filename("Proposal: First_Last_REDACTED_CLIENT_Proposal.pdf"),
+            "First_Last_REDACTED_CLIENT_Proposal.pdf",
+        )
+        self.assertEqual(
+            parse_proposal_filename("Attachment: Maria_Mota_Proposal.pdf"),
+            "Maria_Mota_Proposal.pdf",
+        )
+        self.assertEqual(parse_proposal_filename("no pdf here"), "")
+        att = normalize_attachment({"filename": "QA_Recheck_Proposal.pdf"})
+        self.assertEqual(att["filename"], "QA_Recheck_Proposal.pdf")
+        self.assertTrue(att.get("content_pending"))
+        with self.assertRaises(ProposalFollowupError):
+            normalize_attachment({"filename": "x.pdf", "url": "https://files.example.com/share/abc"})
+
+    def test_customer_name_from_intake_not_there(self) -> None:
+        from intake_media import extract_deal_context, context_to_draft_fields
+
+        # "QA Recheck" is all-caps first token — still the customer name.
+        ctx = extract_deal_context("Customer: QA Recheck\nEmail: qa.recheck@example.com\n")
+        self.assertEqual(ctx.get("contact_name"), "QA Recheck")
+        fields = context_to_draft_fields(ctx)
+        self.assertEqual(fields.get("customer_name"), "QA Recheck")
+        # create() treats the "there" placeholder as empty (falls back to recipient).
+        from proposal_followup import ProposalFollowupStore
+        store = ProposalFollowupStore(db_path=os.path.join(self._tmp, "qa-name.db"))
+        res = store.create("qa-name@example.com", {
+            "opportunity_id": "OPP-N",
+            "customer_name": "there",
+            "recipients": [{"email": "qa.recheck@example.com", "name": "QA Recheck"}],
+            "quote": {"monthly_payment": "100", "system_size": "5 kW"},
+        })
+        self.assertEqual(res["drafts"][0]["customer_name"], "QA Recheck")
+        self.assertIn("Hi QA Recheck", res["drafts"][0]["body"])
+
+    # de1d2d9f — phone header honest + one quote expiration everywhere.
+    def test_phone_header_is_contact_phone_and_opp_fallback_not_contact(self) -> None:
+        import server as server_mod
+        src = open(server_mod.__file__, encoding="utf-8").read()
+        # The stale table header must be Contact Phone — not a bare generic "Phone".
+        self.assertIn("Contact Phone</th>", src)
+        # Opportunity fallback is explicitly not-contact in the cell.
+        self.assertIn("not contact", src)
+        self.assertNotIn("main phone fallback", src)
+
+    def test_quote_expiration_one_source_never_today_plus_365(self) -> None:
+        import datetime as _dt
+        from intake_media import extract_deal_context
+        from proposal_followup import extract_quote_facts, parse_quote_expiration
+
+        text = "Quote expiration: 2026-12-31\nMonthly payment: $255.08\nSystem size: 9.43 kW"
+        wrong = (_dt.date.today() + _dt.timedelta(days=365)).isoformat()
+        # Parsed once from the text, used everywhere: intake context + pf facts.
+        self.assertEqual(parse_quote_expiration(text), "2026-12-31")
+        self.assertEqual(extract_quote_facts(text).get("expiration"), "2026-12-31")
+        ctx = extract_deal_context(text)
+        self.assertEqual(ctx.get("quote_expiration"), "2026-12-31")
+        self.assertNotEqual(ctx.get("quote_expiration"), wrong)
+
+    def test_intake_list_context_carries_quote_expiration(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("qa-expiry@example.com")
+        code, res, _ = self.request("/intake/media", {
+            "kind": "template",
+            "filename": "deal-context.txt",
+            "opportunity_id": "OPP-QA-EXP",
+            "task_type": "proposal",
+            "text": (
+                "Customer: QA Recheck\n"
+                "Email: qa.recheck@example.com\n"
+                "Monthly payment: $255.08\n"
+                "System size: 9.43 kW\n"
+                "Quote expiration: 2026-12-31\n"
+            ),
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, listing, _ = self.request("/intake/media", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        items = listing.get("items") or []
+        self.assertTrue(items)
+        ctx = items[0].get("context") or {}
+        # Same quote expiration as pf flags — never the retention today+365 date.
+        self.assertEqual(ctx.get("quote_expiration"), "2026-12-31")
+        import datetime as _dt
+        wrong = (_dt.date.today() + _dt.timedelta(days=365)).isoformat()
+        self.assertNotEqual(ctx.get("quote_expiration"), wrong)
+
+    # e9d477e7 — Sends stream row renders the real authority_state from the audit.
+    def test_sends_stream_row_is_human_approved_for_one_push(self) -> None:
+        from movement import build_movement, AUTH_HUMAN
+
+        authority_rows = [
+            {"audit_id": "a2", "action": "send_handed_off", "authority_state": "human_approved",
+             "after": {"item_id": "q1"}, "before": {"item_id": "q1"}},
+            {"audit_id": "a1", "action": "send_handoff_started", "authority_state": "human_approved",
+             "after": {"item_id": "q1"}, "before": {"item_id": "q1"}},
+        ]
+        payload = build_movement(
+            queue_items=[
+                {"id": "q1", "opportunity_id": "OPP-1", "task_type": "followup_touch", "status": "SENT",
+                 "draft_text": "hi", "to_email": "a@b.com"},
+            ],
+            authority_rows=authority_rows,
+            send_authority_enabled=False,
+        )
+        row = next(i for i in payload["items"] if i["id"] == "queue:q1")
+        self.assertEqual(row["authority_state"], AUTH_HUMAN)
+        self.assertEqual(row["authority_state"], "human_approved")
+        # Proposal follow-up one-push sends match the audit too.
+        payload2 = build_movement(
+            proposal_followups=[
+                {"id": "pf-1", "customer_name": "Maria", "status": "SENT",
+                 "to": ["m@x.com"], "facts": {}, "task_type": "proposal_followup"},
+            ],
+            authority_rows=[
+                {"audit_id": "a3", "action": "send_handed_off", "authority_state": "human_approved",
+                 "after": {"item_id": "pf-1"}, "before": {}},
+            ],
+            send_authority_enabled=False,
+        )
+        row2 = next(i for i in payload2["items"] if i["id"] == "pf:pf-1")
+        self.assertEqual(row2["authority_state"], "human_approved")
+
+    def test_one_push_sms_movement_stream_is_human_approved(self) -> None:
+        from outbound import MockSmsProvider, one_push_approve_send_sms
+        from movement import build_movement
+
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        tenant = "qa-stream@example.com"
+        self._pro(tenant)
+        item = self.runtime.queue.enqueue(
+            tenant, "OPP-STREAM", "followup_touch",
+            "Hi, quick check-in on your solar project. Estimates are preliminary and subject to site survey, utility, and AHJ approval.",
+            to_email="stream@example.com",
+        )
+        result = one_push_approve_send_sms(
+            tenant_id=tenant, queue=self.runtime.queue, authority=self.runtime.authority,
+            item_id=item.id, actor=tenant, to_phone="555-123-4567", provider=MockSmsProvider(),
+        )
+        self.assertEqual(result["authority_state"], "human_approved")
+        audit_rows = self.runtime.authority.list_audit(tenant, limit=20)
+        payload = build_movement(
+            queue_items=[self.runtime.queue._get(tenant, item.id).__dict__ if hasattr(self.runtime.queue._get(tenant, item.id), "__dict__") else {
+                "id": item.id, "opportunity_id": "OPP-STREAM", "task_type": "followup_touch",
+                "status": "SENT", "draft_text": "hi", "to_email": "stream@example.com",
+            }],
+            authority_rows=audit_rows,
+            send_authority_enabled=False,
+        )
+        row = next(i for i in payload["items"] if i["id"] == "queue:" + item.id)
+        self.assertEqual(row["authority_state"], "human_approved")
+        self.assertNotEqual(row["authority_state"], "auto")
+
 
 if __name__ == "__main__":
     unittest.main()
