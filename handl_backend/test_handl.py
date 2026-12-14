@@ -1862,7 +1862,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.1.3", html)
+        self.assertIn("v2.1.4", html)
 
 
 
@@ -2614,10 +2614,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.1.3")
+        self.assertEqual(res["version"], "2.1.4")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.1.3", html)
+        self.assertIn("v2.1.4", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2728,7 +2728,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.1.3")
+        self.assertEqual(m["whats_new"]["version"], "2.1.4")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2850,7 +2850,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.1.3")
+        self.assertEqual(wn["version"], "2.1.4")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4311,6 +4311,50 @@ class TestMovementAndAutopilotEndpoints(HttpTestBase):
         ):
             self.assertIn(needle, html, f"missing {needle}")
 
+    def test_movement_ui_polish_class_hooks(self) -> None:
+        """Presentation hooks for the Movement mini-render cards (v2.1.4 polish)."""
+        code, body, _ = self._raw_get("/")
+        self.assertEqual(code, 200)
+        html = body.decode("utf-8")
+        for needle in (
+            "mv-card",
+            "mv-card--needs",
+            "mv-act",
+            "mv-tag",
+            "mv-rev-line",
+            "mv-stream",
+            "mv-open-full",
+            "mvHero",
+            "mvMoving",
+            "mvNeeds",
+            "mvAuto",
+            "mvGated",
+            "mvHuman",
+            "mvSendAuth",
+            "mvSendAuthLabel",
+            "templates-only auto-send",
+            "one-push send",
+            "Reversible until provider handoff",
+            "Handed off · not reversible",
+            "the only prompt surface",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
+        # Hero "moving" must not be the total count mislabeled.
+        self.assertIn('id="mvMoving"', html)
+        self.assertNotIn('id="mvTotal"', html)
+        # Action buttons stay on class hooks + addEventListener (no nested quotes).
+        self.assertIn("mv-act", html)
+        self.assertIn("addEventListener", html)
+        self.assertNotIn("onclick=\"", html.split("function mvCard")[1].split("async function loadMovement")[0])
+        # Honest send-authority chip: templates-only when policy send is on.
+        from authority import SEND_AUTHORITY_ENABLED
+        if SEND_AUTHORITY_ENABLED:
+            self.assertIn("Send authority ON · templates-only auto-send", html)
+        # Tap targets and a11y hooks on movement actions.
+        self.assertIn("min-height:44px", html)
+        self.assertIn("aria-label", html)
+        self.assertIn("focus-visible", html)
+
 
 # ---------------------------------------------------------------------------
 # Stale-pipeline re-engagement auto-enroll (autonomy ladder rung 2)
@@ -5344,7 +5388,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.1.3",
+            "v2.1.4",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code

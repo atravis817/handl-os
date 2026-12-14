@@ -567,6 +567,10 @@ def build_movement(
             "moving": len(moving),
             "streams": {key: sum(1 for i in items if i.get("stream") == key) for key in STREAM_ORDER},
             "send_authority_enabled": bool(send_authority_enabled),
-            "send_authority_note": "OFF — policy auto-send disabled; human one-push approve+send available" if not send_authority_enabled else "ON",
+            "send_authority_note": (
+                "ON — templates-only policy auto-send"
+                if send_authority_enabled
+                else "OFF — policy auto-send disabled; human one-push approve+send available"
+            ),
         },
     }

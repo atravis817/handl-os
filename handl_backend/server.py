@@ -129,7 +129,7 @@ from proposal_followup import (
     proposal_screen,
 )
 
-HANDL_VERSION = "2.1.3"
+HANDL_VERSION = "2.1.4"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -714,39 +714,65 @@ def create_handler(runtime: HandlRuntime):
     #mobileThemeBtn { display: inline-flex; }
   }
   /* Movement screen — compact process-stream cards, 390px-friendly */
-  .mv-wrap { display:flex; flex-direction:column; gap:12px; }
+  .mv-wrap { display:flex; flex-direction:column; gap:12px; max-width:100%; overflow-x:hidden; }
   .mv-hero { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-  .mv-chip { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); background:rgba(255,255,255,0.03); color:var(--muted); transition: transform .18s ease, background .18s ease; }
-  .mv-chip strong { color:var(--text); font-size:12px; }
+  .mv-chip { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); background:rgba(255,255,255,0.03); color:var(--muted); transition: background .18s ease, border-color .18s ease, color .18s ease; }
+  .mv-chip strong { color:var(--text); font-size:12px; font-variant-numeric:tabular-nums; }
   .mv-chip.needs { background:rgba(245,158,11,0.12); border-color:rgba(245,158,11,0.28); color:var(--amber); }
   .mv-chip.moving { background:rgba(16,185,129,0.10); border-color:rgba(16,185,129,0.24); color:var(--green); }
   .mv-chip.gated { background:rgba(99,102,241,0.10); border-color:rgba(99,102,241,0.22); color:var(--accent); }
-  .mv-lane { border:1px solid var(--border); border-radius:var(--r-md); padding:12px; background:var(--card); }
-  .mv-lane.needs { border-color:rgba(245,158,11,0.35); }
+  .mv-chip.auto { background:rgba(16,185,129,0.08); border-color:rgba(16,185,129,0.20); color:var(--green); }
+  .mv-chip.human { background:rgba(16,185,129,0.06); border-color:rgba(16,185,129,0.16); color:var(--green); }
+  .mv-lane { border:1px solid var(--border); border-radius:var(--r-md); padding:12px; background:var(--card); max-width:100%; }
+  .mv-lane.needs { border-color:rgba(245,158,11,0.38); background:rgba(245,158,11,0.05); }
   .mv-lane-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:8px; }
-  .mv-lane-head h3 { margin:0; font-size:13px; font-weight:650; letter-spacing:-0.01em; }
-  .mv-lane-head span { font-size:11px; color:var(--muted); }
-  .mv-card { display:flex; flex-direction:column; gap:6px; padding:10px 12px; border:1px solid var(--border); border-radius:var(--r-sm); margin-bottom:8px; background:transparent; transition: transform .16s ease, border-color .16s ease, opacity .2s ease; }
+  .mv-lane-head h3 { margin:0; font-size:13px; font-weight:650; letter-spacing:-0.01em; color:var(--text); }
+  .mv-lane-head span { font-size:11px; color:var(--muted); text-align:right; }
+  .mv-card { display:flex; flex-direction:column; gap:4px; padding:10px 12px; border:1px solid var(--border); border-radius:var(--r-sm); margin-bottom:8px; background:transparent; transition: border-color .16s ease, background .16s ease, opacity .2s ease; min-width:0; }
   .mv-card:last-child { margin-bottom:0; }
-  .mv-card:hover { transform: translateY(-1px); border-color:rgba(99,102,241,0.35); }
+  .mv-card:hover { border-color:rgba(99,102,241,0.32); }
+  .mv-card--needs { border-color:rgba(245,158,11,0.32); background:rgba(245,158,11,0.04); }
+  .mv-card--needs:hover { border-color:rgba(245,158,11,0.5); }
   .mv-card-top { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; }
-  .mv-title { font-size:12.5px; font-weight:600; line-height:1.3; color:var(--text); }
-  .mv-sub { font-size:11px; color:var(--muted); line-height:1.35; }
-  .mv-meta { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
-  .mv-tag { display:inline-flex; align-items:center; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:650; letter-spacing:0.01em; border:1px solid var(--border); color:var(--muted); }
+  .mv-title { font-size:12.5px; font-weight:600; line-height:1.35; color:var(--text); min-width:0; overflow-wrap:anywhere; }
+  .mv-sub { font-size:11px; color:var(--muted); line-height:1.35; overflow-wrap:anywhere; }
+  .mv-meta { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; font-size:10.5px; color:var(--muted); min-width:0; }
+  .mv-meta .mv-dot { opacity:0.45; }
+  .mv-tag { display:inline-flex; align-items:center; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:650; letter-spacing:0.01em; border:1px solid var(--border); color:var(--muted); white-space:nowrap; }
   .mv-tag.auto { color:var(--green); border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.1); }
   .mv-tag.human { color:var(--green); border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.1); }
   .mv-tag.needs-you { color:var(--amber); border-color:rgba(245,158,11,0.3); background:rgba(245,158,11,0.1); }
   .mv-tag.gated { color:var(--accent); border-color:rgba(99,102,241,0.28); background:rgba(99,102,241,0.1); }
-  .mv-tag.rev { color:var(--amber); }
-  .mv-tag.norev { color:var(--muted); }
-  .mv-rec { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding-top:6px; border-top:1px dashed var(--border); }
-  .mv-rec-text { flex:1; min-width:140px; font-size:11.5px; color:var(--text); }
-  .mv-stream { margin-top:2px; }
+  .mv-rev-line { font-size:10.5px; color:var(--muted); letter-spacing:0.01em; }
+  .mv-rev-line.is-rev { color:var(--amber); }
+  .mv-rev-line.is-handed { color:var(--muted); opacity:0.85; }
+  .mv-rec { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding-top:8px; border-top:1px dashed var(--border); margin-top:2px; }
+  .mv-rec-text { flex:1; min-width:120px; font-size:11.5px; color:var(--text); line-height:1.35; }
+  .mv-stream { margin-top:2px; min-width:0; }
   .mv-empty { font-size:12px; color:var(--muted); padding:8px 4px; }
-  .mv-stream-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:10px; }
-  html[data-theme="light"] .mv-chip, html[data-theme="light"] .mv-card { background:rgba(15,17,23,0.02); }
-  @media (prefers-reduced-motion: reduce) { .mv-card, .mv-chip { transition:none; } }
+  .mv-stream-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr)); gap:10px; max-width:100%; }
+  .mv-act, .mv-open-full { min-height:44px; min-width:44px; }
+  .mv-act { padding:10px 14px; font-size:12px; }
+  .mv-act:focus-visible, .mv-open-full:focus-visible, .mv-chip:focus-visible, .btn:focus-visible, .nav-btn:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px;
+  }
+  html[data-theme="light"] .mv-chip { background:rgba(15,17,23,0.03); }
+  html[data-theme="light"] .mv-chip.needs { background:rgba(217,119,6,0.10); }
+  html[data-theme="light"] .mv-chip.moving,
+  html[data-theme="light"] .mv-chip.auto { background:rgba(5,150,105,0.10); }
+  html[data-theme="light"] .mv-chip.gated { background:rgba(79,70,229,0.10); }
+  html[data-theme="light"] .mv-chip.human { background:rgba(5,150,105,0.07); }
+  html[data-theme="light"] .mv-card { background:rgba(15,17,23,0.015); }
+  html[data-theme="light"] .mv-card--needs { background:rgba(217,119,6,0.05); border-color:rgba(217,119,6,0.28); }
+  html[data-theme="light"] .mv-lane.needs { background:rgba(217,119,6,0.04); border-color:rgba(217,119,6,0.28); }
+  html[data-theme="light"] .mv-tag.auto,
+  html[data-theme="light"] .mv-tag.human { color:#047857; border-color:rgba(5,150,105,0.28); background:rgba(5,150,105,0.10); }
+  html[data-theme="light"] .mv-tag.needs-you { color:#b45309; border-color:rgba(217,119,6,0.28); background:rgba(217,119,6,0.10); }
+  html[data-theme="light"] .mv-tag.gated { color:#4338ca; border-color:rgba(79,70,229,0.28); background:rgba(79,70,229,0.08); }
+  html[data-theme="light"] .mv-rev-line.is-rev { color:#b45309; }
+  @media (prefers-reduced-motion: reduce) {
+    .mv-card, .mv-chip, .mv-act, .mv-open-full, .btn { transition:none !important; }
+  }
   .health-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); cursor:help; }
   .health-chip.healthy { background:rgba(16,185,129,0.14); color:var(--green); border-color:rgba(16,185,129,0.28); }
   .health-chip.at_risk { background:rgba(245,158,11,0.14); color:var(--amber); border-color:rgba(245,158,11,0.28); }
@@ -827,28 +853,29 @@ def create_handler(runtime: HandlRuntime):
         <p>Every process stream, itemized — transparency replaces prompts</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <span class="mv-chip" id="mvSendAuth">Send authority OFF</span>
-        <button class="btn btn-sm btn-ghost" onclick="loadMovement()">Refresh</button>
+        <span class="mv-chip" id="mvSendAuth" title="Send policy for this build">__SEND_AUTH_CHIP__</span>
+        <button class="btn btn-sm btn-ghost" id="mvRefreshBtn" aria-label="Refresh movement streams" onclick="loadMovement()">Refresh</button>
       </div>
     </div>
     <div class="mv-wrap">
-      <div class="mv-hero" id="mvHero">
-        <span class="mv-chip"><strong id="mvTotal">0</strong> moving</span>
-        <span class="mv-chip needs"><strong id="mvNeeds">0</strong> needs you</span>
-        <span class="mv-chip moving"><strong id="mvAuto">0</strong> auto</span>
-        <span class="mv-chip gated"><strong id="mvGated">0</strong> gated</span>
+      <div class="mv-hero" id="mvHero" role="status" aria-live="polite" aria-label="Movement summary">
+        <span class="mv-chip moving" title="Items visibly moving without asking you"><strong id="mvMoving">0</strong> moving</span>
+        <span class="mv-chip needs" title="The only prompt surface — one-push actions"><strong id="mvNeeds">0</strong> needs you</span>
+        <span class="mv-chip auto" title="Policy auto · templates-only where allowed"><strong id="mvAuto">0</strong> auto</span>
+        <span class="mv-chip gated" title="Held behind a gate or draft-only"><strong id="mvGated">0</strong> gated</span>
+        <span class="mv-chip human" title="You approved — human_approved, not auto"><strong id="mvHuman">0</strong> human</span>
       </div>
       <div class="mv-lane needs" id="mvNeedsLane">
         <div class="mv-lane-head">
           <h3>Needs you</h3>
-          <span>the only prompt surface</span>
+          <span>the only prompt surface · one-push actions</span>
         </div>
         <div id="mvNeedsList"><p class="mv-empty">Nothing waiting on you. Streams below keep moving.</p></div>
       </div>
       <div class="mv-lane">
         <div class="mv-lane-head">
           <h3>Streams</h3>
-          <span>triage · stale · sequences · drafts · proposal · queue · agents · sends · intake</span>
+          <span>moving without asking · open a card only when you want detail</span>
         </div>
         <div class="mv-stream-grid" id="mvStreams"><p class="mv-empty">Loading movement…</p></div>
       </div>
@@ -2579,31 +2606,45 @@ function mvTag(state) {
   const cls = st === 'auto' ? 'auto' : (st === 'needs-you' ? 'needs-you' : (st === 'human_approved' ? 'human' : 'gated'));
   return '<span class="mv-tag ' + cls + '">' + mvEsc(st) + '</span>';
 }
-function mvRevTag(item) {
-  if (item && item.reversible) return '<span class="mv-tag rev">reversible</span>';
-  if (item && item.reversibility === 'handed_off') return '<span class="mv-tag norev">handed off</span>';
-  return '<span class="mv-tag norev">' + mvEsc((item && item.reversibility) || 'locked') + '</span>';
+function mvRevLine(item) {
+  if (item && item.reversible) {
+    return '<div class="mv-rev-line is-rev">Reversible until provider handoff</div>';
+  }
+  if (item && item.reversibility === 'handed_off') {
+    return '<div class="mv-rev-line is-handed">Handed off · not reversible</div>';
+  }
+  return '<div class="mv-rev-line is-handed">' + mvEsc((item && item.reversibility) || 'not reversible') + '</div>';
+}
+function mvMetaLine(it) {
+  const bits = [];
+  if (it.agent_id) bits.push(mvEsc(it.agent_id));
+  if (it.process) bits.push(mvEsc(it.process));
+  if (it.stage) bits.push(mvEsc(it.stage));
+  return '<div class="mv-meta">' + bits.join('<span class="mv-dot" aria-hidden="true">·</span>') + '</div>';
 }
 function mvCard(it) {
   const rec = it.recommended_action || '';
   const recId = it.recommended_action_id || '';
   const canApprove = recId && recId.indexOf('approve:') === 0;
   const isPf = recId.indexOf('pf_review:') === 0 || recId.indexOf('pf_gap:') === 0;
-  return '<article class="mv-card" data-mv-id="' + mvEsc(it.id) + '">' +
+  const isNeeds = it.authority_state === 'needs-you';
+  const streamLabel = it.stream_label || it.stream || '';
+  return '<article class="mv-card' + (isNeeds ? ' mv-card--needs' : '') + '" data-mv-id="' + mvEsc(it.id) + '" data-mv-state="' + mvEsc(it.authority_state || '') + '">' +
     '<div class="mv-card-top"><div class="mv-title">' + mvEsc(it.title) + '</div>' + mvTag(it.authority_state) + '</div>' +
-    '<div class="mv-sub">' + mvEsc(it.subtitle || '') + '</div>' +
-    '<div class="mv-meta">' +
-      '<span class="mv-tag">' + mvEsc(it.agent_id || 'system') + '</span>' +
-      '<span class="mv-tag">' + mvEsc(it.process || it.stream_label || '') + '</span>' +
-      '<span class="mv-tag">' + mvEsc(it.stage || '') + '</span>' +
-      mvRevTag(it) +
-    '</div>' +
+    (it.subtitle ? '<div class="mv-sub">' + mvEsc(it.subtitle) + '</div>' : '') +
+    mvMetaLine(it) +
+    (streamLabel ? '<div class="mv-meta"><span class="mv-tag">' + mvEsc(streamLabel) + '</span></div>' : '') +
+    mvRevLine(it) +
     (rec ? '<div class="mv-rec"><div class="mv-rec-text">' + mvEsc(rec) + '</div>' +
-      (canApprove ? '<button class="btn btn-sm btn-green mv-act" data-act="approve" data-id="' + mvEsc(recId) + '">Approve</button>' : '') +
-      (canApprove ? '<button class="btn btn-sm btn-ghost mv-act" data-act="edit" data-id="' + mvEsc(recId) + '">Edit</button>' : '') +
-      (isPf ? '<button class="btn btn-sm btn-green mv-act" data-act="pf_review" data-id="' + mvEsc(recId) + '">Review email</button>' : '') +
+      (canApprove ? '<button type="button" class="btn btn-sm btn-green mv-act" data-act="approve" data-id="' + mvEsc(recId) + '" aria-label="Approve ' + mvEsc(rec) + '">Approve</button>' : '') +
+      (canApprove ? '<button type="button" class="btn btn-sm btn-ghost mv-act" data-act="edit" data-id="' + mvEsc(recId) + '" aria-label="Edit draft in Sign-Off Queue">Edit</button>' : '') +
+      (isPf ? '<button type="button" class="btn btn-sm btn-green mv-act" data-act="pf_review" data-id="' + mvEsc(recId) + '" aria-label="Review email draft">Review email</button>' : '') +
       '</div>' : '') +
   '</article>';
+}
+function mvSendAuthLabel(enabled) {
+  // Honest chip text: templates-only policy auto-send when ON; one-push when OFF.
+  return enabled ? 'Send authority ON · templates-only auto-send' : 'Send authority OFF · one-push send';
 }
 async function loadMovement() {
   try {
@@ -2613,14 +2654,19 @@ async function loadMovement() {
     window.__movement = data;
     const total = (data.summary && data.summary.total) || (data.items || []).length;
     const needs = (data.summary && data.summary.needs_you) || (data.needs_you || []).length;
-    const moving = (data.summary && data.summary.moving) || (data.moving || []).length;
-    const streams = (data.summary && data.summary.streams) || {};
-    let auto = 0, gated = 0;
-    (data.items || []).forEach(i => { if (i.authority_state === 'auto') auto++; else if (i.authority_state === 'gated') gated++; });
+    const moving = (data.summary && typeof data.summary.moving === 'number')
+      ? data.summary.moving
+      : (data.moving || []).length;
+    let auto = 0, gated = 0, human = 0;
+    (data.items || []).forEach(i => {
+      if (i.authority_state === 'auto') auto++;
+      else if (i.authority_state === 'gated') gated++;
+      else if (i.authority_state === 'human_approved') human++;
+    });
     const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
-    set('mvTotal', total); set('mvNeeds', needs); set('mvAuto', auto); set('mvGated', gated);
+    set('mvMoving', moving); set('mvNeeds', needs); set('mvAuto', auto); set('mvGated', gated); set('mvHuman', human);
     const sa = document.getElementById('mvSendAuth');
-    if (sa) sa.textContent = (data.summary && data.summary.send_authority_enabled) ? 'Send authority ON' : 'Send authority OFF · auto-send off · one-push send';
+    if (sa) sa.textContent = mvSendAuthLabel(Boolean(data.summary && data.summary.send_authority_enabled));
     const needsList = document.getElementById('mvNeedsList');
     if (needsList) {
       const rows = data.needs_you || [];
@@ -2656,7 +2702,7 @@ function renderMovementStrip(data) {
     '<span class="mv-chip needs"><strong>' + needs + '</strong> needs you</span>' +
     '<span class="mv-chip moving"><strong>' + moving + '</strong> moving</span>' +
     chips +
-    '<button class="btn btn-sm mv-open-full">Full movement</button>';
+    '<button type="button" class="btn btn-sm mv-open-full" aria-label="Open full Movement screen">Full movement</button>';
 }
 async function loadMovementStrip() {
   if (window.__movement) { renderMovementStrip(window.__movement); }
@@ -4874,7 +4920,14 @@ refreshSessionState().then(() => {
 
         def do_GET(self) -> None:
             if self.path == "/" or self.path.startswith("/?"):
-                body = self._html_with_nonce(INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION))
+                body = self._html_with_nonce(
+                    INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).replace(
+                        "__SEND_AUTH_CHIP__",
+                        "Send authority ON · templates-only auto-send"
+                        if SEND_AUTHORITY_ENABLED
+                        else "Send authority OFF · one-push send",
+                    )
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
