@@ -4038,5 +4038,221 @@ class TestStalePipelineEndpoints(HttpTestBase):
             self.assertIn(needle, html, f"missing {needle}")
 
 
+# ---------------------------------------------------------------------------
+# Step 2 — Movement screen + draft-only autopilot
+# ---------------------------------------------------------------------------
+class TestMovementData(TempDirMixin, unittest.TestCase):
+    def test_authority_state_and_reversibility_mapping(self) -> None:
+        from movement import authority_state_for_queue, reversibility, build_movement
+
+        self.assertEqual(authority_state_for_queue("PENDING_APPROVAL"), "needs-you")
+        self.assertEqual(authority_state_for_queue("APPROVED", send_authority_enabled=False), "gated")
+        self.assertEqual(authority_state_for_queue("APPROVED", send_authority_enabled=True), "auto")
+        self.assertEqual(authority_state_for_queue("SENT"), "auto")
+
+        before = reversibility("PENDING_APPROVAL")
+        self.assertTrue(before["reversible"])
+        self.assertEqual(before["reversibility"], "before_provider_handoff")
+        after = reversibility("SENT")
+        self.assertFalse(after["reversible"])
+        self.assertEqual(after["reversibility"], "handed_off")
+
+        payload = build_movement(
+            queue_items=[
+                {"id": "q1", "opportunity_id": "OPP-1", "task_type": "stage4_followup", "status": "PENDING_APPROVAL", "draft_text": "hi"},
+                {"id": "q2", "opportunity_id": "OPP-2", "task_type": "followup_touch", "status": "SENT", "draft_text": "hi", "to_email": "a@b.com"},
+            ],
+            deals=[
+                {"opportunity_id": "OPP-1", "name": "Alex", "reasons": ["Stage 4 stalled (18d > 14d)"], "health_band": "at_risk",
+                 "next_action": {"action": "Send Stage-4 follow-up", "agent": "closer"}},
+            ],
+            send_authority_enabled=False,
+        )
+        self.assertEqual(payload["summary"]["send_authority_enabled"], False)
+        self.assertIn("needs_you", payload)
+        self.assertIn("streams", payload)
+        # needs-you lane is the only prompt surface
+        needs_ids = {i["id"] for i in payload["needs_you"]}
+        self.assertIn("queue:q1", needs_ids)
+        self.assertIn("triage:OPP-1", needs_ids)
+        self.assertNotIn("queue:q2", needs_ids)
+        # sent item is handed-off / not reversible
+        sent = next(i for i in payload["items"] if i["id"] == "queue:q2")
+        self.assertFalse(sent["reversible"])
+        self.assertEqual(sent["reversibility"], "handed_off")
+        # every item carries authority_state + stage
+        for item in payload["items"]:
+            self.assertIn(item["authority_state"], ("auto", "needs-you", "gated"))
+            self.assertTrue(item.get("stage"))
+
+    def test_reversibility_helpers_before_and_after_handoff(self) -> None:
+        tenant = "rev-helpers@example.com"
+        # Build a tiny runtime store pair for authority helpers
+        from authority import AuthorityStore
+        import os as _os
+        store = AuthorityStore(db_path=_os.path.join(self._tmp, "rev-helpers.db"))
+        store.record_send_handoff_started(
+            tenant_id=tenant,
+            agent_id="closer",
+            item={"id": "i1", "status": "APPROVED", "to_email": "a@b.com"},
+            decision=type("D", (), {"matched_clauses": ["clauses"], "failed_clauses": [], "authority_state": "auto"})(),
+            actor=tenant,
+        )
+        rows = store.list_audit(tenant, limit=10)
+        started = next(r for r in rows if r["action"] == "send_handoff_started")
+        self.assertTrue(started["reversible"])
+        self.assertEqual(started["reversibility"], "before_provider_handoff")
+
+        store.record_send_handed_off(
+            tenant_id=tenant, agent_id="closer", item_id="i1", to_email="a@b.com",
+            provider="resend", provider_id="msg_1", actor=tenant,
+        )
+        rows = store.list_audit(tenant, limit=10)
+        done = next(r for r in rows if r["action"] == "send_handed_off")
+        self.assertFalse(done["reversible"])
+        self.assertEqual(done["reversibility"], "handed_off")
+
+        store.record_send_provider_failure(
+            tenant_id=tenant, agent_id="closer", item_id="i2", to_email="a@b.com",
+            error="timeout", actor=tenant,
+        )
+        rows = store.list_audit(tenant, limit=10)
+        failed = next(r for r in rows if r["action"] == "send_provider_failed")
+        self.assertTrue(failed["reversible"])
+        self.assertEqual(failed["reversibility"], "before_provider_handoff")
+
+
+class TestAutopilotGuardrails(TempDirMixin, unittest.TestCase):
+    def test_forbidden_domain_and_secret_blocked(self) -> None:
+        from autopilot import assert_guardrails, guardrail_violations
+
+        self.assertEqual(guardrail_violations("Hi there, following up."), [])
+        v = guardrail_violations("See REDACTED_CLIENT.net for details", "followup_touch")
+        self.assertTrue(any("forbidden_domain" in x for x in v))
+        with self.assertRaises(ValueError):
+            assert_guardrails("See REDACTED_CLIENT.net", "followup_touch")
+        v2 = guardrail_violations("api_key=sk-abc", "followup_touch")
+        self.assertTrue(any("secret_like_content" in x for x in v2))
+
+    def test_proposal_disclaimer_lock(self) -> None:
+        from autopilot import assert_guardrails, guardrail_violations
+        from model_adapter import DefaultTemplateAdapter
+
+        model = DefaultTemplateAdapter()
+        good = model.generate_draft("proposal_recap", {"customer_name": "Alex"}, "en")
+        self.assertEqual(guardrail_violations(good, "proposal_recap"), [])
+        assert_guardrails(good, "proposal_recap")
+        v = guardrail_violations("Here is your quote.", "proposal_recap")
+        self.assertIn("missing_disclaimer", v)
+
+    def test_gap_type_mapping(self) -> None:
+        from autopilot import task_type_for_reasons
+
+        self.assertEqual(task_type_for_reasons(["Track C: Missing Electric Bill"]), "track_c_bill")
+        self.assertEqual(task_type_for_reasons(["Stage 4 stalled (18d > 14d)"]), "stage4_followup")
+        self.assertEqual(task_type_for_reasons(["Open Cases: 2"]), "case_followup")
+        self.assertEqual(task_type_for_reasons([]), "followup_touch")
+
+
+class TestMovementAndAutopilotEndpoints(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        return self._login_fresh(email).split(";")[0]
+
+    def test_movement_api_returns_streams_and_authority_states(self) -> None:
+        cookie = self._pro("mv-api@example.com")
+        # Seed a flagged deal + a pending draft
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("items", mv)
+        self.assertIn("needs_you", mv)
+        self.assertIn("streams", mv)
+        self.assertIn("summary", mv)
+        self.assertFalse(mv["summary"]["send_authority_enabled"])
+        # Every item exposes the Movement contract
+        for item in mv["items"]:
+            self.assertIn("stream", item)
+            self.assertIn("authority_state", item)
+            self.assertIn(item["authority_state"], ("auto", "needs-you", "gated"))
+            self.assertIn("reversible", item)
+            self.assertIn("reversibility", item)
+            self.assertIn("stage", item)
+        # Triage auto-drafts land in approval/drafts streams
+        stream_keys = {s["key"] for s in mv["streams"]}
+        self.assertTrue(stream_keys & {"approval_queue", "drafts", "triage", "agent_jobs"})
+        # Recommended path present on at least one item
+        self.assertTrue(any(i.get("recommended_action") for i in mv["items"]))
+
+    def test_movement_one_push_approve(self) -> None:
+        cookie = self._pro("mv-act@example.com")
+        # Scope=draft keeps auto-drafts PENDING so one-push approve applies.
+        code, scope_res, _ = self.request("/account/scope", {"scope": "draft"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        approve_item = next(
+            (i for i in mv["items"] if (i.get("recommended_action_id") or "").startswith("approve:")),
+            None,
+        )
+        self.assertIsNotNone(approve_item, mv["items"][:5])
+        code, res, _ = self.request(
+            "/movement/act",
+            {"id": approve_item["recommended_action_id"], "action": "approve"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn(res["status"], ("APPROVED", "PENDING_APPROVAL"))
+        self.assertIn("movement", res)
+
+    def test_stale_report_auto_drafts_without_send(self) -> None:
+        cookie = self._pro("stale-auto@example.com")
+        code, report, _ = self.request(
+            "/stale-pipeline/report",
+            {"csv": STALE_PIPELINE_CSV, "as_of": "2026-12-13"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        auto = report.get("autopilot") or {}
+        self.assertTrue(auto.get("draft_only"))
+        self.assertEqual(auto.get("sent"), 0)
+        self.assertEqual(auto.get("auto_send"), False)
+        self.assertGreater(auto.get("drafted", 0), 0)
+        # Drafts are in the queue as PENDING_APPROVAL / never SENT
+        code, queue, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        stale_items = [i for i in queue["items"] if i["task_type"] == "stale_pipeline_followup"]
+        self.assertTrue(stale_items)
+        self.assertTrue(all(i["status"] != "SENT" for i in stale_items))
+        self.assertTrue(any(i["status"] == "PENDING_APPROVAL" for i in stale_items))
+        # Movement surfaces them as needs-you / reversible
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        stale_stream = next((s for s in mv["streams"] if s["key"] == "stale_chase"), None)
+        self.assertIsNotNone(stale_stream)
+        pending_in_queue = [i for i in mv["items"] if i.get("queue_item_id") in {x["id"] for x in stale_items}]
+        self.assertTrue(pending_in_queue)
+        for item in pending_in_queue:
+            self.assertTrue(item["reversible"])
+            self.assertEqual(item["reversibility"], "before_provider_handoff")
+
+    def test_index_has_movement_screen(self) -> None:
+        code, body, _ = self._raw_get("/")
+        self.assertEqual(code, 200)
+        html = body.decode("utf-8")
+        for needle in (
+            "tab-movement",
+            "navMovementBtn",
+            "missionMovement",
+            "movementStrip",
+            "loadMovement",
+            "mvNeedsLane",
+            "mvStreams",
+            "Send authority OFF",
+            "transparency replaces prompts",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
+
+
 if __name__ == "__main__":
     unittest.main()

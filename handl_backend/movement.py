@@ -1,0 +1,423 @@
+"""Movement screen: itemized process streams across Handl OS.
+
+Transparency replaces prompts. Every stream the product runs (triage, stale chase,
+sequences, drafts, approval queue, agent jobs, gated sends, intake) is rendered as
+compact items with stage, authority_state, and honest reversibility.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+# Stream keys, in screen order. needs_you is a lane that aggregates the only
+# prompt surface; the rest visibly move without asking.
+STREAM_TRIAGE = "triage"
+STREAM_STALE = "stale_chase"
+STREAM_SEQUENCES = "sequences"
+STREAM_DRAFTS = "drafts"
+STREAM_APPROVAL = "approval_queue"
+STREAM_AGENT_JOBS = "agent_jobs"
+STREAM_SENDS = "sends"
+STREAM_INTAKE = "intake"
+
+STREAM_ORDER = (
+    STREAM_TRIAGE,
+    STREAM_STALE,
+    STREAM_SEQUENCES,
+    STREAM_DRAFTS,
+    STREAM_APPROVAL,
+    STREAM_AGENT_JOBS,
+    STREAM_SENDS,
+    STREAM_INTAKE,
+)
+
+STREAM_LABELS = {
+    STREAM_TRIAGE: "Triage",
+    STREAM_STALE: "Stale chase",
+    STREAM_SEQUENCES: "Sequences",
+    STREAM_DRAFTS: "Drafts",
+    STREAM_APPROVAL: "Approval queue",
+    STREAM_AGENT_JOBS: "Agent jobs",
+    STREAM_SENDS: "Sends (gated)",
+    STREAM_INTAKE: "Intake",
+}
+
+AUTH_AUTO = "auto"
+AUTH_NEEDS_YOU = "needs-you"
+AUTH_GATED = "gated"
+
+REV_BEFORE = "before_provider_handoff"
+REV_HANDED = "handed_off"
+REV_NA = "not_applicable"
+
+
+def reversibility(status: str) -> Dict[str, Any]:
+    """Honest reversibility: reversible before provider handoff, not after."""
+    st = (status or "").upper()
+    if st == "SENT":
+        return {"reversible": False, "reversibility": REV_HANDED}
+    return {"reversible": True, "reversibility": REV_BEFORE}
+
+
+def authority_state_for_queue(status: str, send_authority_enabled: bool = False) -> str:
+    """Map queue status to the movement authority_state."""
+    st = (status or "").upper()
+    if st == "PENDING_APPROVAL":
+        return AUTH_NEEDS_YOU
+    if st == "REJECTED":
+        return AUTH_GATED
+    if st == "APPROVED":
+        # Ready, but send authority is OFF — gated until a human sends (or
+        # send authority is enabled later).
+        return AUTH_AUTO if send_authority_enabled else AUTH_GATED
+    if st == "SENT":
+        return AUTH_AUTO
+    return AUTH_GATED
+
+
+def _item(
+    *,
+    item_id: str,
+    stream: str,
+    title: str,
+    subtitle: str = "",
+    agent_id: str = "",
+    process: str = "",
+    stage: str = "",
+    authority_state: str = AUTH_GATED,
+    reversible: bool = True,
+    reversibility_flag: str = REV_BEFORE,
+    recommended_action: str = "",
+    recommended_action_id: str = "",
+    ts: str = "",
+    opportunity_id: str = "",
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "id": item_id,
+        "stream": stream,
+        "stream_label": STREAM_LABELS.get(stream, stream),
+        "title": title,
+        "subtitle": subtitle,
+        "agent_id": agent_id,
+        "process": process,
+        "stage": stage,
+        "authority_state": authority_state,
+        "reversible": bool(reversible),
+        "reversibility": reversibility_flag,
+        "recommended_action": recommended_action,
+        "recommended_action_id": recommended_action_id,
+        "ts": ts or "",
+        "opportunity_id": opportunity_id or "",
+    }
+    if extra:
+        out.update(extra)
+    return out
+
+
+def _queue_items_as_movement(
+    items: List[Dict[str, Any]],
+    *,
+    stream: str,
+    send_authority_enabled: bool = False,
+    default_agent: str = "closer",
+    default_process: str = "draft_autopilot",
+) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for it in items or []:
+        status = (it.get("status") or "").upper()
+        rev = reversibility(status)
+        state = authority_state_for_queue(status, send_authority_enabled)
+        task = it.get("task_type") or "draft"
+        opp = it.get("opportunity_id") or ""
+        if status == "PENDING_APPROVAL":
+            stage = "awaiting_approval"
+            rec = f"Approve {task.replace('_', ' ')} for {opp or 'deal'}"
+            rec_id = f"approve:{it.get('id', '')}"
+        elif status == "APPROVED":
+            stage = "approved_ready"
+            rec = "Send when you are ready (send authority is OFF)"
+            rec_id = f"send:{it.get('id', '')}"
+        elif status == "SENT":
+            stage = "handed_off"
+            rec = ""
+            rec_id = ""
+        else:
+            stage = (status or "draft").lower()
+            rec = ""
+            rec_id = ""
+        out.append(_item(
+            item_id=f"queue:{it.get('id', '')}",
+            stream=stream,
+            title=f"{task.replace('_', ' ')} · {opp or 'deal'}",
+            subtitle=(it.get("to_email") or it.get("owner_email") or ""),
+            agent_id=default_agent,
+            process=default_process,
+            stage=stage,
+            authority_state=state,
+            reversible=rev["reversible"],
+            reversibility_flag=rev["reversibility"],
+            recommended_action=rec,
+            recommended_action_id=rec_id,
+            ts=it.get("created_at") or "",
+            opportunity_id=opp,
+            extra={"queue_item_id": it.get("id", ""), "task_type": task, "status": status,
+                   "draft_preview": (it.get("draft_text") or "")[:160]},
+        ))
+    return out
+
+
+def build_movement(
+    *,
+    queue_items: Optional[List[Dict[str, Any]]] = None,
+    deals: Optional[List[Dict[str, Any]]] = None,
+    enrollments: Optional[List[Dict[str, Any]]] = None,
+    sequence_steps: Optional[List[Dict[str, Any]]] = None,
+    agent_actions: Optional[List[Dict[str, Any]]] = None,
+    agent_list: Optional[List[Dict[str, Any]]] = None,
+    authority_rows: Optional[List[Dict[str, Any]]] = None,
+    leads: Optional[List[Dict[str, Any]]] = None,
+    stale_report: Optional[Dict[str, Any]] = None,
+    send_authority_enabled: bool = False,
+) -> Dict[str, Any]:
+    """Assemble every process stream into one Movement payload.
+
+    Data sources are whatever the runtime already holds: approval queue, triage
+    deals, sequence enrollments, agent jobs, authority audit, intake leads, and
+    the latest stale report. No prompts — only visible movement + one needs-you lane.
+    """
+    items: List[Dict[str, Any]] = []
+
+    # --- Approval queue (drafts awaiting sign-off / approved / sent) ---
+    q_items = list(queue_items or [])
+    pending = [i for i in q_items if (i.get("status") or "").upper() == "PENDING_APPROVAL"]
+    approved = [i for i in q_items if (i.get("status") or "").upper() == "APPROVED"]
+    sent = [i for i in q_items if (i.get("status") or "").upper() == "SENT"]
+    items.extend(_queue_items_as_movement(pending, stream=STREAM_APPROVAL, send_authority_enabled=send_authority_enabled))
+    items.extend(_queue_items_as_movement(approved, stream=STREAM_DRAFTS, send_authority_enabled=send_authority_enabled))
+    items.extend(_queue_items_as_movement(sent, stream=STREAM_SENDS, send_authority_enabled=send_authority_enabled))
+
+    # --- Triage / deal health ---
+    for d in deals or []:
+        reasons = d.get("reasons") or []
+        cues = d.get("cues") or []
+        if not reasons and not d.get("is_cold_or_stalled") and not d.get("is_second_chance"):
+            continue
+        na = d.get("next_action") or {}
+        band = d.get("health_band") or ""
+        rec = na.get("action") or "Review deal"
+        items.append(_item(
+            item_id=f"triage:{d.get('opportunity_id', '')}",
+            stream=STREAM_TRIAGE,
+            title=f"{d.get('name') or d.get('opportunity_id') or 'Deal'}",
+            subtitle=" · ".join(reasons[:2]) or (band or "deal health"),
+            agent_id=na.get("agent") or "hygiene",
+            process="deal_health",
+            stage=(band or "flagged"),
+            authority_state=AUTH_NEEDS_YOU if reasons or d.get("is_second_chance") else AUTH_AUTO,
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action=rec,
+            recommended_action_id=f"triage:{d.get('opportunity_id', '')}",
+            ts="",
+            opportunity_id=str(d.get("opportunity_id") or ""),
+            extra={"health_band": band, "health_score": d.get("health_score"),
+                   "reasons": reasons, "cues": cues,
+                   "is_second_chance": bool(d.get("is_second_chance"))},
+        ))
+
+    # --- Stale chase ---
+    report = stale_report or {}
+    stale_rows = list(report.get("rows") or report.get("stale") or [])
+    blank_rows = list(report.get("blank_activity") or [])
+    for row in stale_rows[:40]:
+        oid = row.get("opportunity_id") or ""
+        items.append(_item(
+            item_id=f"stale:{oid}",
+            stream=STREAM_STALE,
+            title=f"{row.get('contact_name') or row.get('name') or oid}",
+            subtitle=row.get("stage") or "stale",
+            agent_id="closer",
+            process="stale_pipeline",
+            stage="flagged_stale",
+            authority_state=AUTH_NEEDS_YOU,
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action="Draft the next touch for this stale deal",
+            recommended_action_id=f"stale_draft:{oid}",
+            ts=row.get("last_activity") or "",
+            opportunity_id=oid,
+            extra={"owner": row.get("owner") or "", "days_stale": row.get("days_stale") or row.get("days") or ""},
+        ))
+    for row in blank_rows[:20]:
+        oid = row.get("opportunity_id") or ""
+        items.append(_item(
+            item_id=f"stale_blank:{oid}",
+            stream=STREAM_STALE,
+            title=f"{row.get('contact_name') or row.get('name') or oid}",
+            subtitle="no activity recorded",
+            agent_id="hygiene",
+            process="stale_pipeline",
+            stage="blank_activity",
+            authority_state=AUTH_AUTO,
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action="Chase for a first activity note",
+            recommended_action_id=f"stale_draft:{oid}",
+            ts="",
+            opportunity_id=oid,
+        ))
+
+    # --- Sequences ---
+    for en in enrollments or []:
+        eid = en.get("enrollment_id") or en.get("id") or ""
+        items.append(_item(
+            item_id=f"seq:{eid}",
+            stream=STREAM_SEQUENCES,
+            title=f"{en.get('sequence_name') or en.get('sequence_id') or 'Sequence'} · {en.get('opportunity_id') or ''}",
+            subtitle=en.get("contact_email") or "",
+            agent_id="closer",
+            process="sequence_engine",
+            stage=(en.get("status") or "enrolled"),
+            authority_state=AUTH_AUTO if (en.get("status") or "") in ("active", "enrolled", "running") else AUTH_NEEDS_YOU,
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action="Advance due sequence steps",
+            recommended_action_id=f"seq_advance:{eid}",
+            ts=en.get("enrolled_at") or en.get("created_at") or "",
+            opportunity_id=en.get("opportunity_id") or "",
+            extra={"current_step": en.get("current_step") or en.get("step_index") or 0},
+        ))
+    for st in sequence_steps or []:
+        if (st.get("status") or "").upper() not in ("DUE", "PENDING", "READY"):
+            continue
+        sid = st.get("step_id") or st.get("id") or ""
+        items.append(_item(
+            item_id=f"step:{sid}",
+            stream=STREAM_SEQUENCES,
+            title=f"Step {st.get('step_index', '')} · {st.get('opportunity_id') or ''}",
+            subtitle=st.get("task_type") or "sequence step",
+            agent_id="closer",
+            process="sequence_engine",
+            stage="due",
+            authority_state=AUTH_NEEDS_YOU,
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action="Draft this due step",
+            recommended_action_id=f"step_draft:{sid}",
+            ts=st.get("due_at") or "",
+            opportunity_id=st.get("opportunity_id") or "",
+        ))
+
+    # --- Agent jobs ---
+    for a in agent_actions or []:
+        items.append(_item(
+            item_id=f"agent:{a.get('id') or a.get('action', '')}:{a.get('timestamp') or a.get('ts') or ''}",
+            stream=STREAM_AGENT_JOBS,
+            title=str(a.get("action") or "agent job").replace("_", " "),
+            subtitle=a.get("detail") or "",
+            agent_id=a.get("agent_id") or "agent",
+            process="agent_registry",
+            stage="recorded",
+            authority_state=AUTH_AUTO,
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action="",
+            recommended_action_id="",
+            ts=a.get("timestamp") or a.get("ts") or "",
+            opportunity_id=a.get("detail") if str(a.get("detail") or "").startswith(("OPP", "LEAD")) else "",
+        ))
+    for ag in agent_list or []:
+        paused = bool(ag.get("paused"))
+        dry = bool(ag.get("dry_run"))
+        items.append(_item(
+            item_id=f"agent_state:{ag.get('id') or ag.get('agent_id') or ''}",
+            stream=STREAM_AGENT_JOBS,
+            title=f"{ag.get('id') or ag.get('agent_id') or 'agent'} · {ag.get('status') or ( 'simulate' if dry else 'live')}",
+            subtitle="paused" if paused else ("simulate mode" if dry else "live mode"),
+            agent_id=ag.get("id") or ag.get("agent_id") or "",
+            process="agent_registry",
+            stage="paused" if paused else ("simulate" if dry else "live"),
+            authority_state=AUTH_GATED if paused else (AUTH_AUTO if not dry else AUTH_AUTO),
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action="Resume agent" if paused else "",
+            recommended_action_id=f"agent_resume:{ag.get('id') or ''}" if paused else "",
+            ts=ag.get("updated_at") or ag.get("last_run_at") or "",
+        ))
+
+    # --- Authority audit (gated sends + policy movement) ---
+    for r in authority_rows or []:
+        action = r.get("action") or ""
+        if action in ("send_handed_off", "send_handoff_started", "send_blocked", "send_provider_failed", "note_send_blocked"):
+            stream = STREAM_SENDS
+        else:
+            stream = STREAM_AGENT_JOBS
+        state = r.get("authority_state") or AUTH_GATED
+        items.append(_item(
+            item_id=f"auth:{r.get('audit_id') or action}",
+            stream=stream,
+            title=str(action).replace("_", " "),
+            subtitle=r.get("detail") or r.get("policy_clause") or "",
+            agent_id=r.get("agent_id") or "system",
+            process="authority",
+            stage=(r.get("reversibility") or "policy"),
+            authority_state=state,
+            reversible=bool(r.get("reversible", True)),
+            reversibility_flag=r.get("reversibility") or REV_BEFORE,
+            recommended_action="",
+            recommended_action_id="",
+            ts=r.get("ts") or "",
+            opportunity_id=(r.get("after") or {}).get("item_id") or (r.get("before") or {}).get("item_id") or "",
+        ))
+
+    # --- Intake ---
+    for lead in leads or []:
+        lid = lead.get("opportunity_id") or lead.get("id") or ""
+        items.append(_item(
+            item_id=f"intake:{lid}",
+            stream=STREAM_INTAKE,
+            title=lead.get("name") or lid,
+            subtitle=lead.get("source") or "intake",
+            agent_id="intake",
+            process="intake_agent",
+            stage=(lead.get("stage") or "Lead"),
+            authority_state=AUTH_NEEDS_YOU if (lead.get("stage") or "Lead") in ("Lead", "lead", "") else AUTH_AUTO,
+            reversible=True,
+            reversibility_flag=REV_NA,
+            recommended_action="Reach out to new lead",
+            recommended_action_id=f"intake_touch:{lid}",
+            ts=lead.get("created_at") or "",
+            opportunity_id=lid,
+        ))
+
+    # Needs-you lane is the only prompt surface.
+    needs_you = [i for i in items if i.get("authority_state") == AUTH_NEEDS_YOU]
+    moving = [i for i in items if i.get("authority_state") != AUTH_NEEDS_YOU]
+
+    streams: List[Dict[str, Any]] = []
+    for key in STREAM_ORDER:
+        rows = [i for i in items if i.get("stream") == key]
+        if not rows:
+            continue
+        streams.append({
+            "key": key,
+            "label": STREAM_LABELS.get(key, key),
+            "count": len(rows),
+            "items": rows[:30],
+        })
+
+    return {
+        "items": items,
+        "needs_you": needs_you,
+        "moving": moving,
+        "streams": streams,
+        "summary": {
+            "total": len(items),
+            "needs_you": len(needs_you),
+            "moving": len(moving),
+            "streams": {key: sum(1 for i in items if i.get("stream") == key) for key in STREAM_ORDER},
+            "send_authority_enabled": bool(send_authority_enabled),
+            "send_authority_note": "OFF — draft-only autopilot" if not send_authority_enabled else "ON",
+        },
+    }

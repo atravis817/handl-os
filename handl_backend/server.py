@@ -82,6 +82,16 @@ from triage import (
     second_chance_flag,
     triage_pipeline_csv,
 )
+from autopilot import (
+    FORBIDDEN_DOMAIN,
+    assert_guardrails,
+    enroll_stale_report_draft_only,
+    one_line_recommendation,
+)
+from movement import (
+    AUTH_NEEDS_YOU as MOVEMENT_NEEDS_YOU,
+    build_movement,
+)
 
 HANDL_VERSION = "1.26.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
@@ -434,6 +444,44 @@ class HandlRuntime:
         self.queue._log(tenant, opp_id, "LEAD_CREATED" + (":SANDBOX" if sandbox else ""))
         return lead
 
+    def movement_payload(self, tenant: str) -> Dict[str, Any]:
+        """Itemized process streams for the Movement screen (transparency, not prompts)."""
+        mode = self.queue_mode(tenant)
+        queue_items = self.queue.list_items(tenant, mode=mode)
+        state = self.pipeline_state(tenant)
+        deals = list(state.get("synced_opps") or [])
+        # Intake leads surface in their own stream.
+        leads = [d for d in deals if str(d.get("source") or "").lower() in ("intake", "form", "intake form")]
+        enrollments = []
+        try:
+            enrollments = self.sequences.list_enrollments(tenant) or []
+        except Exception:
+            enrollments = []
+        steps = []
+        try:
+            steps = self.sequences.list_steps(tenant) or []
+        except Exception:
+            steps = []
+        agent_actions = self.agents.list_actions(tenant, limit=40) or []
+        agent_list = self.agents.list_agents(tenant) or []
+        authority_rows = self.authority.list_audit(tenant, limit=80) or []
+        stale_report = self.stale_reports.get(tenant) or {}
+        payload = build_movement(
+            queue_items=queue_items,
+            deals=deals,
+            enrollments=enrollments,
+            sequence_steps=steps,
+            agent_actions=agent_actions,
+            agent_list=agent_list,
+            authority_rows=authority_rows,
+            leads=leads,
+            stale_report=stale_report,
+            send_authority_enabled=SEND_AUTHORITY_ENABLED,
+        )
+        payload["sandbox"] = self.sandbox_on(tenant)
+        payload["mode"] = mode
+        return payload
+
 
 def create_handler(runtime: HandlRuntime):
     INDEX_HTML = """<!DOCTYPE html>
@@ -601,6 +649,39 @@ def create_handler(runtime: HandlRuntime):
     #relayDock { width: calc(100vw - 24px); right: 12px; left: 12px; bottom: 56px; }
     #mobileThemeBtn { display: inline-flex; }
   }
+  /* Movement screen — compact process-stream cards, 390px-friendly */
+  .mv-wrap { display:flex; flex-direction:column; gap:12px; }
+  .mv-hero { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .mv-chip { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); background:rgba(255,255,255,0.03); color:var(--muted); transition: transform .18s ease, background .18s ease; }
+  .mv-chip strong { color:var(--text); font-size:12px; }
+  .mv-chip.needs { background:rgba(245,158,11,0.12); border-color:rgba(245,158,11,0.28); color:var(--amber); }
+  .mv-chip.moving { background:rgba(16,185,129,0.10); border-color:rgba(16,185,129,0.24); color:var(--green); }
+  .mv-chip.gated { background:rgba(99,102,241,0.10); border-color:rgba(99,102,241,0.22); color:var(--accent); }
+  .mv-lane { border:1px solid var(--border); border-radius:var(--r-md); padding:12px; background:var(--card); }
+  .mv-lane.needs { border-color:rgba(245,158,11,0.35); }
+  .mv-lane-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:8px; }
+  .mv-lane-head h3 { margin:0; font-size:13px; font-weight:650; letter-spacing:-0.01em; }
+  .mv-lane-head span { font-size:11px; color:var(--muted); }
+  .mv-card { display:flex; flex-direction:column; gap:6px; padding:10px 12px; border:1px solid var(--border); border-radius:var(--r-sm); margin-bottom:8px; background:transparent; transition: transform .16s ease, border-color .16s ease, opacity .2s ease; }
+  .mv-card:last-child { margin-bottom:0; }
+  .mv-card:hover { transform: translateY(-1px); border-color:rgba(99,102,241,0.35); }
+  .mv-card-top { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; }
+  .mv-title { font-size:12.5px; font-weight:600; line-height:1.3; color:var(--text); }
+  .mv-sub { font-size:11px; color:var(--muted); line-height:1.35; }
+  .mv-meta { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+  .mv-tag { display:inline-flex; align-items:center; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:650; letter-spacing:0.01em; border:1px solid var(--border); color:var(--muted); }
+  .mv-tag.auto { color:var(--green); border-color:rgba(16,185,129,0.3); background:rgba(16,185,129,0.1); }
+  .mv-tag.needs-you { color:var(--amber); border-color:rgba(245,158,11,0.3); background:rgba(245,158,11,0.1); }
+  .mv-tag.gated { color:var(--accent); border-color:rgba(99,102,241,0.28); background:rgba(99,102,241,0.1); }
+  .mv-tag.rev { color:var(--amber); }
+  .mv-tag.norev { color:var(--muted); }
+  .mv-rec { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding-top:6px; border-top:1px dashed var(--border); }
+  .mv-rec-text { flex:1; min-width:140px; font-size:11.5px; color:var(--text); }
+  .mv-stream { margin-top:2px; }
+  .mv-empty { font-size:12px; color:var(--muted); padding:8px 4px; }
+  .mv-stream-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:10px; }
+  html[data-theme="light"] .mv-chip, html[data-theme="light"] .mv-card { background:rgba(15,17,23,0.02); }
+  @media (prefers-reduced-motion: reduce) { .mv-card, .mv-chip { transition:none; } }
   .health-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); cursor:help; }
   .health-chip.healthy { background:rgba(16,185,129,0.14); color:var(--green); border-color:rgba(16,185,129,0.28); }
   .health-chip.at_risk { background:rgba(245,158,11,0.14); color:var(--amber); border-color:rgba(245,158,11,0.28); }
@@ -634,17 +715,18 @@ def create_handler(runtime: HandlRuntime):
     <img src="/logo.png" width="38" height="38" style="border-radius:10px;" alt="Handl OS" />
     Handl OS
   </div>
-    <button class="nav-btn active" onclick="showTab('mission', this)">⚡ Mission Control</button>
-    <button class="nav-btn" onclick="showTab('queue', this)">✅ Sign-Off Queue</button>
-    <button class="nav-btn" onclick="showTab('inbox', this)">📬 Inbox</button>
-    <button class="nav-btn" onclick="showTab('relay', this)">🤖 Relay Helper</button>
-    <button class="nav-btn" onclick="showTab('pipeline', this)">📊 Pipeline &amp; Stages</button>
-    <button class="nav-btn" onclick="showTab('miner', this)">⛏️ Opportunity Miner</button>
-    <button class="nav-btn" onclick="showTab('voice', this)">🎙️ Voice Coaching</button>
-    <button class="nav-btn" id="navPluginsBtn" onclick="showTab('plugins', this)">🔌 Tech Stack &amp; Vault</button>
-    <button class="nav-btn" onclick="showTab('audit', this)">📜 Audit &amp; Autonomy Log</button>
-    <button class="nav-btn" onclick="showTab('account', this)">👤 Account &amp; Billing</button>
-    <button class="nav-btn hidden" id="navOwnerBtn" onclick="showTab('owner', this)">🛡️ Command Center</button>
+    <button class="nav-btn active" id="navMovementBtn" data-tab="movement" onclick="showTab('movement', this)">◎ Movement</button>
+    <button class="nav-btn" data-tab="mission" onclick="showTab('mission', this)">⚡ Mission Control</button>
+    <button class="nav-btn" data-tab="queue" onclick="showTab('queue', this)">✅ Sign-Off Queue</button>
+    <button class="nav-btn" data-tab="inbox" onclick="showTab('inbox', this)">📬 Inbox</button>
+    <button class="nav-btn" data-tab="relay" onclick="showTab('relay', this)">🤖 Relay Helper</button>
+    <button class="nav-btn" data-tab="pipeline" onclick="showTab('pipeline', this)">📊 Pipeline & Stages</button>
+    <button class="nav-btn" data-tab="miner" onclick="showTab('miner', this)">⛏️ Opportunity Miner</button>
+    <button class="nav-btn" data-tab="voice" onclick="showTab('voice', this)">🎙️ Voice Coaching</button>
+    <button class="nav-btn" data-tab="plugins" id="navPluginsBtn" onclick="showTab('plugins', this)">🔌 Tech Stack & Vault</button>
+    <button class="nav-btn" data-tab="audit" onclick="showTab('audit', this)">📜 Audit & Autonomy Log</button>
+    <button class="nav-btn" data-tab="account" onclick="showTab('account', this)">👤 Account & Billing</button>
+    <button class="nav-btn hidden" data-tab="owner" id="navOwnerBtn" onclick="showTab('owner', this)">🛡️ Command Center</button>
 
   </div>
   <button id="installBtn" class="nav-btn hidden" onclick="installPwa()" style="margin-bottom:8px;">⬇️ Install App</button>
@@ -672,7 +754,42 @@ def create_handler(runtime: HandlRuntime):
     <span id="trialBannerText">Trial ends soon</span>
     <button class="btn btn-sm" style="margin-left:auto;" onclick="openCheckout()">Subscribe</button>
   </div>
-  <div id="tab-mission">
+  <div id="tab-movement">
+    <div class="top">
+      <div>
+        <h1>Movement</h1>
+        <p>Every process stream, itemized — transparency replaces prompts</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="mv-chip" id="mvSendAuth">Send authority OFF</span>
+        <button class="btn btn-sm btn-ghost" onclick="loadMovement()">Refresh</button>
+      </div>
+    </div>
+    <div class="mv-wrap">
+      <div class="mv-hero" id="mvHero">
+        <span class="mv-chip"><strong id="mvTotal">0</strong> moving</span>
+        <span class="mv-chip needs"><strong id="mvNeeds">0</strong> needs you</span>
+        <span class="mv-chip moving"><strong id="mvAuto">0</strong> auto</span>
+        <span class="mv-chip gated"><strong id="mvGated">0</strong> gated</span>
+      </div>
+      <div class="mv-lane needs" id="mvNeedsLane">
+        <div class="mv-lane-head">
+          <h3>Needs you</h3>
+          <span>the only prompt surface</span>
+        </div>
+        <div id="mvNeedsList"><p class="mv-empty">Nothing waiting on you. Streams below keep moving.</p></div>
+      </div>
+      <div class="mv-lane">
+        <div class="mv-lane-head">
+          <h3>Streams</h3>
+          <span>triage · stale · sequences · drafts · queue · agents · sends · intake</span>
+        </div>
+        <div class="mv-stream-grid" id="mvStreams"><p class="mv-empty">Loading movement…</p></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-mission" class="hidden">
     <div class="top">
       <div>
         <h1>Pipeline Command</h1>
@@ -707,6 +824,16 @@ def create_handler(runtime: HandlRuntime):
       <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
     </div>
 
+    <div class="card" id="missionMovement" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Movement now</h2>
+          <span style="font-size:11px;color:var(--muted);">Itemized process streams · open Movement for the full picture</span>
+        </div>
+        <button class="btn btn-sm btn-ghost" onclick="showTab('movement', navBtn('movement'))">Open Movement</button>
+      </div>
+      <div id="movementStrip" class="mv-hero" style="margin-top:4px;"><span class="mv-chip">Loading movement…</span></div>
+    </div>
     <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" onclick="showTab('plugins', document.getElementById('navPluginsBtn'))">
       <div style="display:flex;align-items:center;gap:10px;">
         <span style="font-size:18px;">🔄</span>
@@ -949,7 +1076,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="card" id="phoneSync" style="margin-bottom:14px;">
       <div class="card-head"><h2>Phone (PWA)</h2><span style="font-size:11px;color:var(--muted);">Same Inbox & Pipeline as desktop</span></div>
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Your Mac's Handl.app feeds the cloud. This phone sees the same <strong>Inbox</strong> and <strong>Pipeline</strong> live. To capture from the phone itself, use iOS Shortcuts: run <em>Get Contents of URL</em> on <code>POST /import/page</code> with your Agent API key from Account &amp; Billing.</p>
-      <button class="btn btn-sm btn-ghost" onclick="showTab('inbox', document.querySelectorAll('.nav-btn')[2])">Open Inbox</button>
+      <button class="btn btn-sm btn-ghost" onclick="showTab('inbox', navBtn('inbox'))">Open Inbox</button>
     </div>
     <div class="card" id="syncHero" style="margin-bottom:18px;border:1px solid rgba(99,102,241,0.45);background:linear-gradient(135deg,rgba(99,102,241,0.16),rgba(16,185,129,0.08));">
       <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
@@ -1022,9 +1149,9 @@ def create_handler(runtime: HandlRuntime):
       <h3 style="margin:0 0 6px;">What are you here to do?</h3>
       <p style="margin:0;">Mine dormant leads by age and stage, or load the sample pipeline first.</p>
       <div class="intent-actions">
-        <button type="button" class="btn btn-sm" onclick="startSamplePipeline();showTab('miner', document.querySelectorAll('.nav-btn')[5]);">Load sample pipeline</button>
+        <button type="button" class="btn btn-sm" onclick="startSamplePipeline();showTab('miner', navBtn('miner'));">Load sample pipeline</button>
         <button type="button" class="btn btn-sm btn-ghost" onclick="runMiner()">Run miner now</button>
-        <button type="button" class="btn btn-sm btn-ghost" onclick="showTab('mission', document.querySelectorAll('.nav-btn')[0])">Back to Mission</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="showTab('mission', navBtn('mission'))">Back to Mission</button>
       </div>
     </div></div></div>
   </div>
@@ -1189,7 +1316,7 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-owner" class="hidden">
     <div class="top"><div><h1>Owner Command Center</h1><p>Admin only · subscribers, live status, Kill Switch</p></div>
-      <button class="btn btn-ghost" onclick="showTab('mission', document.querySelectorAll('.nav-btn')[0])">← Back to app</button>
+      <button class="btn btn-ghost" onclick="showTab('mission', navBtn('mission'))">← Back to app</button>
     </div>
     <div class="card admin-gate" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="inAppAdmEmail" type="email" placeholder="Admin Email" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
@@ -1355,7 +1482,7 @@ function lockedEmpty(feature) {
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('.locked-account-btn');
-  if (b) showTab('account', document.querySelectorAll('.nav-btn')[9]);
+  if (b) showTab('account', navBtn('account'));
 });
 function lockedMsg(feature) {
   return 'Handl Pro locks ' + feature + '. You are in Browse mode — complete checkout on Account & Billing to unlock it.';
@@ -1449,7 +1576,7 @@ async function setAgentDryRun(id, dryRun) {
 function enrollFromPipeline(oppId) {
   const field = document.getElementById('seqOpp');
   if (field) field.value = oppId || '';
-  showTab('mission', document.querySelectorAll('.nav-btn')[0]);
+  showTab('mission', navBtn('mission'));
   const card = document.getElementById('missionSequences');
   if (card) card.scrollIntoView({behavior: 'smooth', block: 'center'});
   toast('Opportunity ' + (oppId || '') + ' ready to enroll — pick a cadence and press Enroll.', false);
@@ -1617,8 +1744,8 @@ async function loadMission() {
         </div>
         <div>${cueTags(o.cues)}${o.is_second_chance ? ' <span class="tag stall">Second chance</span>' : ''}${(o.delivery && o.delivery.label) ? ' <span class="tag ok">' + esc(o.delivery.label) + '</span>' : ''} <span style="font-size:11px;color:var(--muted);">${esc(o.stage)} · ${esc(String(o.days_in_stage))}d</span></div>
       </div>`).join('') : intentEmpty('Nothing going cold', 'When a deal stalls or cools off, it shows up here first.', [
-        {label: 'Run pipeline sync', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0]);document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();", primary: true},
-        {label: 'Open Pipeline', onclick: "showTab('pipeline', document.querySelectorAll('.nav-btn')[4])"},
+        {label: 'Run pipeline sync', onclick: "showTab('mission', navBtn('mission'));document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();", primary: true},
+        {label: 'Open Pipeline', onclick: "showTab('pipeline', navBtn('pipeline'))"},
       ]);
   }
   const sc = data.second_chance || [];
@@ -1870,24 +1997,29 @@ function toggleLang() {
   currentLang = currentLang === 'en' ? 'es' : 'en';
   document.getElementById('langBtn').textContent = 'Lang: ' + currentLang.toUpperCase();
 }
+function navBtn(tab) {
+  return document.querySelector('.nav-btn[data-tab="' + tab + '"]') || document.querySelector('.nav-btn');
+}
 function showTab(tab, el) {
   const adminOk = window.__signedIn === true && window.__isAdmin === true;
   if (tab === 'owner' && !adminOk) {
-    tab = 'mission';
-    el = document.querySelectorAll('.nav-btn')[0];
+    tab = 'movement';
+    el = navBtn('movement');
   }
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   if (el) el.classList.add('active');
   const asideEl = document.querySelector('aside');
   if (asideEl) asideEl.classList.remove('open');
-  ['mission', 'queue', 'inbox', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
-    document.getElementById('tab-' + t).classList.toggle('hidden', tab !== t);
+  ['movement', 'mission', 'queue', 'inbox', 'relay', 'pipeline', 'miner', 'voice', 'plugins', 'audit', 'account', 'owner'].forEach(t => {
+    const pane = document.getElementById('tab-' + t);
+    if (pane) pane.classList.toggle('hidden', tab !== t);
   });
+  if (tab === 'movement') loadMovement();
   if (tab === 'audit') loadAudit();
   if (tab === 'inbox') loadMailbox();
   if (tab === 'pipeline') loadPipelineRows();
   if (tab === 'owner') loadInAppTenants();
-  if (tab === 'mission') { loadMission(); loadAgents(true); loadSequences(); loadStalePresets(); }
+  if (tab === 'mission') { loadMovementStrip(); loadMission(); loadAgents(true); loadSequences(); loadStalePresets(); }
   if (tab === 'account') { loadAgentScope(); loadCredits(); loadSecurity(); loadFlags(); }
 }
 async function runTriage() {
@@ -1922,7 +2054,7 @@ async function runTriage() {
   document.getElementById('kDoFirst').textContent = data.do_first_count;
   document.getElementById('oppList').innerHTML = doFirst.length ? doFirst.map(o => `
     <div class="row" style="flex-direction:column;align-items:stretch;gap:6px;">
-      <div style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', document.querySelectorAll('.nav-btn')[4])">
+      <div style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', navBtn('pipeline'))">
         <div><strong>${esc(o.name)}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${esc(o.opportunity_id)}</span> <span style="font-size:11px;color:var(--muted);">· ${esc(o.stage)}</span></div>
         ${healthChip(o)}
       </div>
@@ -1941,7 +2073,7 @@ async function runTriage() {
       <td>${cueTags(o.cues)}${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" onclick="enrollFromPipeline('${esc(o.opportunity_id || '')}')">Enroll in cadence</button></div></td>
     </tr>`).join('') : '<tr><td colspan="3">' + intentEmpty('No pipeline yet', 'Run Sync & Run Pipeline, or load a sample, to populate stages with health chips.', [
       {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
-      {label: 'Back to Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
+      {label: 'Back to Mission', onclick: "showTab('mission', navBtn('mission'))"},
     ]) + '</td></tr>';
   document.getElementById('voiceOpp').innerHTML = doFirst.map(o => `<option value="${esc(o.opportunity_id)}">${esc(o.opportunity_id)} · ${esc(o.name)}</option>`).join('') || '<option value="">No synced appointments</option>';
   toast(`Triaged ${data.total_opportunities} rows. ${data.do_first_count} need attention today.`, false);
@@ -2339,6 +2471,125 @@ function exportAuditCsv() {
   (window.__auditLog || []).forEach(l => rows.push([l.timestamp, l.item_id, l.action]));
   downloadCsv('handl-audit.csv', rows);
 }
+function mvEsc(s) { return esc(s == null ? '' : String(s)); }
+function mvTag(state) {
+  const st = state || 'gated';
+  const cls = st === 'auto' ? 'auto' : (st === 'needs-you' ? 'needs-you' : 'gated');
+  return '<span class="mv-tag ' + cls + '">' + mvEsc(st) + '</span>';
+}
+function mvRevTag(item) {
+  if (item && item.reversible) return '<span class="mv-tag rev">reversible</span>';
+  if (item && item.reversibility === 'handed_off') return '<span class="mv-tag norev">handed off</span>';
+  return '<span class="mv-tag norev">' + mvEsc((item && item.reversibility) || 'locked') + '</span>';
+}
+function mvCard(it) {
+  const rec = it.recommended_action || '';
+  const recId = it.recommended_action_id || '';
+  const canApprove = recId && recId.indexOf('approve:') === 0;
+  return '<article class="mv-card" data-mv-id="' + mvEsc(it.id) + '">' +
+    '<div class="mv-card-top"><div class="mv-title">' + mvEsc(it.title) + '</div>' + mvTag(it.authority_state) + '</div>' +
+    '<div class="mv-sub">' + mvEsc(it.subtitle || '') + '</div>' +
+    '<div class="mv-meta">' +
+      '<span class="mv-tag">' + mvEsc(it.agent_id || 'system') + '</span>' +
+      '<span class="mv-tag">' + mvEsc(it.process || it.stream_label || '') + '</span>' +
+      '<span class="mv-tag">' + mvEsc(it.stage || '') + '</span>' +
+      mvRevTag(it) +
+    '</div>' +
+    (rec ? '<div class="mv-rec"><div class="mv-rec-text">' + mvEsc(rec) + '</div>' +
+      (canApprove ? '<button class="btn btn-sm btn-green mv-act" data-act="approve" data-id="' + mvEsc(recId) + '">Approve</button>' : '') +
+      (canApprove ? '<button class="btn btn-sm btn-ghost mv-act" data-act="edit" data-id="' + mvEsc(recId) + '">Edit</button>' : '') +
+      '</div>' : '') +
+  '</article>';
+}
+async function loadMovement() {
+  try {
+    const res = await fetch('/movement');
+    const data = await readJson(res);
+    if (!res.ok) { toast(friendlyError(data, 'Could not load movement.'), true); return; }
+    window.__movement = data;
+    const total = (data.summary && data.summary.total) || (data.items || []).length;
+    const needs = (data.summary && data.summary.needs_you) || (data.needs_you || []).length;
+    const moving = (data.summary && data.summary.moving) || (data.moving || []).length;
+    const streams = (data.summary && data.summary.streams) || {};
+    let auto = 0, gated = 0;
+    (data.items || []).forEach(i => { if (i.authority_state === 'auto') auto++; else if (i.authority_state === 'gated') gated++; });
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+    set('mvTotal', total); set('mvNeeds', needs); set('mvAuto', auto); set('mvGated', gated);
+    const sa = document.getElementById('mvSendAuth');
+    if (sa) sa.textContent = (data.summary && data.summary.send_authority_enabled) ? 'Send authority ON' : 'Send authority OFF · draft-only';
+    const needsList = document.getElementById('mvNeedsList');
+    if (needsList) {
+      const rows = data.needs_you || [];
+      needsList.innerHTML = rows.length ? rows.slice(0, 12).map(mvCard).join('') : '<p class="mv-empty">Nothing waiting on you. Streams below keep moving.</p>';
+    }
+    const streamBox = document.getElementById('mvStreams');
+    if (streamBox) {
+      const groups = data.streams || [];
+      streamBox.innerHTML = groups.length ? groups.map(g =>
+        '<section class="mv-stream"><div class="mv-lane-head"><h3>' + mvEsc(g.label) + '</h3><span>' + g.count + '</span></div>' +
+        (g.items || []).slice(0, 6).map(mvCard).join('') +
+        ((g.items || []).length === 0 ? '<p class="mv-empty">Quiet.</p>' : '') +
+        '</section>'
+      ).join('') : '<p class="mv-empty">No streams yet. Sync a pipeline or generate a stale report.</p>';
+    }
+    renderMovementStrip(data);
+  } catch (e) {
+    const streamBox = document.getElementById('mvStreams');
+    if (streamBox) streamBox.innerHTML = '<p class="mv-empty">Movement unavailable.</p>';
+  }
+}
+function renderMovementStrip(data) {
+  const box = document.getElementById('movementStrip');
+  if (!box) return;
+  const d = data || window.__movement || {};
+  const needs = (d.needs_you || []).length;
+  const moving = (d.moving || []).length;
+  const streams = d.streams || [];
+  const chips = streams.slice(0, 6).map(g =>
+    '<span class="mv-chip"><strong>' + g.count + '</strong> ' + mvEsc(g.label) + '</span>'
+  ).join('');
+  box.innerHTML =
+    '<span class="mv-chip needs"><strong>' + needs + '</strong> needs you</span>' +
+    '<span class="mv-chip moving"><strong>' + moving + '</strong> moving</span>' +
+    chips +
+    '<button class="btn btn-sm mv-open-full">Full movement</button>';
+}
+async function loadMovementStrip() {
+  if (window.__movement) { renderMovementStrip(window.__movement); }
+  try {
+    const res = await fetch('/movement');
+    const data = await readJson(res);
+    if (res.ok) { window.__movement = data; renderMovementStrip(data); }
+  } catch (e) {}
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest && e.target.closest('.mv-open-full')) {
+    showTab('movement', navBtn('movement'));
+    return;
+  }
+  const btn = e.target.closest && e.target.closest('.mv-act');
+  if (!btn) return;
+  const act = btn.dataset.act || 'approve';
+  const id = btn.dataset.id || '';
+  if (act === 'edit') {
+    const card = btn.closest('.mv-card');
+    const qid = id.split(':').pop();
+    showTab('queue', navBtn('queue'));
+    toast('Edit draft ' + qid + ' in the Sign-Off Queue.', false);
+    return;
+  }
+  fetch('/movement/act', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ id: id, action: act })
+  }).then(async (res) => {
+    const data = await readJson(res);
+    if (!res.ok) { toast(friendlyError(data, 'Could not apply that action.'), true); return; }
+    toast(act === 'approve' ? 'Approved. Still draft-only until you send.' : 'Done.', false);
+    loadMovement();
+  }).catch(() => toast('Could not apply that action.', true));
+});
+
 async function loadAudit() {
   // Movement (authority) view
   try {
@@ -2418,8 +2669,8 @@ async function loadQueue() {
         </div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" onclick="sendDraft('${esc(i.id)}','${esc(i.to_email || '')}')">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
     </div>`).join('') : (res.status === 402 ? lockedEmpty('Sign-Off Queue') : intentEmpty('What are you here to do?', 'Agent drafts land here for sign-off. Start a pipeline sync, mine dormant leads, or load the sample.', [
         {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
-        {label: 'Go to Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
-        {label: 'Open Miner', onclick: "showTab('miner', document.querySelectorAll('.nav-btn')[5])"},
+        {label: 'Go to Mission', onclick: "showTab('mission', navBtn('mission'))"},
+        {label: 'Open Miner', onclick: "showTab('miner', navBtn('miner'))"},
       ]));
 }
 function startEditDraft(id) {
@@ -2562,7 +2813,7 @@ function updateAdminPanels() {
   if (acctOwner) acctOwner.classList.toggle('hidden', !adminOk);
   const ownerTab = document.getElementById('tab-owner');
   if (!adminOk && ownerTab && !ownerTab.classList.contains('hidden')) {
-    showTab('mission', document.querySelectorAll('.nav-btn')[0]);
+    showTab('mission', navBtn('mission'));
   }
 }
 async function inAppAdminLogin() {
@@ -3097,7 +3348,7 @@ async function signIn() {
     if (!localStorage.getItem('handl_tour_done')) startTour();
   } else {
     toast(d.message || 'Browse mode. Open Subscribe on Account & Billing to unlock Pro actions.', false);
-    showTab('account', document.querySelectorAll('.nav-btn')[9]);
+    showTab('account', navBtn('account'));
   }
 }
 function maskApiKey(key) {
@@ -3232,7 +3483,7 @@ function requirePaywall() {
   }
   if (window.__handlActive !== false) return false;
   toast('Handl Pro unlocks Sync & Run Pipeline, Sign-Off Queue, Relay automation, and Audit exports. Complete checkout on Account & Billing to continue.', false);
-  showTab('account', document.querySelectorAll('.nav-btn')[9]);
+  showTab('account', navBtn('account'));
   return true;
 }
 async function applyOverrideCode() {
@@ -3283,7 +3534,7 @@ async function signUp() {
     return;
   }
   toast(d.message || 'You are in. Open Subscribe on Account & Billing to unlock Pro actions.', false);
-  showTab('account', document.querySelectorAll('.nav-btn')[9]);
+  showTab('account', navBtn('account'));
 }
 async function verifyEmail() {
   const email = document.getElementById('loginEmail').value.trim();
@@ -3294,7 +3545,7 @@ async function verifyEmail() {
   document.getElementById('verifyBtn').textContent = 'Verified ✓';
   document.getElementById('verifyBtn').disabled = true;
   toast('Email verified. Open Subscribe on Account & Billing to unlock Pro.', false);
-  showTab('account', document.querySelectorAll('.nav-btn')[9]);
+  showTab('account', navBtn('account'));
 }
 async function signOut() {
   await fetch('/auth/logout', { method: 'POST' });
@@ -3463,7 +3714,7 @@ const planTag = document.getElementById('planStatusTag');
   if (!adminOk) {
     const ownerTab = document.getElementById('tab-owner');
     if (ownerTab && !ownerTab.classList.contains('hidden')) {
-      showTab('mission', document.querySelectorAll('.nav-btn')[0]);
+      showTab('mission', navBtn('mission'));
     }
   }
   updateAdminPanels();
@@ -3532,7 +3783,7 @@ function startTour() { tourIdx = 0; renderTour(); document.getElementById('tourM
 function endTour() { document.getElementById('tourModal').classList.add('hidden'); localStorage.setItem('handl_tour_done', '1'); }
 function renderTour() {
   const s = TOUR_STEPS[tourIdx];
-  showTab(s.tab, document.querySelectorAll('.nav-btn')[s.idx]);
+  showTab(s.tab, navBtn(s.tab));
   document.getElementById('tourStepLabel').textContent = `Step ${tourIdx + 1} of ${TOUR_STEPS.length}`;
   document.getElementById('tourTitle').textContent = s.title;
   document.getElementById('tourBody').textContent = s.body;
@@ -3579,7 +3830,7 @@ async function loadMailbox() {
     </div>`).join('') : (res && res.status === 402 ? lockedEmpty('Inbox') : intentEmpty('What are you here to do?', 'Handl can read your desktop Mail window or a page capture. Pick a starting point.', [
       {label: 'Open Tech Stack sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))", primary: true},
       {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
-      {label: 'Back to Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
+      {label: 'Back to Mission', onclick: "showTab('mission', navBtn('mission'))"},
     ]));
 }
 async function loadPipelineRows() {
@@ -3610,7 +3861,7 @@ async function loadPipelineRows() {
       '<tr><td colspan="3">' + intentEmpty('What are you here to do?', 'Import a pipeline, capture a lead from the intake form, or run a sample to see health chips on every deal.', [
         {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
         {label: 'Open intake form', onclick: 'openIntakeForm()'},
-        {label: 'Run from Mission', onclick: "showTab('mission', document.querySelectorAll('.nav-btn')[0])"},
+        {label: 'Run from Mission', onclick: "showTab('mission', navBtn('mission'))"},
         {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
       ]) + '</td></tr>';
   }
@@ -3730,11 +3981,9 @@ setupRelayDrag();
   try {
     const tab = new URLSearchParams(location.search).get('tab');
     if (!tab) return;
-    const labels = ['mission','queue','inbox','relay','pipeline','miner','voice','plugins','audit','account','owner'];
-    const idx = labels.indexOf(tab);
-    if (idx >= 0) {
-      const btn = document.querySelectorAll('.nav-btn')[idx];
-      showTab(tab, btn);
+    const labels = ['movement','mission','queue','inbox','relay','pipeline','miner','voice','plugins','audit','account','owner'];
+    if (labels.indexOf(tab) >= 0) {
+      showTab(tab, navBtn(tab));
     }
   } catch (e) {}
 })();
@@ -3747,6 +3996,7 @@ if (!localStorage.getItem('handl_user')) {
   document.getElementById('authModal').classList.remove('hidden');
 }
 refreshSessionState().then(() => {
+  showTab('movement', navBtn('movement'));
   if (localStorage.getItem('handl_user') && !localStorage.getItem('handl_tour_done')) startTour();
 });
 </script>
@@ -4891,10 +5141,16 @@ loadTenants();
                 chain = runtime.authority.verify_audit_chain(tenant)
                 self._send_json(200, {"log": rows, "chain": chain, "count": len(rows)})
                 return
+            if self.path == "/movement":
+                # First-class Movement screen data: itemized process streams.
+                payload = runtime.movement_payload(tenant)
+                self._send_json(200, payload)
+                return
             if self.path == "/authority/movement":
                 if not self._require_role("owner", "manager"):
                     return
-                # Minimal movement surface: recent authority audit rows with state tags.
+                # Full movement payload + legacy audit items for older clients.
+                payload = runtime.movement_payload(tenant)
                 rows = runtime.authority.list_audit(tenant, limit=100)
                 items = []
                 for r in rows:
@@ -4909,7 +5165,9 @@ loadTenants();
                         "detail": r.get("detail"),
                         "policy_clause": r.get("policy_clause"),
                     })
-                self._send_json(200, {"items": items, "count": len(items)})
+                payload["items"] = items
+                payload["count"] = len(items)
+                self._send_json(200, payload)
                 return
             if self.path == "/authority/freeze":
                 if not self._require_role("owner"):
@@ -5103,7 +5361,7 @@ loadTenants();
                             "detail": "Edit before approve — every write stays reversible.",
                             "done": bool(has_queue),
                             "cta": "Sign-Off Queue",
-                            "cta_action": "showTab('queue', document.querySelectorAll('.nav-btn')[1])",
+                            "cta_action": "showTab('queue', navBtn('queue'))",
                         },
                         {
                             "id": "approve",
@@ -5111,7 +5369,7 @@ loadTenants();
                             "detail": "Close the loop on your first autonomous draft.",
                             "done": bool(has_approved),
                             "cta": "Open Queue",
-                            "cta_action": "showTab('queue', document.querySelectorAll('.nav-btn')[1])",
+                            "cta_action": "showTab('queue', navBtn('queue'))",
                         },
                     ],
                 }
@@ -6582,6 +6840,37 @@ loadTenants();
                 runtime.stale_reports[tenant] = report
                 runtime.stale_csvs[tenant] = csv_str
                 runtime.stale_contacts[tenant] = contacts_csv
+                # Draft-only autopilot: stale flags auto-enroll next-touch drafts
+                # into the approval queue. No send, no CRM writes.
+                autopilot_results: List[Dict[str, Any]] = []
+                closer_paused = runtime.agents.is_paused(tenant, "closer")
+                dry_run = runtime.agents.is_dry_run(tenant, "closer") or runtime.agents.is_dry_run(tenant, "triage")
+                if not closer_paused and not dry_run:
+                    try:
+                        autopilot_results = enroll_stale_report_draft_only(
+                            tenant_id=tenant,
+                            report=report,
+                            generate_draft=lambda task_type, ctx, language="en": runtime.generate_draft(
+                                tenant, task_type, ctx, language=language
+                            ),
+                            enqueue=runtime.queue.enqueue,
+                            language=data.get("language") or "en",
+                            sandbox=runtime.sandbox_on(tenant),
+                        )
+                        if autopilot_results:
+                            runtime.agents.log_action(
+                                tenant, "closer", "STALE_AUTOPILLOT_DRAFTS",
+                                f"{sum(1 for r in autopilot_results if r.get('enqueued'))} drafted (draft-only)",
+                            )
+                    except Exception:
+                        autopilot_results = []
+                report["autopilot"] = {
+                    "drafted": sum(1 for r in autopilot_results if r.get("enqueued")),
+                    "sent": 0,
+                    "draft_only": True,
+                    "auto_send": False,
+                    "items": autopilot_results,
+                }
                 self._send_json(200, report)
                 return
 
@@ -6863,6 +7152,47 @@ loadTenants();
                     provider=sent.get("provider") or "resend", provider_id=sent.get("provider_id") or "", actor=tenant,
                 )
                 self._send_json(200, {"id": item.id, "status": item.status, "to_email": item.to_email, "authority_state": "auto", "reversible": False})
+                return
+
+            if self.path == "/movement/act":
+                # One-push approve / edit / reject from a Movement item.
+                data = self._read_json()
+                raw_id = (data.get("id") or data.get("recommended_action_id") or "").strip()
+                action = (data.get("action") or "").strip().lower()
+                # recommended_action_id forms: approve:<qid> / send:<qid> / queue:<qid> / bare qid
+                item_id = raw_id
+                for prefix in ("approve:", "send:", "reject:", "queue:", "draft:"):
+                    if item_id.startswith(prefix):
+                        item_id = item_id.split(":", 1)[1]
+                        break
+                if action.startswith("approve"):
+                    action = "approve"
+                elif action.startswith("reject"):
+                    action = "reject"
+                elif action.startswith("edit"):
+                    action = "edit"
+                if not item_id or action not in ("approve", "reject", "edit"):
+                    self._send_json(400, {"error": "invalid_request", "message": "id and action (approve|edit|reject) are required."})
+                    return
+                try:
+                    if action == "approve":
+                        item = runtime.queue.approve(tenant, item_id)
+                    elif action == "reject":
+                        item = runtime.queue.reject(tenant, item_id)
+                    else:
+                        item = runtime.queue.update_draft(tenant, item_id, data.get("draft_text") or "")
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, {
+                    "id": item.id,
+                    "status": item.status,
+                    "action": action,
+                    "movement": runtime.movement_payload(tenant),
+                })
                 return
 
             if self.path == "/queue/approve_all":
