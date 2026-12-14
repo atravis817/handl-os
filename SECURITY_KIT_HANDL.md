@@ -118,3 +118,25 @@ _Scope: this repo only (`handl_backend/`, `extension/`, `Dockerfile`, `Procfile`
 
 **Suite:** `python3 -m unittest discover -s handl_backend` → 89 tests, OK.
 **Live (v1.21.0):** `script-src 'self' 'nonce-…'` on `/`; index scripts nonced (0 bare `<script>`); admin API 200 with rotated bearer.
+
+
+## 10. Full auth pass (2026-12-14, live v2.1.6)
+
+Runtime probes on production + source re-verification after v2.0.0-v2.1.6 feature work. Suite: 58 auth tests (TestAuthFlows, TestHardening, TestAdminAuthz, TestSsoAndSessionHardening, TestHsecPasswordAndOsa) green at a6c1040.
+
+| Item | Status | Evidence |
+|---|---|---|
+| HSEC-01 admin takeover | Holds | Reserved-email guard on configured HANDL_ADMIN_EMAIL (live: owner-admin@handl.os signup 403 reserved_email). Probe account admin@handl.os signed up (it is not the configured admin) but /owner 302s and /billing/status is_admin=false — no takeover path. Probe account deleted after the test. |
+| HSEC-02 secret split | Holds | Admin password separate from admin token; token-as-password only via HANDL_ALLOW_TOKEN_AS_PASSWORD=1; override code separate; admin bearer constant-time compared. |
+| Password floor 12 | Holds at call sites | Signup and password-set reject <12 live (weak_password 400). NOTE: auth_store.MIN_PASSWORD_LENGTH=8 is a stale unused constant; remove or align to avoid future drift. |
+| PBKDF2 600k + rehash | Holds | Versioned pbkdf2$ format, legacy 260k upgraded on login. |
+| Session cookies | Holds live | HttpOnly; SameSite=Lax; Secure on https. rotate_session on login. |
+| HSEC-04 rate-limit key | Holds | _client_key counts from the right per HANDL_TRUSTED_PROXIES (default 1). |
+| HSEC-06 CSRF | Holds | Global _origin_allowed() at do_POST entry covers every POST; Sec-Fetch-Site cross-site rejected; empty Origin allowed for non-browser callers (Stripe webhook signature is its own auth). |
+| OAuth | Holds | PKCE S256 + single-use server-side state. Live connectors configured: salesforce, hubspot, google, microsoft. |
+| Verify codes | Holds | PBKDF2-hashed, attempts counter, login_attempts lockout table. |
+| Headers | Holds live | CSP nonce scripts (no unsafe-inline scripts), HSTS, nosniff, XFO DENY, Referrer-Policy no-referrer. |
+
+Open (non-blocking): 402-vs-401 label on signed-out POST /queue/send (returns KILL_SWITCH_ACTIVE for anonymous instead of sign_in_required); CSP style-src unsafe-inline (accepted, inline styles in UI); MIN_PASSWORD_LENGTH constant cleanup; HSEC-13 pip-audit/SAST gap unchanged.
+
+Probe note: one throwaway signup was created and deleted on production during this pass (admin@handl.os, deleted via /admin/tenant/delete). No other writes.
