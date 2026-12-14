@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from digest import build_digest
+
 # Stream keys, in screen order. needs_you is a lane that aggregates the only
 # prompt surface; the rest visibly move without asking.
 STREAM_TRIAGE = "triage"
@@ -310,12 +312,18 @@ def build_movement(
     stale_report: Optional[Dict[str, Any]] = None,
     proposal_followups: Optional[List[Dict[str, Any]]] = None,
     send_authority_enabled: bool = False,
+    exception_only: bool = False,
+    vetoes: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Assemble every process stream into one Movement payload.
 
     Data sources are whatever the runtime already holds: approval queue, triage
     deals, sequence enrollments, agent jobs, authority audit, intake leads, and
     the latest stale report. No prompts — only visible movement + one needs-you lane.
+
+    exception_only=True makes the digest the primary needs-you surface (prompt
+    wall collapses to counts + top items). Individual items stay in needs_you
+    and in their streams. Auto/policy work is unchanged and keeps running.
     """
     items: List[Dict[str, Any]] = []
 
@@ -556,15 +564,30 @@ def build_movement(
             "items": rows[:30],
         })
 
+    digest = build_digest(
+        {"needs_you": needs_you, "items": items, "streams": streams},
+        vetoes=vetoes,
+        exception_only=exception_only,
+    )
+    # Prompt surface: digest rows when exception-only, otherwise the full wall.
+    # Both lists stay available so individual items remain reachable.
+    needs_you_prompt = list(digest.get("items") or []) if exception_only else list(needs_you)
+
     return {
         "items": items,
         "needs_you": needs_you,
+        "needs_you_prompt": needs_you_prompt,
         "moving": moving,
         "streams": streams,
+        "exception_only": bool(exception_only),
+        "digest": digest,
         "summary": {
             "total": len(items),
             "needs_you": len(needs_you),
+            "needs_you_prompt": len(needs_you_prompt),
             "moving": len(moving),
+            "exception_only": bool(exception_only),
+            "digest_totals": dict(digest.get("totals") or {}),
             "streams": {key: sum(1 for i in items if i.get("stream") == key) for key in STREAM_ORDER},
             "send_authority_enabled": bool(send_authority_enabled),
             "send_authority_note": (

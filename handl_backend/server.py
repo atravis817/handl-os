@@ -128,8 +128,16 @@ from proposal_followup import (
     one_push_approve_send_email,
     proposal_screen,
 )
+from digest import (
+    DEFAULT_SNOOZE_HOURS,
+    VALID_VETO_ACTIONS,
+    VETO_DISMISS,
+    VETO_SNOOZE,
+    DigestVetoStore,
+    build_digest,
+)
 
-HANDL_VERSION = "2.1.4"
+HANDL_VERSION = "2.1.5"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -331,6 +339,8 @@ class HandlRuntime:
             db_path=db_path,
             audit=lambda t, i, a: self.queue._log(t, i, a),
         )
+        # Digest vetoes (dismiss/snooze): prompt-lane only, never a send path.
+        self.digest_vetoes = DigestVetoStore(db_path=db_path)
         self.intake_agent = VirtualIntakeAgent(queue=self.queue, agents=self.agents)
         self.integrations = IntegrationManager()
         self.adoption = AdoptionCoach(store=self.kill_switch)
@@ -529,6 +539,10 @@ class HandlRuntime:
         authority_rows = self.authority.list_audit(tenant, limit=80) or []
         stale_report = self.stale_reports.get(tenant) or {}
         proposal_followups = self.proposal_followups.list(tenant, mode=mode)
+        # Exception-only Movement surface (tenant setting via policy config).
+        policy_cfg = self.authority.get_policy_config(tenant)
+        exception_only = bool(int(policy_cfg.get("exception_only_mode") or 0))
+        vetoes = self.digest_vetoes.active_vetoes(tenant) or {}
         payload = build_movement(
             queue_items=queue_items,
             deals=deals,
@@ -541,10 +555,23 @@ class HandlRuntime:
             stale_report=stale_report,
             proposal_followups=proposal_followups,
             send_authority_enabled=SEND_AUTHORITY_ENABLED,
+            exception_only=exception_only,
+            vetoes=vetoes,
         )
         payload["sandbox"] = self.sandbox_on(tenant)
         payload["mode"] = mode
         return payload
+
+    def digest_payload(self, tenant: str) -> Dict[str, Any]:
+        """On-demand daily digest. Counts match live needs-you + active vetoes."""
+        mv = self.movement_payload(tenant)
+        digest = mv.get("digest") or build_digest(mv, exception_only=bool(mv.get("exception_only")))
+        return {
+            "digest": digest,
+            "exception_only": bool(mv.get("exception_only")),
+            "movement_summary": mv.get("summary") or {},
+            "vetoes": list(self.digest_vetoes.list_vetoes(tenant, limit=50)),
+        }
 
 
 def create_handler(runtime: HandlRuntime):
@@ -854,6 +881,7 @@ def create_handler(runtime: HandlRuntime):
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <span class="mv-chip" id="mvSendAuth" title="Send policy for this build">__SEND_AUTH_CHIP__</span>
+        <button type="button" class="btn btn-sm btn-ghost" id="mvExceptionToggle" aria-pressed="false" aria-label="Toggle exception-only digest" onclick="toggleExceptionOnly()">Exception-only: off</button>
         <button class="btn btn-sm btn-ghost" id="mvRefreshBtn" aria-label="Refresh movement streams" onclick="loadMovement()">Refresh</button>
       </div>
     </div>
@@ -867,9 +895,10 @@ def create_handler(runtime: HandlRuntime):
       </div>
       <div class="mv-lane needs" id="mvNeedsLane">
         <div class="mv-lane-head">
-          <h3>Needs you</h3>
-          <span>the only prompt surface · one-push actions</span>
+          <h3 id="mvNeedsLaneTitle">Needs you</h3>
+          <span id="mvNeedsLaneNote">the only prompt surface · one-push actions</span>
         </div>
+        <div id="mvDigestPanel" class="hidden" style="display:none;"></div>
         <div id="mvNeedsList"><p class="mv-empty">Nothing waiting on you. Streams below keep moving.</p></div>
       </div>
       <div class="mv-lane">
@@ -2646,6 +2675,86 @@ function mvSendAuthLabel(enabled) {
   // Honest chip text: templates-only policy auto-send when ON; one-push when OFF.
   return enabled ? 'Send authority ON · templates-only auto-send' : 'Send authority OFF · one-push send';
 }
+function mvDigestRow(row) {
+  const rec = row.recommended_action || '';
+  const link = row.deep_link || {};
+  const canApprove = (row.recommended_action_id || '').indexOf('approve:') === 0;
+  const isPf = (row.recommended_action_id || '').indexOf('pf_review:') === 0 || (row.recommended_action_id || '').indexOf('pf_gap:') === 0;
+  const typeLabel = row.type_label || row.type || '';
+  return '<article class="mv-card mv-card--needs" data-mv-id="' + mvEsc(row.id) + '" data-mv-state="needs-you">' +
+    '<div class="mv-card-top"><div class="mv-title">' + mvEsc(row.title) + '</div>' + mvTag(row.authority_state || 'needs-you') + '</div>' +
+    (row.subtitle ? '<div class="mv-sub">' + mvEsc(row.subtitle) + '</div>' : '') +
+    '<div class="mv-meta"><span class="mv-tag">' + mvEsc(typeLabel) + '</span>' +
+      (link.tab ? '<span class="mv-tag">' + mvEsc(link.tab) + '</span>' : '') + '</div>' +
+    mvRevLine(row) +
+    (rec ? '<div class="mv-rec"><div class="mv-rec-text">' + mvEsc(rec) + '</div>' +
+      (canApprove ? '<button type="button" class="btn btn-sm btn-green mv-act" data-act="approve" data-id="' + mvEsc(row.recommended_action_id) + '" aria-label="Approve ' + mvEsc(rec) + '">Approve</button>' : '') +
+      (isPf ? '<button type="button" class="btn btn-sm btn-green mv-act" data-act="pf_review" data-id="' + mvEsc(row.recommended_action_id) + '" aria-label="Review email draft">Review email</button>' : '') +
+      '<button type="button" class="btn btn-sm btn-ghost mv-veto" data-veto="snooze" data-item="' + mvEsc(row.id) + '" aria-label="Snooze digest item">Snooze</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost mv-veto" data-veto="dismiss" data-item="' + mvEsc(row.id) + '" aria-label="Dismiss digest item">Dismiss</button>' +
+      '</div>' : '') +
+  '</article>';
+}
+function mvDigestHtml(d) {
+  const counts = d.counts || {};
+  const types = d.type_order || Object.keys(counts);
+  const chips = types.map(function (k) {
+    if (k === 'total') return '';
+    const n = counts[k] || 0;
+    const label = (d.type_labels && d.type_labels[k]) || k;
+    return '<span class="mv-chip"><strong>' + n + '</strong> ' + mvEsc(label) + '</span>';
+  }).join('');
+  const items = d.items || [];
+  const body = items.length
+    ? items.map(mvDigestRow).join('')
+    : '<p class="mv-empty">Nothing in the prompt lane. Streams keep moving.</p>';
+  const totals = d.totals || {};
+  return '<div class="mv-hero" aria-label="Digest counts">' + chips +
+    '<span class="mv-chip needs"><strong>' + (totals.prompt_lane || 0) + '</strong> prompt lane</span>' +
+    '<span class="mv-chip"><strong>' + (totals.vetoed || 0) + '</strong> vetoed</span>' +
+    '</div>' +
+    '<p class="mv-empty" style="margin:8px 0;">' + mvEsc(d.counts_note || '') + '</p>' +
+    body;
+}
+function setExceptionToggle(on) {
+  const btn = document.getElementById('mvExceptionToggle');
+  if (!btn) return;
+  btn.textContent = 'Exception-only: ' + (on ? 'on' : 'off');
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+async function toggleExceptionOnly() {
+  const cur = (window.__movement && window.__movement.exception_only) ? true : false;
+  try {
+    const res = await fetch('/digest/mode', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ exception_only: !cur })
+    });
+    const data = await readJson(res);
+    if (!res.ok) { toast(friendlyError(data, 'Could not change exception-only mode.'), true); return; }
+    toast(data.exception_only ? 'Exception-only digest on.' : 'Exception-only digest off.', false);
+    window.__movement = data.movement || window.__movement;
+    loadMovement();
+  } catch (e) {
+    toast('Could not change exception-only mode.', true);
+  }
+}
+async function digestVeto(item_id, action) {
+  try {
+    const res = await fetch('/digest/veto', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ item_id: item_id, action: action })
+    });
+    const data = await readJson(res);
+    if (!res.ok) { toast(friendlyError(data, 'Could not apply that veto.'), true); return; }
+    toast(action === 'snooze' ? 'Snoozed out of the prompt lane. Nothing was sent.' : 'Dismissed from the prompt lane. Nothing was sent.', false);
+    if (data.movement) window.__movement = data.movement;
+    loadMovement();
+  } catch (e) {
+    toast('Could not apply that veto.', true);
+  }
+}
 async function loadMovement() {
   try {
     const res = await fetch('/movement');
@@ -2667,10 +2776,38 @@ async function loadMovement() {
     set('mvMoving', moving); set('mvNeeds', needs); set('mvAuto', auto); set('mvGated', gated); set('mvHuman', human);
     const sa = document.getElementById('mvSendAuth');
     if (sa) sa.textContent = mvSendAuthLabel(Boolean(data.summary && data.summary.send_authority_enabled));
+    const exOn = Boolean(data.exception_only);
+    setExceptionToggle(exOn);
+    const digestPanel = document.getElementById('mvDigestPanel');
     const needsList = document.getElementById('mvNeedsList');
-    if (needsList) {
-      const rows = data.needs_you || [];
-      needsList.innerHTML = rows.length ? rows.slice(0, 12).map(mvCard).join('') : '<p class="mv-empty">Nothing waiting on you. Streams below keep moving.</p>';
+    const laneTitle = document.getElementById('mvNeedsLaneTitle');
+    const laneNote = document.getElementById('mvNeedsLaneNote');
+    if (exOn) {
+      // Exception-only: digest is the primary needs-you surface (not a prompt wall).
+      if (laneTitle) laneTitle.textContent = 'Daily digest';
+      if (laneNote) laneNote.textContent = 'exception-only · counts match the live queue · individual items stay reachable';
+      if (digestPanel) {
+        digestPanel.classList.remove('hidden');
+        digestPanel.style.display = '';
+        digestPanel.innerHTML = mvDigestHtml(data.digest || {});
+      }
+      if (needsList) {
+        const hiddenRows = data.needs_you || [];
+        needsList.innerHTML = '<details class="mv-details"><summary>View all ' + hiddenRows.length + ' needs-you items</summary>' +
+          hiddenRows.slice(0, 30).map(mvCard).join('') + '</details>';
+      }
+    } else {
+      if (laneTitle) laneTitle.textContent = 'Needs you';
+      if (laneNote) laneNote.textContent = 'the only prompt surface · one-push actions';
+      if (digestPanel) {
+        digestPanel.classList.add('hidden');
+        digestPanel.style.display = 'none';
+        digestPanel.innerHTML = '';
+      }
+      if (needsList) {
+        const rows = (data.needs_you_prompt || data.needs_you || []);
+        needsList.innerHTML = rows.length ? rows.slice(0, 12).map(mvCard).join('') : '<p class="mv-empty">Nothing waiting on you. Streams below keep moving.</p>';
+      }
     }
     const streamBox = document.getElementById('mvStreams');
     if (streamBox) {
@@ -2715,6 +2852,11 @@ async function loadMovementStrip() {
 document.addEventListener('click', (e) => {
   if (e.target.closest && e.target.closest('.mv-open-full')) {
     showTab('movement', navBtn('movement'));
+    return;
+  }
+  const vetoBtn = e.target.closest && e.target.closest('.mv-veto');
+  if (vetoBtn) {
+    digestVeto(vetoBtn.dataset.item || '', vetoBtn.dataset.veto || 'dismiss');
     return;
   }
   const btn = e.target.closest && e.target.closest('.mv-act');
@@ -4787,8 +4929,11 @@ refreshSessionState().then(() => {
             """What's New blurb for this build, listing enabled staged-rollout flags."""
             return {
                 "version": HANDL_VERSION,
-                "released": "v2.0.0 — vision end-scope: sealed intake, style learning, template fill, human one-push SMS",
+                "released": "v2.1.5 — exception-only daily digest: one needs-you surface, audited vetoes, no new send paths",
                 "items": [
+                    {"id": "daily_digest", "title": "Daily digest", "detail": "One summary of every needs-you item: counts by type, top items with recommended actions, deep links to the one-push screens."},
+                    {"id": "exception_only_mode", "title": "Exception-only mode", "detail": "When on, Movement shows the digest as the primary needs-you surface. Individual items stay reachable. Auto/policy work keeps running silently."},
+                    {"id": "digest_veto", "title": "Digest veto", "detail": "Dismiss or snooze a digest item out of the prompt lane. Audited. A veto never sends."},
                     {"id": "media_intake", "title": "Voice · photo · template intake", "detail": "Audio notes, site/bill photos, and proposal templates land as sealed PII intake → structured deal context → drafts."},
                     {"id": "style_learning", "title": "Style learning", "detail": "Learns tone, sign-off, phrases, and timelines from your approved/edited drafts. Never invents facts."},
                     {"id": "template_fill", "title": "Template fill", "detail": "Fill uploaded proposal/estimate templates from deal context. Disclaimer lock preserved."},
@@ -5572,6 +5717,10 @@ loadTenants();
                 # First-class Movement screen data: itemized process streams.
                 payload = runtime.movement_payload(tenant)
                 self._send_json(200, payload)
+                return
+            if self.path == "/digest":
+                # On-demand exception-only digest (daily surface, live counts).
+                self._send_json(200, runtime.digest_payload(tenant))
                 return
             if self.path == "/authority/movement":
                 if not self._require_role("owner", "manager"):
@@ -7753,6 +7902,92 @@ loadTenants();
                     "id": item.id,
                     "status": item.status,
                     "action": action,
+                    "movement": runtime.movement_payload(tenant),
+                })
+                return
+
+            if self.path == "/digest/veto":
+                # Dismiss/snooze a digest item out of the prompt lane. Audited.
+                # A veto NEVER sends — it only changes the digest prompt surface.
+                data = self._read_json()
+                raw_id = (data.get("item_id") or data.get("id") or "").strip()
+                action = (data.get("action") or "").strip().lower()
+                reason = (data.get("reason") or "").strip()
+                # Veto key is the Movement item id (e.g. queue:q1, pf:abc, triage:OPP-1).
+                item_id = raw_id
+                if action not in VALID_VETO_ACTIONS:
+                    self._send_json(400, {
+                        "error": "invalid_request",
+                        "message": "action must be dismiss or snooze.",
+                    })
+                    return
+                if not item_id:
+                    self._send_json(400, {"error": "invalid_request", "message": "item_id is required."})
+                    return
+                hours = data.get("hours")
+                try:
+                    rec = runtime.digest_vetoes.veto(
+                        tenant, item_id, action,
+                        actor=tenant, hours=hours, reason=reason,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_veto", "message": str(exc)})
+                    return
+                # Authority audit: the item stays needs-you; only the prompt lane moves.
+                runtime.authority.append_audit(
+                    tenant_id=tenant,
+                    agent_id="",
+                    action=f"digest_veto_{action}",
+                    authority_state=AUTH_NEEDS_YOU,
+                    policy_clause="digest_veto_no_send",
+                    before={"item_id": item_id, "prompt_lane": True},
+                    after={
+                        "item_id": item_id,
+                        "prompt_lane": False,
+                        "veto": rec,
+                        "sent": False,
+                    },
+                    reversibility="reversible",
+                    reversible=True,
+                    actor=tenant,
+                    detail=(
+                        "Digest veto "
+                        + action
+                        + ": item left the prompt lane. No send."
+                    ),
+                )
+                runtime.queue._log(tenant, item_id, "DIGEST_VETO_" + action.upper())
+                dwrap = runtime.digest_payload(tenant)
+                self._send_json(200, {
+                    "veto": rec,
+                    "sent": False,
+                    "digest": dwrap.get("digest") or {},
+                    "digest_payload": dwrap,
+                    "movement": runtime.movement_payload(tenant),
+                })
+                return
+
+            if self.path == "/digest/mode":
+                # Exception-only Movement surface toggle (owner-gated, audited).
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                raw = data.get("exception_only", data.get("enabled"))
+                if raw is None:
+                    self._send_json(400, {"error": "invalid_request", "message": "exception_only is required."})
+                    return
+                enabled = bool(raw) if not isinstance(raw, str) else raw.strip().lower() in ("1", "true", "on", "yes")
+                try:
+                    cfg = runtime.authority.set_policy_config(
+                        tenant, {"exception_only_mode": 1 if enabled else 0}, actor=tenant
+                    )
+                except (ValueError, TypeError) as exc:
+                    self._send_json(400, {"error": "invalid_policy_config", "message": str(exc)})
+                    return
+                self._send_json(200, {
+                    "exception_only": bool(int(cfg.get("exception_only_mode") or 0)),
+                    "config": cfg,
+                    "digest": runtime.digest_payload(tenant),
                     "movement": runtime.movement_payload(tenant),
                 })
                 return

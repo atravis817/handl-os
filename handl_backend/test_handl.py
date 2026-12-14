@@ -1862,7 +1862,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.1.4", html)
+        self.assertIn("v2.1.5", html)
 
 
 
@@ -2614,10 +2614,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.1.4")
+        self.assertEqual(res["version"], "2.1.5")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.1.4", html)
+        self.assertIn("v2.1.5", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2728,7 +2728,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.1.4")
+        self.assertEqual(m["whats_new"]["version"], "2.1.5")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2850,7 +2850,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.1.4")
+        self.assertEqual(wn["version"], "2.1.5")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4312,7 +4312,7 @@ class TestMovementAndAutopilotEndpoints(HttpTestBase):
             self.assertIn(needle, html, f"missing {needle}")
 
     def test_movement_ui_polish_class_hooks(self) -> None:
-        """Presentation hooks for the Movement mini-render cards (v2.1.4 polish)."""
+        """Presentation hooks for the Movement mini-render cards (v2.1.5 polish)."""
         code, body, _ = self._raw_get("/")
         self.assertEqual(code, 200)
         html = body.decode("utf-8")
@@ -5388,7 +5388,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.1.4",
+            "v2.1.5",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -6429,6 +6429,290 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         # profile path, nothing invented.
         self.assertIn("Best regards\nREDACTED_NAME\nAcme Solar\n(REDACTED_PHONE", body)
         self.assertNotIn("[Your name]", body)
+
+
+class TestDailyDigest(TempDirMixin, unittest.TestCase):
+    def test_digest_counts_match_needs_you_state(self) -> None:
+        from movement import build_movement
+        from digest import build_digest, classify_needs_item, TYPE_GAPS, TYPE_PENDING_DRAFTS, TYPE_FLAGGED_DEALS
+
+        payload = build_movement(
+            queue_items=[
+                {"id": "q1", "opportunity_id": "OPP-1", "task_type": "stage4_followup", "status": "PENDING_APPROVAL", "draft_text": "hi"},
+                {"id": "q2", "opportunity_id": "OPP-2", "task_type": "followup_touch", "status": "APPROVED", "draft_text": "hi", "to_email": "a@b.com"},
+                {"id": "q3", "opportunity_id": "OPP-3", "task_type": "followup_touch", "status": "SENT", "draft_text": "hi", "to_email": "c@d.com"},
+            ],
+            deals=[
+                {"opportunity_id": "OPP-1", "name": "Alex", "reasons": ["Stage 4 stalled (18d > 14d)"], "health_band": "at_risk",
+                 "next_action": {"action": "Send Stage-4 follow-up", "agent": "closer"}},
+            ],
+            proposal_followups=[
+                {"id": "pf1", "customer_name": "Sam", "opportunity_id": "OPP-9", "status": "NEEDS_YOU",
+                 "gap": True, "missing_facts": ["monthly_payment"], "facts": {}, "to": [], "body": ""},
+                {"id": "pf2", "customer_name": "Lee", "opportunity_id": "OPP-10", "status": "PENDING_APPROVAL",
+                 "facts": {"monthly_payment": "255.08", "system_size": "9.43 kW"},
+                 "to": ["lee@example.com"], "body": "Ready for review."},
+            ],
+            send_authority_enabled=False,
+        )
+        digest = build_digest(payload)
+        needs = payload["needs_you"]
+        self.assertEqual(digest["totals"]["needs_you_queue"], len(needs))
+        self.assertEqual(digest["totals"]["prompt_lane"], len(needs))
+        self.assertEqual(digest["counts"]["total"], len(needs))
+        # Counts are derived only from real needs-you rows.
+        self.assertEqual(digest["counts"][TYPE_PENDING_DRAFTS], 2)  # q1 + q2
+        self.assertEqual(digest["counts"][TYPE_FLAGGED_DEALS], 1)   # triage OPP-1
+        self.assertEqual(digest["counts"][TYPE_GAPS], 1)            # pf1 gap
+        self.assertEqual(digest["counts"]["proposal_followups"], 1)  # pf2
+        # SENT item is never in the digest prompt lane.
+        self.assertFalse(any(i["id"] == "queue:q3" for i in digest["items"]))
+        # Every digest row carries a one-line recommended action and a deep link.
+        self.assertTrue(digest["items"])
+        for row in digest["items"]:
+            self.assertIn("recommended_action", row)
+            self.assertIn("deep_link", row)
+            self.assertIn("tab", row["deep_link"])
+            self.assertEqual(row["authority_state"], "needs-you")
+        self.assertEqual(digest["surface"], "items")
+        self.assertEqual(digest["exception_only"], False)
+
+    def test_classify_gap_wins_over_proposal_stream(self) -> None:
+        from digest import classify_needs_item, TYPE_GAPS, TYPE_PROPOSAL_FOLLOWUPS, TYPE_PENDING_DRAFTS
+
+        self.assertEqual(
+            classify_needs_item({"stream": "proposal_followup", "stage": "needs_you_gap"}),
+            TYPE_GAPS,
+        )
+        self.assertEqual(
+            classify_needs_item({"stream": "proposal_followup", "stage": "awaiting_approval"}),
+            TYPE_PROPOSAL_FOLLOWUPS,
+        )
+        self.assertEqual(
+            classify_needs_item({"stream": "approval_queue", "stage": "awaiting_approval"}),
+            TYPE_PENDING_DRAFTS,
+        )
+
+    def test_exception_only_changes_movement_surface(self) -> None:
+        from movement import build_movement
+
+        items = [
+            {"id": "q1", "opportunity_id": "OPP-1", "task_type": "stage4_followup", "status": "PENDING_APPROVAL", "draft_text": "hi"},
+        ]
+        off = build_movement(queue_items=items, send_authority_enabled=False, exception_only=False)
+        on = build_movement(queue_items=items, send_authority_enabled=False, exception_only=True)
+        self.assertFalse(off["exception_only"])
+        self.assertEqual(off["summary"]["exception_only"], False)
+        # Off: prompt surface is the wall of individual needs-you cards.
+        self.assertEqual(off["needs_you_prompt"], off["needs_you"])
+        self.assertEqual(off["digest"]["surface"], "items")
+        self.assertTrue(on["exception_only"])
+        self.assertEqual(on["summary"]["exception_only"], True)
+        self.assertEqual(on["digest"]["surface"], "digest")
+        # On: digest is the primary prompt surface; individual items stay reachable.
+        self.assertEqual(len(on["needs_you_prompt"]), len(on["digest"]["items"]))
+        self.assertIn("queue:q1", {i["id"] for i in on["needs_you"]})
+        self.assertEqual(on["summary"]["needs_you"], 1)
+
+    def test_veto_dismiss_and_snooze_audited_no_send(self) -> None:
+        from digest import DigestVetoStore, build_digest
+        from movement import build_movement
+        from authority import AuthorityStore
+
+        tenant = "digest-veto@example.com"
+        vetoes = DigestVetoStore(db_path=os.path.join(self._tmp, "dveto.db"))
+        auth = AuthorityStore(db_path=os.path.join(self._tmp, "dveto-auth.db"))
+
+        payload = build_movement(
+            queue_items=[
+                {"id": "q1", "opportunity_id": "OPP-1", "task_type": "stage4_followup", "status": "PENDING_APPROVAL", "draft_text": "hi"},
+                {"id": "q2", "opportunity_id": "OPP-2", "task_type": "followup_touch", "status": "PENDING_APPROVAL", "draft_text": "yo"},
+            ],
+            send_authority_enabled=False,
+        )
+        before = build_digest(payload)
+        self.assertEqual(before["totals"]["prompt_lane"], 2)
+
+        rec = vetoes.veto(tenant, "queue:q1", "dismiss", actor=tenant)
+        self.assertEqual(rec["action"], "dismiss")
+        self.assertIsNone(rec["until_epoch"])
+        # Audit the veto the same way the endpoint does — never a send.
+        auth.append_audit(
+            tenant_id=tenant, agent_id="", action="digest_veto_dismiss",
+            authority_state="needs-you", policy_clause="digest_veto_no_send",
+            before={"item_id": "queue:q1", "prompt_lane": True},
+            after={"item_id": "queue:q1", "prompt_lane": False, "veto": rec, "sent": False},
+            reversibility="reversible", reversible=True, actor=tenant,
+            detail="Digest veto dismiss: item left the prompt lane. No send.",
+        )
+        active = vetoes.active_vetoes(tenant)
+        self.assertIn("queue:q1", active)
+
+        after = build_digest(payload, vetoes=active)
+        self.assertEqual(after["totals"]["needs_you_queue"], 2)  # real queue unchanged
+        self.assertEqual(after["totals"]["prompt_lane"], 1)
+        self.assertEqual(after["totals"]["vetoed"], 1)
+        self.assertFalse(any(i["id"] == "queue:q1" for i in after["items"]))
+        self.assertTrue(any(i["id"] == "queue:q2" for i in after["items"]))
+
+        # Snooze the other item for 2 hours — still no send.
+        rec2 = vetoes.veto(tenant, "queue:q2", "snooze", actor=tenant, hours=2)
+        self.assertEqual(rec2["action"], "snooze")
+        self.assertIsNotNone(rec2["until_epoch"])
+        auth.append_audit(
+            tenant_id=tenant, agent_id="", action="digest_veto_snooze",
+            authority_state="needs-you", policy_clause="digest_veto_no_send",
+            before={"item_id": "queue:q2", "prompt_lane": True},
+            after={"item_id": "queue:q2", "prompt_lane": False, "veto": rec2, "sent": False},
+            reversibility="reversible", reversible=True, actor=tenant,
+            detail="Digest veto snooze: item left the prompt lane. No send.",
+        )
+        after2 = build_digest(payload, vetoes=vetoes.active_vetoes(tenant))
+        self.assertEqual(after2["totals"]["prompt_lane"], 0)
+        self.assertEqual(after2["totals"]["vetoed"], 2)
+
+        rows = auth.list_audit(tenant, limit=20)
+        actions = [r["action"] for r in rows]
+        self.assertIn("digest_veto_dismiss", actions)
+        self.assertIn("digest_veto_snooze", actions)
+        # No send audit rows were created by a veto.
+        self.assertFalse(any(a.startswith("send_") for a in actions))
+        for r in rows:
+            if r["action"].startswith("digest_veto_"):
+                self.assertFalse(r["after"].get("sent", True))
+                self.assertTrue(r["reversible"])
+                self.assertEqual(r["authority_state"], "needs-you")
+
+    def test_snooze_expires_and_item_returns(self) -> None:
+        from digest import DigestVetoStore, build_digest
+        from movement import build_movement
+
+        tenant = "digest-snooze@example.com"
+        vetoes = DigestVetoStore(db_path=os.path.join(self._tmp, "dveto2.db"))
+        payload = build_movement(
+            queue_items=[
+                {"id": "q1", "opportunity_id": "OPP-1", "task_type": "stage4_followup", "status": "PENDING_APPROVAL", "draft_text": "hi"},
+            ],
+            send_authority_enabled=False,
+        )
+        now = 1_000_000.0
+        vetoes.veto(tenant, "queue:q1", "snooze", actor=tenant, hours=1, now=now)
+        live = build_digest(payload, vetoes=vetoes.active_vetoes(tenant, now=now + 60), now=now + 60)
+        self.assertEqual(live["totals"]["prompt_lane"], 0)
+        later = build_digest(payload, vetoes=vetoes.active_vetoes(tenant, now=now + 4000), now=now + 4000)
+        self.assertEqual(later["totals"]["prompt_lane"], 1)
+
+
+class TestDigestEndpoints(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        return self._login_fresh(email).split(";")[0]
+
+    def test_digest_endpoint_matches_needs_you(self) -> None:
+        cookie = self._pro("digest-http@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        code, out, _ = self.request("/digest", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        digest = out["digest"]
+        self.assertEqual(digest["totals"]["needs_you_queue"], mv["summary"]["needs_you"])
+        self.assertEqual(digest["counts"]["total"], digest["totals"]["prompt_lane"])
+        self.assertTrue(digest["generated_day"])
+        self.assertEqual(out["exception_only"], False)
+
+    def test_exception_only_mode_changes_movement_over_http(self) -> None:
+        cookie = self._pro("digest-mode@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, off, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(off["exception_only"])
+        self.assertEqual(off["digest"]["surface"], "items")
+        self.assertEqual(off["needs_you_prompt"], off["needs_you"])
+
+        code, res, _ = self.request("/digest/mode", {"exception_only": True}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["exception_only"])
+        self.assertTrue(res["movement"]["exception_only"])
+        self.assertEqual(res["movement"]["digest"]["surface"], "digest")
+        self.assertEqual(len(res["movement"]["needs_you_prompt"]),
+                         len(res["movement"]["digest"]["items"]))
+        # Individual items remain reachable on the full needs-you list.
+        self.assertTrue(res["movement"]["needs_you"])
+
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(mv["exception_only"])
+        self.assertEqual(mv["digest"]["surface"], "digest")
+
+        code, res2, _ = self.request("/digest/mode", {"exception_only": False}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(res2["exception_only"])
+
+    def test_veto_audited_and_never_sends(self) -> None:
+        cookie = self._pro("digest-veto-http@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(mv["needs_you"])
+        target = mv["needs_you"][0]["id"]
+        queue_before = self.runtime.queue.list_items("digest-veto-http@example.com")
+        sent_before = [i for i in queue_before if (i.get("status") or "").upper() == "SENT"]
+
+        code, out, _ = self.request("/digest/veto", {"item_id": target, "action": "dismiss"},
+                                    headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(out["sent"])
+        self.assertEqual(out["veto"]["action"], "dismiss")
+        self.assertEqual(out["digest"]["totals"]["vetoed"], 1)
+        self.assertFalse(any(i["id"] == target for i in out["digest"]["items"]))
+
+        queue_after = self.runtime.queue.list_items("digest-veto-http@example.com")
+        sent_after = [i for i in queue_after if (i.get("status") or "").upper() == "SENT"]
+        self.assertEqual(len(sent_after), len(sent_before))
+        for item in queue_after:
+            self.assertNotEqual((item.get("status") or "").upper(), "SENT")
+
+        code, audit, _ = self.request("/authority/audit", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        veto_rows = [r for r in audit["log"] if (r.get("action") or "").startswith("digest_veto_")]
+        self.assertTrue(veto_rows)
+        for r in veto_rows:
+            self.assertEqual(r["authority_state"], "needs-you")
+            self.assertIn("No send", r.get("detail") or "")
+        self.assertFalse(any((r.get("action") or "").startswith("send_") for r in audit["log"]))
+
+    def test_veto_snooze_over_http(self) -> None:
+        cookie = self._pro("digest-snooze-http@example.com")
+        self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        target = mv["needs_you"][0]["id"]
+        code, out, _ = self.request("/digest/veto", {"item_id": target, "action": "snooze", "hours": 3},
+                                    headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["veto"]["action"], "snooze")
+        self.assertTrue(out["veto"]["until_epoch"])
+        self.assertFalse(out["sent"])
+
+    def test_invalid_veto_action_rejected(self) -> None:
+        cookie = self._pro("digest-bad@example.com")
+        code, out = self.request_error("/digest/veto", {"item_id": "queue:x", "action": "send"},
+                                       headers={"Cookie": cookie})
+        self.assertEqual(code, 400)
+        self.assertFalse(out.get("sent"))
+
+    def test_index_has_digest_surfaces(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        for needle in (
+            "mvExceptionToggle",
+            "mvDigestPanel",
+            "toggleExceptionOnly",
+            "digestVeto",
+            "Daily digest",
+            "v2.1.5",
+        ):
+            self.assertIn(needle, html, "missing " + needle)
 
 
 if __name__ == "__main__":

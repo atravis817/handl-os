@@ -93,6 +93,9 @@ DEFAULT_POLICY = {
     "cap_window_hour_sec": 3600,
     "cap_window_day_sec": 86400,
     "audit_retention_days": 365,
+    # Exception-only Movement surface: digest replaces the needs-you prompt wall.
+    # 0 = itemized needs-you cards, 1 = digest primary. Never affects send authority.
+    "exception_only_mode": 0,
 }
 # Complaint/demotion signals (concrete). "bad_send_marked" is the user mark input.
 COMPLAINT_SIGNALS = {"hard_bounce", "spam_complaint", "bad_send_marked"}
