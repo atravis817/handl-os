@@ -1313,10 +1313,14 @@ class TestAuthorityLayer(HttpTestBase):
         grant = next(a for a in audit if a["action"] == "scope_grant")
         self.assertEqual(grant["actor"], tenant)
         self.assertEqual(grant["after"]["granted"], "crm_write")
-        # send caps not grantable
-        code, body = self.request_error("/account/scope", {"agent_id": "closer", "capability": "send_policy", "op": "grant"}, headers={"Cookie": cookie})
+        # send_policy is grantable now that SEND_AUTHORITY_ENABLED is True (owner-gated, audited)
+        code, res, _ = self.request("/account/scope", {"agent_id": "closer", "capability": "send_policy", "op": "grant"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("send_policy", res.get("scopes", []))
+        # dual send grants still forbidden
+        code, body = self.request_error("/account/scope", {"agent_id": "closer", "capability": "send_exception", "op": "grant"}, headers={"Cookie": cookie})
         self.assertEqual(code, 400)
-        self.assertIn("capability_not_grantable", body.get("error", ""))
+        self.assertIn("dual_send_grant_forbidden", body.get("error", ""))
 
     def test_template_hash_pin_invalidation(self):
         cookie, tenant = self._seed_authed("pin@example.com")

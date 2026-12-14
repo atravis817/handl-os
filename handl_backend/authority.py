@@ -52,18 +52,22 @@ VALID_CAPABILITIES = (
     CAP_ENROLL_SEQUENCE,
     CAP_READ_PII,
 )
-# send_policy/send_exception are mutually exclusive and send authority is OFF in Step 1.
+# send_policy/send_exception are mutually exclusive.
 SEND_CAPS = {CAP_SEND_POLICY, CAP_SEND_EXCEPTION}
-# Step 1: capabilities that may be granted via owner UI/API. Send caps are NOT grantable.
-GRANTABLE_CAPABILITIES = (
+# Capabilities grantable via owner UI/API. Send caps only while SEND_AUTHORITY_ENABLED.
+BASE_GRANTABLE_CAPABILITIES = (
     CAP_DRAFT,
     CAP_CRM_WRITE,
     CAP_SPEND,
     CAP_ENROLL_SEQUENCE,
     CAP_READ_PII,
 )
-# Step 1 global gate: policy-send authority exists but is disabled.
+# Global gate: policy-send authority (templates-only). Owner + HSEC approved flip.
 SEND_AUTHORITY_ENABLED = True
+
+GRANTABLE_CAPABILITIES = BASE_GRANTABLE_CAPABILITIES + (
+    (CAP_SEND_POLICY, CAP_SEND_EXCEPTION) if SEND_AUTHORITY_ENABLED else ()
+)
 
 DEFAULT_CAPS = (CAP_DRAFT,)
 
@@ -424,7 +428,7 @@ class AuthorityStore:
         return caps if caps else list(DEFAULT_CAPS)
 
     def grant_scope(self, tenant_id: str, agent_id: str, capability: str, actor: str) -> Dict[str, Any]:
-        """Owner-gated. Audited. Send caps NOT grantable in Step 1."""
+        """Owner-gated. Audited. Send caps grantable only while SEND_AUTHORITY_ENABLED."""
         tid = (tenant_id or "").strip().lower()
         aid = (agent_id or "").strip()
         cap = (capability or "").strip()
@@ -433,8 +437,8 @@ class AuthorityStore:
         if cap not in VALID_CAPABILITIES:
             raise ValueError(f"invalid capability: {cap}")
         if cap not in GRANTABLE_CAPABILITIES:
-            raise ValueError(f"capability_not_grantable: {cap} (send authority disabled in Step 1)")
-        # No dual send grants (defensive even though send caps not grantable now).
+            raise ValueError(f"capability_not_grantable: {cap} (send authority disabled)")
+        # No dual send grants.
         existing = set(self.get_scopes(tid, aid))
         if cap in SEND_CAPS and (existing & SEND_CAPS):
             raise ValueError("dual_send_grant_forbidden")
