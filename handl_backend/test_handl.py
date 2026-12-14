@@ -1862,7 +1862,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.1.0", html)
+        self.assertIn("v2.1.1", html)
 
 
 
@@ -2614,10 +2614,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.1.0")
+        self.assertEqual(res["version"], "2.1.1")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.1.0", html)
+        self.assertIn("v2.1.1", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2728,7 +2728,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.1.0")
+        self.assertEqual(m["whats_new"]["version"], "2.1.1")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2850,7 +2850,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.1.0")
+        self.assertEqual(wn["version"], "2.1.1")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4691,7 +4691,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.1.0",
+            "v2.1.1",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -5144,7 +5144,7 @@ class TestProposalFollowupEndpoints(HttpTestBase):
 
 
 # ---------------------------------------------------------------------------
-# QA ticket regressions (v2.1.0 golden-path)
+# QA ticket regressions (v2.1.1 golden-path)
 # ---------------------------------------------------------------------------
 class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
     # 82b063c0 — one-push send audited as human_approved; UI honest; no auto-send.
