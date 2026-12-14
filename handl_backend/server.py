@@ -124,7 +124,7 @@ from proposal_followup import (
     proposal_screen,
 )
 
-HANDL_VERSION = "2.0.0"
+HANDL_VERSION = "2.1.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 

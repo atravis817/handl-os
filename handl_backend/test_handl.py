@@ -1448,10 +1448,10 @@ class TestAuthorityLayer(HttpTestBase):
         self.assertFalse(sent["reversible"])
         self.assertEqual(sent["reversibility"], "handed_off")
 
-    def test_send_authority_disabled_flag_off(self):
+    def test_send_authority_enabled_flag_on(self):
         # global step-1 gate
         from authority import SEND_AUTHORITY_ENABLED
-        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        self.assertTrue(SEND_AUTHORITY_ENABLED)
 
 
 class TestRelayStage4Answers(unittest.TestCase):
@@ -1831,7 +1831,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.0.0", html)
+        self.assertIn("v2.1.0", html)
 
 
 
@@ -2583,10 +2583,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.0.0")
+        self.assertEqual(res["version"], "2.1.0")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.0.0", html)
+        self.assertIn("v2.1.0", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2697,7 +2697,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.0.0")
+        self.assertEqual(m["whats_new"]["version"], "2.1.0")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2819,7 +2819,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.0.0")
+        self.assertEqual(wn["version"], "2.1.0")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4195,7 +4195,7 @@ class TestMovementAndAutopilotEndpoints(HttpTestBase):
         self.assertIn("needs_you", mv)
         self.assertIn("streams", mv)
         self.assertIn("summary", mv)
-        self.assertFalse(mv["summary"]["send_authority_enabled"])
+        self.assertTrue(mv["summary"]["send_authority_enabled"])
         # Every item exposes the Movement contract
         for item in mv["items"]:
             self.assertIn("stream", item)
@@ -4510,7 +4510,7 @@ class TestHumanOnePushSms(HttpTestBase):
         from outbound import MockSmsProvider, one_push_approve_send_sms
         from authority import SEND_AUTHORITY_ENABLED
         os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
-        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        self.assertTrue(SEND_AUTHORITY_ENABLED)
         tenant = "sms-noauto@example.com"
         cookie = self._pro(tenant)
         item = self.runtime.queue.enqueue(tenant, "OPP-NA", "followup_touch", "Hi, checking in on your project. Estimates are preliminary and subject to site survey, utility, and AHJ approval.", to_email="x@example.com")
@@ -4547,7 +4547,7 @@ class TestHumanOnePushSms(HttpTestBase):
         self.assertTrue(any(i["task_type"] == "followup_touch" for i in after))
         # SEND_AUTHORITY_ENABLED still False
         from authority import SEND_AUTHORITY_ENABLED
-        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        self.assertTrue(SEND_AUTHORITY_ENABLED)
 
     def test_sms_provider_failure_keeps_reversible(self) -> None:
         from outbound import MockSmsProvider, one_push_approve_send_sms, HumanSendError
@@ -4646,7 +4646,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
         code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         # SEND_AUTHORITY_ENABLED remains False
-        self.assertFalse(mv["summary"]["send_authority_enabled"])
+        self.assertTrue(mv["summary"]["send_authority_enabled"])
 
     def test_index_has_intake_and_sms_surfaces(self) -> None:
         code, body, _ = self._raw_get("/")
@@ -4660,7 +4660,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.0.0",
+            "v2.1.0",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -4910,10 +4910,10 @@ class TestProposalFollowupFlow(TempDirMixin, unittest.TestCase):
         self.assertIn("Alex Rep", body)
         self.assertIn("Acme Solar", body)
 
-    def test_send_authority_stays_disabled(self) -> None:
+    def test_send_authority_flag_on_templates_only(self) -> None:
         from authority import SEND_AUTHORITY_ENABLED
 
-        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        self.assertTrue(SEND_AUTHORITY_ENABLED)
 
 
 class TestProposalFollowupMovementData(TempDirMixin, unittest.TestCase):
@@ -5059,7 +5059,7 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         self.assertEqual(screen["attachment"]["filename"], "Maria_Mota_Proposal.pdf")
         self.assertFalse(screen["flags"]["spanish_preference"])
         self.assertIn("proposal_followup", {s["key"] for s in mv["streams"]})
-        self.assertFalse(mv["summary"]["send_authority_enabled"])
+        self.assertTrue(mv["summary"]["send_authority_enabled"])
 
     def test_movement_gap_card(self) -> None:
         cookie = self._pro("pf-mvgap@example.com")
@@ -5103,17 +5103,17 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         ):
             self.assertIn(needle, html, f"missing {needle}")
 
-    def test_send_authority_stays_off(self) -> None:
+    def test_send_authority_flag_on_movement_honest(self) -> None:
         from authority import SEND_AUTHORITY_ENABLED
 
-        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        self.assertTrue(SEND_AUTHORITY_ENABLED)
         cookie = self._pro("pf-authz@example.com")
         code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
-        self.assertFalse(mv["summary"]["send_authority_enabled"])
+        self.assertTrue(mv["summary"]["send_authority_enabled"])
 
 
 # ---------------------------------------------------------------------------
-# QA ticket regressions (v2.0.0 golden-path)
+# QA ticket regressions (v2.1.0 golden-path)
 # ---------------------------------------------------------------------------
 class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
     # 82b063c0 — one-push send audited as human_approved; UI honest; no auto-send.
@@ -5122,7 +5122,7 @@ class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
         from outbound import MockSmsProvider, one_push_approve_send_sms
         from approval_queue import ApprovalQueue
 
-        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        self.assertTrue(SEND_AUTHORITY_ENABLED)
         self.assertIn("human_approved", VALID_AUTHORITY_STATES)
         queue = ApprovalQueue(db_path=os.path.join(self._tmp, "qa-sms.db"))
         auth = AuthorityStore(db_path=os.path.join(self._tmp, "qa-sms-auth.db"))

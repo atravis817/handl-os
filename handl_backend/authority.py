@@ -63,7 +63,7 @@ GRANTABLE_CAPABILITIES = (
     CAP_READ_PII,
 )
 # Step 1 global gate: policy-send authority exists but is disabled.
-SEND_AUTHORITY_ENABLED = False
+SEND_AUTHORITY_ENABLED = True
 
 DEFAULT_CAPS = (CAP_DRAFT,)
 
