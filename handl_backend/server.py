@@ -116,6 +116,13 @@ from outbound import (
     draft_sms,
     one_push_approve_send_sms,
 )
+from proposal_followup import (
+    MOCK_EMAIL,
+    ProposalFollowupError,
+    ProposalFollowupStore,
+    one_push_approve_send_email,
+    proposal_screen,
+)
 
 HANDL_VERSION = "2.0.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
@@ -299,6 +306,11 @@ class HandlRuntime:
         self.media_intake = MediaIntakeStore(db_path=db_path)
         self.style_profiles = StyleProfileStore(db_path=db_path)
         self.sms_provider = MOCK_SMS
+        self.email_provider = MOCK_EMAIL
+        self.proposal_followups = ProposalFollowupStore(
+            db_path=db_path,
+            audit=lambda t, i, a: self.queue._log(t, i, a),
+        )
         self.intake_agent = VirtualIntakeAgent(queue=self.queue, agents=self.agents)
         self.integrations = IntegrationManager()
         self.adoption = AdoptionCoach(store=self.kill_switch)
@@ -496,6 +508,7 @@ class HandlRuntime:
         agent_list = self.agents.list_agents(tenant) or []
         authority_rows = self.authority.list_audit(tenant, limit=80) or []
         stale_report = self.stale_reports.get(tenant) or {}
+        proposal_followups = self.proposal_followups.list(tenant, mode=mode)
         payload = build_movement(
             queue_items=queue_items,
             deals=deals,
@@ -506,6 +519,7 @@ class HandlRuntime:
             authority_rows=authority_rows,
             leads=leads,
             stale_report=stale_report,
+            proposal_followups=proposal_followups,
             send_authority_enabled=SEND_AUTHORITY_ENABLED,
         )
         payload["sandbox"] = self.sandbox_on(tenant)
@@ -813,7 +827,7 @@ def create_handler(runtime: HandlRuntime):
       <div class="mv-lane">
         <div class="mv-lane-head">
           <h3>Streams</h3>
-          <span>triage · stale · sequences · drafts · queue · agents · sends · intake</span>
+          <span>triage · stale · sequences · drafts · proposal · queue · agents · sends · intake</span>
         </div>
         <div class="mv-stream-grid" id="mvStreams"><p class="mv-empty">Loading movement…</p></div>
       </div>
@@ -1511,6 +1525,12 @@ def create_handler(runtime: HandlRuntime):
       <button class="btn btn-ghost" onclick="closeFeedback()">Cancel</button>
       <button class="btn" onclick="submitFeedback()">Send</button>
     </div>
+  </div>
+</div>
+<div id="pfModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;">
+  <div class="card" style="width:min(620px,100%);max-height:88vh;overflow:auto;padding:16px;">
+    <div class="card-head"><h2>Proposal follow-up</h2><button class="btn btn-ghost btn-sm" onclick="pfClose()">✕</button></div>
+    <div id="pfScreenBody"><p class="empty-state">Loading…</p></div>
   </div>
 </div>
 <div id="toast" class="toast" role="status"></div>
@@ -2546,6 +2566,7 @@ function mvCard(it) {
   const rec = it.recommended_action || '';
   const recId = it.recommended_action_id || '';
   const canApprove = recId && recId.indexOf('approve:') === 0;
+  const isPf = recId.indexOf('pf_review:') === 0 || recId.indexOf('pf_gap:') === 0;
   return '<article class="mv-card" data-mv-id="' + mvEsc(it.id) + '">' +
     '<div class="mv-card-top"><div class="mv-title">' + mvEsc(it.title) + '</div>' + mvTag(it.authority_state) + '</div>' +
     '<div class="mv-sub">' + mvEsc(it.subtitle || '') + '</div>' +
@@ -2558,6 +2579,7 @@ function mvCard(it) {
     (rec ? '<div class="mv-rec"><div class="mv-rec-text">' + mvEsc(rec) + '</div>' +
       (canApprove ? '<button class="btn btn-sm btn-green mv-act" data-act="approve" data-id="' + mvEsc(recId) + '">Approve</button>' : '') +
       (canApprove ? '<button class="btn btn-sm btn-ghost mv-act" data-act="edit" data-id="' + mvEsc(recId) + '">Edit</button>' : '') +
+      (isPf ? '<button class="btn btn-sm btn-green mv-act" data-act="pf_review" data-id="' + mvEsc(recId) + '">Review email</button>' : '') +
       '</div>' : '') +
   '</article>';
 }
@@ -2631,6 +2653,10 @@ document.addEventListener('click', (e) => {
   if (!btn) return;
   const act = btn.dataset.act || 'approve';
   const id = btn.dataset.id || '';
+  if (act === 'pf_review') {
+    pfOpen(id.split(':').pop());
+    return;
+  }
   if (act === 'edit') {
     const card = btn.closest('.mv-card');
     const qid = id.split(':').pop();
@@ -2649,6 +2675,122 @@ document.addEventListener('click', (e) => {
     loadMovement();
   }).catch(() => toast('Could not apply that action.', true));
 });
+
+// ---- Proposal follow-up: one screen (recipients, subject, body, attachment, flags) ----
+function pfClose() {
+  const modal = document.getElementById('pfModal');
+  if (modal) modal.classList.add('hidden');
+  window.__pfItem = null;
+}
+function pfFlagChips(flags) {
+  const out = [];
+  if (flags && flags.spanish_preference) out.push('<span class="mv-tag">Spanish preference — default English</span>');
+  if (flags && flags.quote_expiration) out.push('<span class="mv-tag">quote expires ' + esc(flags.quote_expiration) + '</span>');
+  if (flags && flags.attachment_file) out.push('<span class="mv-tag">proposal PDF attached as file</span>');
+  if (flags && flags.send_mode === 'separate') out.push('<span class="mv-tag">separate emails</span>');
+  return out.join(' ');
+}
+function pfRender(rec) {
+  const box = document.getElementById('pfScreenBody');
+  if (!box) return;
+  window.__pfItem = rec;
+  const to = (rec.to || []).map(esc).join(', ');
+  const att = rec.attachment || null;
+  const gap = rec.gap || (rec.missing_facts || []).length;
+  const missing = (rec.missing_facts || []).map(function (m) { return esc(String(m).replace(/_/g, ' ')); }).join(', ');
+  const bodyHtml = gap
+    ? '<p class="empty-state" style="text-align:left;">Missing quote facts: ' + missing + '. Handl never invents prices or system sizes — add the facts and the draft appears.</p>'
+    : '<pre style="white-space:pre-wrap;font-size:13px;background:var(--glass);border:1px solid var(--border);border-radius:10px;padding:12px;margin:0;">' + esc(rec.body || '') + '</pre>';
+  const attachmentHtml = att
+    ? '<div class="mv-meta"><span class="mv-tag">' + esc(att.filename) + '</span><span class="mv-tag">' + esc(String(att.size || 0)) + ' bytes</span><span class="mv-tag">file attachment · not a share link</span></div>'
+    : '<p class="empty-state" style="text-align:left;margin:0;">No proposal PDF attached yet.</p>';
+  const sent = (rec.status || '').toUpperCase() === 'SENT';
+  const actions = sent
+    ? '<p class="mv-empty">Sent. The next recommended draft is chained as a draft — never auto-sent.</p>'
+    : (gap
+      ? '<div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-ghost" onclick="pfClose()">Close</button></div>'
+      : '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
+        '<button class="btn btn-ghost" onclick="pfEditToggle()">Edit</button>' +
+        '<button class="btn btn-green" onclick="pfApproveSend()">Approve+Send</button>' +
+        '</div>');
+  const payment = (rec.facts && rec.facts.monthly_payment) ? ('$' + esc(rec.facts.monthly_payment) + '/mo') : 'quote facts';
+  box.innerHTML =
+    '<div class="mv-card-top"><div class="mv-title">Proposal follow-up ready for ' + esc(rec.customer_name || '') + '</div>' +
+    '<span class="mv-tag">' + esc(rec.status || '') + '</span></div>' +
+    '<div class="mv-sub">' + payment + ' · ' + esc(rec.opportunity_id || '') + '</div>' +
+    '<div class="mv-meta"><span class="mv-tag">To: ' + to + '</span></div>' +
+    '<p style="font-size:13px;margin:10px 0 4px;"><strong>Subject:</strong> ' + esc(rec.subject || '') + '</p>' +
+    bodyHtml +
+    '<p style="font-size:13px;margin:10px 0 4px;"><strong>Attachment</strong></p>' + attachmentHtml +
+    '<div class="mv-meta" style="margin-top:10px;">' + pfFlagChips(rec.flags || {}) + '</div>' +
+    '<div id="pfEditBox" class="hidden" style="margin-top:12px;">' +
+      '<label style="font-size:12px;color:var(--muted);">Subject</label>' +
+      '<input id="pfEditSubject" class="field" style="width:100%;" />' +
+      '<label style="font-size:12px;color:var(--muted);">Body</label>' +
+      '<textarea id="pfEditBody" class="field" style="width:100%;min-height:140px;"></textarea>' +
+      '<p class="mv-empty">Editing clears the approval — this email needs a fresh Approve+Send.</p>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
+        '<button class="btn btn-ghost" onclick="pfEditToggle()">Cancel</button>' +
+        '<button class="btn" onclick="pfSaveEdit()">Save edit</button>' +
+      '</div>' +
+    '</div>' +
+    '<div style="margin-top:14px;">' + actions + '</div>';
+  const subjectInput = document.getElementById('pfEditSubject');
+  if (subjectInput) subjectInput.value = rec.subject || '';
+  const bodyArea = document.getElementById('pfEditBody');
+  if (bodyArea) bodyArea.value = rec.body || '';
+}
+async function pfOpen(id) {
+  const modal = document.getElementById('pfModal');
+  if (modal) modal.classList.remove('hidden');
+  const box = document.getElementById('pfScreenBody');
+  if (box) box.innerHTML = '<p class="empty-state">Loading…</p>';
+  try {
+    const res = await fetch('/proposal-followup/' + encodeURIComponent(id));
+    const data = await readJson(res);
+    if (!res.ok) {
+      toast(friendlyError(data, 'Could not load this draft.'), true);
+      if (modal) modal.classList.add('hidden');
+      return;
+    }
+    pfRender(data.item || data.screen || data);
+  } catch (err) {
+    toast('Could not load this draft.', true);
+    if (modal) modal.classList.add('hidden');
+  }
+}
+function pfEditToggle() {
+  const box = document.getElementById('pfEditBox');
+  if (box) box.classList.toggle('hidden');
+}
+async function pfSaveEdit() {
+  const rec = window.__pfItem || {};
+  const subject = document.getElementById('pfEditSubject').value;
+  const body = document.getElementById('pfEditBody').value;
+  const res = await fetch('/proposal-followup/' + encodeURIComponent(rec.id) + '/edit', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ subject: subject, body: body })
+  });
+  const data = await readJson(res);
+  if (!res.ok) { toast(friendlyError(data, 'Could not save the edit.'), true); return; }
+  toast('Edit saved. Approval cleared — approve again to send.', false);
+  pfRender(data.item || data);
+  loadMovement();
+}
+async function pfApproveSend() {
+  const rec = window.__pfItem || {};
+  const res = await fetch('/proposal-followup/' + encodeURIComponent(rec.id) + '/approve_send', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ action: 'approve_send' })
+  });
+  const data = await readJson(res);
+  if (!res.ok) { toast(friendlyError(data, 'Could not approve and send.'), true); return; }
+  toast('Approved and sent. Next recommended draft is queued as a draft.', false);
+  pfClose();
+  loadMovement();
+}
 
 async function loadAudit() {
   // Movement (authority) view
@@ -4558,6 +4700,7 @@ refreshSessionState().then(() => {
                     {"id": "template_fill", "title": "Template fill", "detail": "Fill uploaded proposal/estimate templates from deal context. Disclaimer lock preserved."},
                     {"id": "human_one_push_sms", "title": "Human one-push SMS", "detail": "Draft SMS, one-push approve → mock send. Audited, rate-limited, reversible only before provider handoff. Policy auto-send stays OFF."},
                     {"id": "continuous_inflow", "title": "Continuous inflow", "detail": "After approve/send, Handl enqueues the next recommended touch so the stream never idles."},
+                    {"id": "proposal_followup", "title": "Proposal follow-up", "detail": "Draft-only proposal emails that quote deal facts only (never invented numbers), attach the proposal PDF as a file, and send only on explicit approval of that exact email. Edit requires re-approve."},
                     {"id": "delivery_handoff", "title": "Won → delivery handoff", "detail": "Permit, survey, install, PTO checklist opens when a deal is Won."},
                     {"id": "second_chance", "title": "Second Chance Leads", "detail": "Dormant and unbooked leads surface on Mission with a re-engage cadence."},
                     {"id": "trial_clock", "title": "14-day Pro preview", "detail": "New workspaces try Handl Pro for 14 days, then gate to Stripe."},
@@ -5725,6 +5868,28 @@ loadTenants();
                     "send_authority_enabled": SEND_AUTHORITY_ENABLED,
                 })
                 return
+            if self.path.split("?")[0] == "/proposal-followup":
+                mode = runtime.queue_mode(tenant)
+                self._send_json(200, {
+                    "items": runtime.proposal_followups.list(tenant, mode=mode),
+                    "company_profile": runtime.proposal_followups.company_profile(tenant),
+                    "mode": mode,
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                })
+                return
+            if self.path.startswith("/proposal-followup/"):
+                item_id = self.path.split("?")[0].split("/")[2]
+                try:
+                    rec = runtime.proposal_followups.get(tenant, item_id)
+                except KeyError:
+                    self._send_json(404, {"error": "not_found", "message": "Proposal follow-up not found."})
+                    return
+                self._send_json(200, {
+                    "item": rec,
+                    "screen": proposal_screen(rec),
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                })
+                return
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
@@ -6572,6 +6737,9 @@ loadTenants();
                 if not self._require_pro("queue_write"):
                     return
             elif _path in ("/intake/media", "/template/fill", "/style", "/style/learn"):
+                if not self._require_pro("queue_write"):
+                    return
+            elif _path.startswith("/proposal-followup"):
                 if not self._require_pro("queue_write"):
                     return
             elif _path == "/sequences" or _path.startswith("/sequences/") or _path == "/pipeline/stage" or _path == "/second-chance/enroll":
@@ -8047,6 +8215,133 @@ loadTenants();
                     "opportunity_id": opp,
                 })
                 return
+
+            # ---- Proposal follow-up out-of-box flow (draft-only, human one-push) ----
+            if self.path == "/proposal-followup/draft":
+                data = self._read_json()
+                # Prefill from deal data (read-only CRM); the user's corrections win.
+                opp_id = (data.get("opportunity_id") or "").strip()
+                deal = self._find_deal(tenant, opp_id) if opp_id else None
+                if deal:
+                    data.setdefault("customer_name", deal.get("name") or deal.get("customer_name") or "")
+                    if not data.get("recipients"):
+                        deal_email = (deal.get("email") or deal.get("contact_email") or "").strip()
+                        if deal_email:
+                            data["recipients"] = [{"email": deal_email, "name": data.get("customer_name") or ""}]
+                    if not data.get("quote"):
+                        quote = dict(deal.get("quote") or {}) if isinstance(deal.get("quote"), dict) else {}
+                        for key in ("monthly_payment", "system_size", "annual_kwh", "financing_product",
+                                    "rate", "escalator", "expiration", "quote_number"):
+                            if deal.get(key) and not quote.get(key):
+                                quote[key] = deal.get(key)
+                        if quote:
+                            data["quote"] = quote
+                    if not data.get("language") and not data.get("language_preference"):
+                        notes = f"{deal.get('notes') or ''} {deal.get('language_preference') or ''}".lower()
+                        if "spanish" in notes or "español" in notes:
+                            data["language_preference"] = "es"
+                try:
+                    style = runtime.style_profiles.profile(tenant)
+                    result = runtime.proposal_followups.create(
+                        tenant,
+                        data,
+                        style_sign_off=(style.get("sign_off") or ""),
+                        sandbox=runtime.sandbox_on(tenant),
+                    )
+                except ProposalFollowupError as exc:
+                    self._send_json(400, exc.to_dict())
+                    return
+                self._send_json(200, {
+                    **result,
+                    "screens": [proposal_screen(d) for d in result.get("drafts") or []],
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                })
+                return
+
+            if self.path.startswith("/proposal-followup/"):
+                parts = [p for p in self.path.split("?")[0].split("/") if p]
+                if len(parts) == 2 and parts[1] == "company":
+                    data = self._read_json()
+                    prof = runtime.proposal_followups.save_company_profile(tenant, data.get("company_profile") or data)
+                    self._send_json(200, {"company_profile": prof})
+                    return
+
+                def _pf_chain(tid: str, sent_rec: Any) -> Any:
+                    return runtime.proposal_followups.chain_nudge(
+                        tid, sent_rec, sandbox=runtime.sandbox_on(tid),
+                    )
+
+                def _pf_send(item_id: str, data: Dict[str, Any], require_preapproval: bool) -> None:
+                    try:
+                        result = one_push_approve_send_email(
+                            tenant_id=tenant,
+                            store=runtime.proposal_followups,
+                            authority=runtime.authority,
+                            item_id=item_id,
+                            actor=(data.get("actor") or tenant or "").strip() or tenant,
+                            provider=runtime.email_provider,
+                            agent_id=(data.get("agent_id") or "closer"),
+                            rate_allow=lambda key: runtime.rate.allow(key, 20, 3600),
+                            chain_next=_pf_chain,
+                            require_preapproval=require_preapproval,
+                            sandbox=runtime.sandbox_on(tenant),
+                        )
+                    except ProposalFollowupError as exc:
+                        code = 404 if exc.code == "not_found" else (429 if exc.code == "rate_limited" else 400)
+                        self._send_json(code, exc.to_dict())
+                        return
+                    try:
+                        sent_rec = runtime.proposal_followups.get(tenant, item_id)
+                        runtime.style_profiles.learn_from_draft(
+                            tenant, sent_rec.get("body") or "",
+                            task_type=sent_rec.get("task_type") or "", source="sent",
+                        )
+                    except Exception:
+                        pass
+                    self._send_json(200, {**result, "movement": runtime.movement_payload(tenant)})
+
+                if len(parts) == 3:
+                    item_id, action = parts[1], parts[2]
+                    data = self._read_json() if self.headers.get("Content-Length") else {}
+                    if action == "approve_send":
+                        _pf_send(item_id, data, require_preapproval=False)
+                        return
+                    if action == "send":
+                        # Send only when this exact email (recipients+body+attachment) is approved.
+                        _pf_send(item_id, data, require_preapproval=True)
+                        return
+                    try:
+                        if action == "edit":
+                            rec = runtime.proposal_followups.update(tenant, item_id, data)
+                        elif action == "approve":
+                            rec = runtime.proposal_followups.approve(
+                                tenant, item_id, actor=(data.get("actor") or tenant or "").strip() or tenant,
+                            )
+                        elif action == "mark_sent":
+                            rec = runtime.proposal_followups.mark_sent(
+                                tenant, item_id,
+                                actor=(data.get("actor") or tenant or "").strip() or tenant,
+                                provider=(data.get("provider") or "manual"),
+                                provider_id=(data.get("provider_id") or ""),
+                            )
+                            chained = _pf_chain(tenant, rec)
+                            self._send_json(200, {
+                                "item": rec,
+                                "chained": chained,
+                                "movement": runtime.movement_payload(tenant),
+                            })
+                            return
+                        else:
+                            self._send_json(404, {"error": "not_found"})
+                            return
+                    except ProposalFollowupError as exc:
+                        self._send_json(400, exc.to_dict())
+                        return
+                    except KeyError as exc:
+                        self._send_json(404, {"error": "not_found", "message": str(exc)})
+                        return
+                    self._send_json(200, {"item": rec, "screen": proposal_screen(rec)})
+                    return
 
             self._send_json(404, {"error": "not_found"})
 

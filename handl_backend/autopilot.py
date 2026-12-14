@@ -26,6 +26,8 @@ PROPOSAL_TASK_TYPES = frozenset({
     "estimate",
     "estimate_followup",
     "quote_recap",
+    "proposal_followup",
+    "proposal_nudge",
 })
 
 # Known gap types already produced by triage / deal health.
@@ -35,6 +37,7 @@ GAP_OPEN_CASES = "case_followup"
 GAP_FOLLOWUP = "followup_touch"
 GAP_STALE = "stale_pipeline_followup"
 GAP_SECOND_CHANCE = "second_chance_reengage"
+GAP_PROPOSAL_FOLLOWUP = "proposal_followup"
 
 DISCLAIMER_MARKERS = (
     "subject to site survey",
@@ -73,6 +76,8 @@ def task_type_for_reasons(reasons: Sequence[str], cues: Optional[Sequence[Dict[s
     """Map triage/deal-health gap flags to the template-shaped next-touch type."""
     joined = " | ".join(reasons or []).lower()
     cue_codes = {c.get("code") for c in (cues or [])}
+    if "unsold proposal" in joined or "proposal follow" in joined or "proposal_unsold" in cue_codes:
+        return GAP_PROPOSAL_FOLLOWUP
     if "track c" in joined or "missing_docs" in cue_codes or "missing" in joined:
         return GAP_TRACK_C
     if "stalled" in joined or "stalled" in cue_codes:
@@ -247,6 +252,8 @@ CHAIN_TEMPLATES = {
     GAP_SECOND_CHANCE: "followup_touch",
     "proposal": "followup_touch",
     "proposal_recap": "followup_touch",
+    "proposal_followup": "proposal_nudge",
+    "proposal_nudge": "followup_touch",
     "estimate": "estimate_followup",
     "estimate_followup": "followup_touch",
     "sms_touch": "followup_touch",

@@ -15,6 +15,7 @@ STREAM_TRIAGE = "triage"
 STREAM_STALE = "stale_chase"
 STREAM_SEQUENCES = "sequences"
 STREAM_DRAFTS = "drafts"
+STREAM_PROPOSAL = "proposal_followup"
 STREAM_APPROVAL = "approval_queue"
 STREAM_AGENT_JOBS = "agent_jobs"
 STREAM_SENDS = "sends"
@@ -25,6 +26,7 @@ STREAM_ORDER = (
     STREAM_STALE,
     STREAM_SEQUENCES,
     STREAM_DRAFTS,
+    STREAM_PROPOSAL,
     STREAM_APPROVAL,
     STREAM_AGENT_JOBS,
     STREAM_SENDS,
@@ -36,6 +38,7 @@ STREAM_LABELS = {
     STREAM_STALE: "Stale chase",
     STREAM_SEQUENCES: "Sequences",
     STREAM_DRAFTS: "Drafts",
+    STREAM_PROPOSAL: "Proposal follow-up",
     STREAM_APPROVAL: "Approval queue",
     STREAM_AGENT_JOBS: "Agent jobs",
     STREAM_SENDS: "Sends (gated)",
@@ -167,6 +170,103 @@ def _queue_items_as_movement(
     return out
 
 
+def _proposal_screen(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The one screen: recipients, subject, body, attachment, flags."""
+    att = record.get("attachment") or None
+    if isinstance(att, dict):
+        att = {k: v for k, v in att.items() if k != "data_b64"}
+    return {
+        "id": record.get("id") or "",
+        "customer_name": record.get("customer_name") or "",
+        "opportunity_id": record.get("opportunity_id") or "",
+        "task_type": record.get("task_type") or "proposal_followup",
+        "status": record.get("status") or "",
+        "recipients": list(record.get("recipients") or []),
+        "to": list(record.get("to") or []),
+        "send_mode": record.get("send_mode") or "one",
+        "subject": record.get("subject") or "",
+        "body": record.get("body") or "",
+        "attachment": att,
+        "flags": dict(record.get("flags") or {}),
+        "approved": bool(record.get("approved_fingerprint")),
+        "missing_facts": list(record.get("missing_facts") or []),
+        "gap": bool(record.get("gap")),
+    }
+
+
+def _proposal_items_as_movement(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Proposal follow-up drafts: needs-you cards with the review screen inline."""
+    out: List[Dict[str, Any]] = []
+    for rec in records or []:
+        status = (rec.get("status") or "").upper()
+        name = rec.get("customer_name") or rec.get("opportunity_id") or "customer"
+        facts = rec.get("facts") or {}
+        payment = (facts.get("monthly_payment") or "").strip()
+        size = (facts.get("system_size") or "").strip()
+        gap = bool(rec.get("gap") or rec.get("missing_facts"))
+        if gap:
+            title = f"Proposal follow-up needs quote facts for {name}"
+            missing = rec.get("missing_facts") or []
+            subtitle = "missing: " + ", ".join(str(m).replace("_", " ") for m in missing) if missing else "quote facts missing"
+            rec_action = "Add missing quote facts"
+            rec_id = f"pf_gap:{rec.get('id', '')}"
+            state = AUTH_NEEDS_YOU
+            stage = "needs_you_gap"
+        elif status in ("PENDING_APPROVAL", "APPROVED", "NEEDS_YOU"):
+            title = f"Proposal follow-up ready for {name}"
+            bits = []
+            if payment:
+                bits.append(f"${payment}/mo")
+            if size:
+                bits.append(size)
+            subtitle = " · ".join(bits) or "review the email"
+            rec_action = "Review email"
+            rec_id = f"pf_review:{rec.get('id', '')}"
+            state = AUTH_NEEDS_YOU
+            stage = "awaiting_approval" if status != "APPROVED" else "approved_ready"
+        elif status == "SENT":
+            title = f"Proposal follow-up sent to {name}"
+            subtitle = ", ".join(rec.get("to") or []) or "sent"
+            rec_action = ""
+            rec_id = ""
+            state = AUTH_AUTO
+            stage = "handed_off"
+        else:
+            title = f"Proposal nudge draft for {name}"
+            subtitle = "chained draft — draft only"
+            rec_action = "Review nudge draft"
+            rec_id = f"pf_review:{rec.get('id', '')}"
+            state = AUTH_GATED
+            stage = "draft"
+        rev = reversibility(status if status != "DRAFT" else "PENDING_APPROVAL")
+        if status == "DRAFT":
+            rev = {"reversible": True, "reversibility": REV_BEFORE}
+        out.append(_item(
+            item_id=f"pf:{rec.get('id', '')}",
+            stream=STREAM_PROPOSAL,
+            title=title,
+            subtitle=subtitle,
+            agent_id="closer",
+            process="proposal_followup",
+            stage=stage,
+            authority_state=state,
+            reversible=rev["reversible"],
+            reversibility_flag=rev["reversibility"],
+            recommended_action=rec_action,
+            recommended_action_id=rec_id,
+            ts=rec.get("created_at") or "",
+            opportunity_id=rec.get("opportunity_id") or "",
+            extra={
+                "queue_item_id": rec.get("id") or "",
+                "task_type": rec.get("task_type") or "proposal_followup",
+                "status": status,
+                "draft_preview": (rec.get("body") or "")[:160],
+                "proposal_screen": _proposal_screen(rec),
+            },
+        ))
+    return out
+
+
 def build_movement(
     *,
     queue_items: Optional[List[Dict[str, Any]]] = None,
@@ -178,6 +278,7 @@ def build_movement(
     authority_rows: Optional[List[Dict[str, Any]]] = None,
     leads: Optional[List[Dict[str, Any]]] = None,
     stale_report: Optional[Dict[str, Any]] = None,
+    proposal_followups: Optional[List[Dict[str, Any]]] = None,
     send_authority_enabled: bool = False,
 ) -> Dict[str, Any]:
     """Assemble every process stream into one Movement payload.
@@ -196,6 +297,9 @@ def build_movement(
     items.extend(_queue_items_as_movement(pending, stream=STREAM_APPROVAL, send_authority_enabled=send_authority_enabled))
     items.extend(_queue_items_as_movement(approved, stream=STREAM_DRAFTS, send_authority_enabled=send_authority_enabled))
     items.extend(_queue_items_as_movement(sent, stream=STREAM_SENDS, send_authority_enabled=send_authority_enabled))
+
+    # --- Proposal follow-up (draft-only emails awaiting their one-push) ---
+    items.extend(_proposal_items_as_movement(proposal_followups or []))
 
     # --- Triage / deal health ---
     for d in deals or []:

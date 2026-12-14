@@ -4661,5 +4661,429 @@ class TestGuardrailsAndNoCrmWrites(TempDirMixin, unittest.TestCase):
         self.assertFalse(guardrail_violations("Hi, following up on your solar project.", "followup_touch"))
 
 
+# ---------------------------------------------------------------------------
+# Proposal follow-up out-of-box flow (facts-only drafts, per-email approval)
+# ---------------------------------------------------------------------------
+
+PF_QUOTE = {
+    "monthly_payment": "255.08",
+    "system_size": "9.43 kW",
+    "annual_kwh": "12400",
+    "financing_product": "Lightreach Lease",
+    "escalator": "0",
+    "expiration": "2027-01-31",
+    "quote_number": "474383",
+}
+PF_RECIPIENTS = [
+    {"name": "Maria Mota", "email": "maria@example.com"},
+    {"name": "Ana Mota", "email": "ana@example.com", "relation": "daughter-in-law"},
+]
+PF_ATTACHMENT = {"filename": "Maria_Mota_Proposal.pdf", "content_base64": "JVBERi0xLjQK"}
+
+
+def pf_payload(**overrides):
+    payload = {
+        "opportunity_id": "OPP-PF-1",
+        "customer_name": "Maria Mota",
+        "recipients": [dict(r) for r in PF_RECIPIENTS],
+        "quote": dict(PF_QUOTE),
+        "attachment": dict(PF_ATTACHMENT),
+        "signature": {"name": "Alex Rep", "company": "Acme Solar", "phone": "(555) 010-2233"},
+        "company_profile": {"company_name": "Acme Solar", "years_in_business": "30", "installs": "120,000+"},
+    }
+    payload.update(overrides)
+    return payload
+
+
+class TestProposalFollowupFlow(TempDirMixin, unittest.TestCase):
+    def _store(self, name="pf.db"):
+        from proposal_followup import ProposalFollowupStore
+
+        return ProposalFollowupStore(db_path=os.path.join(self._tmp, name))
+
+    def test_draft_uses_only_quote_facts(self) -> None:
+        import re
+
+        store = self._store()
+        res = store.create("rep-a", pf_payload())
+        self.assertEqual(res["missing_facts"], [])
+        d = res["drafts"][0]
+        self.assertEqual(d["status"], "PENDING_APPROVAL")
+        body = d["body"]
+        # Facts quoted from the deal/quote record…
+        self.assertIn("$255.08", body)
+        self.assertIn("9.43 kW", body)
+        self.assertIn("12400", body)
+        self.assertIn("does not go up", body)
+        self.assertIn("Lightreach Lease", body)
+        # …and every money figure in the body traces to the quote — nothing invented.
+        amounts = {m.replace(",", "") for m in re.findall(r"\$\s?(\d[\d,]*\.?\d*)", body)}
+        self.assertTrue(amounts <= {"255.08"}, amounts)
+        # Configurable company blurb + warranties — not a hardcoded installer.
+        self.assertIn("30 years in business", body)
+        self.assertIn("120,000+", body)
+        self.assertIn("design, permits, utility paperwork, and permission to operate", body)
+        self.assertIn("workmanship warranty", body)
+        self.assertIn("production guarantee", body)
+        self.assertNotIn("REDACTED_CLIENT", body)
+        # One clear next step + disclaimer lock.
+        self.assertIn("10 minutes this week", body)
+        self.assertIn("subject to site survey", body.lower())
+
+    def test_missing_monthly_payment_is_gap_not_fabrication(self) -> None:
+        from proposal_followup import ProposalFollowupError
+
+        store = self._store("pf-gap.db")
+        payload = pf_payload()
+        payload["quote"] = {"system_size": "9.43 kW", "quote_number": "474383"}
+        res = store.create("rep-a", payload)
+        d = res["drafts"][0]
+        self.assertEqual(d["status"], "NEEDS_YOU")
+        self.assertTrue(d["gap"])
+        self.assertIn("monthly_payment", d["missing_facts"])
+        self.assertEqual(d["body"], "")
+        self.assertNotIn("$", d["body"])
+        self.assertNotIn("255", str(d))
+        # A gap cannot be approved or sent — needs-you, never a guess.
+        with self.assertRaises(ProposalFollowupError) as ctx:
+            store.approve("rep-a", d["id"], actor="rep")
+        self.assertEqual(ctx.exception.code, "needs_you_gap")
+
+    def test_multi_recipient_to_single_email(self) -> None:
+        store = self._store("pf-multi.db")
+        res = store.create("rep-a", pf_payload(send_mode="one"))
+        self.assertEqual(len(res["drafts"]), 1)
+        d = res["drafts"][0]
+        self.assertEqual(d["to"], ["maria@example.com", "ana@example.com"])
+        self.assertEqual(d["send_mode"], "one")
+
+    def test_separate_emails_are_approved_one_by_one(self) -> None:
+        store = self._store("pf-sep.db")
+        res = store.create("rep-a", pf_payload(send_mode="separate"))
+        self.assertEqual(len(res["drafts"]), 2)
+        first, second = res["drafts"]
+        self.assertEqual(first["to"], ["maria@example.com"])
+        self.assertEqual(second["to"], ["ana@example.com"])
+        # Approval is per email: approving one never covers the other.
+        store.approve("rep-a", first["id"], actor="rep")
+        self.assertEqual(store.get("rep-a", first["id"])["status"], "APPROVED")
+        self.assertEqual(store.get("rep-a", second["id"])["status"], "PENDING_APPROVAL")
+
+    def test_edit_invalidates_approval(self) -> None:
+        from proposal_followup import ProposalFollowupError
+
+        store = self._store("pf-edit.db")
+        d = store.create("rep-a", pf_payload())["drafts"][0]
+        approved = store.approve("rep-a", d["id"], actor="rep")
+        self.assertTrue(approved["approved_fingerprint"])
+        self.assertEqual(approved["status"], "APPROVED")
+        edited = store.update("rep-a", d["id"], {"body": approved["body"] + "\nP.S. Call me anytime."})
+        self.assertEqual(edited["status"], "PENDING_APPROVAL")
+        state = store.approval_state("rep-a", d["id"])
+        self.assertFalse(state["approved"])
+        self.assertTrue(state["stale_approval"])
+        with self.assertRaises(ProposalFollowupError) as ctx:
+            store.require_preapproved("rep-a", d["id"])
+        self.assertEqual(ctx.exception.code, "reapproval_required")
+        # Extra recipients also invalidate: approval covers THAT specific email.
+        store.approve("rep-a", d["id"], actor="rep")
+        store.update("rep-a", d["id"], {"recipients": [{"email": "extra@example.com"}]})
+        state = store.approval_state("rep-a", d["id"])
+        self.assertFalse(state["approved"])
+        self.assertTrue(state["stale_approval"])
+
+    def test_attachment_is_a_file_not_a_share_link(self) -> None:
+        from proposal_followup import ProposalFollowupError
+
+        store = self._store("pf-att.db")
+        d = store.create("rep-a", pf_payload())["drafts"][0]
+        att = d["attachment"]
+        self.assertEqual(att["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertGreater(att["size"], 0)
+        self.assertEqual(att["content_type"], "application/pdf")
+        self.assertTrue(d["flags"]["attachment_file"])
+        with self.assertRaises(ProposalFollowupError) as ctx:
+            store.create("rep-a", pf_payload(attachment={"url": "https://files.example.com/share/abc"}))
+        self.assertEqual(ctx.exception.code, "share_link_not_allowed")
+
+    def test_one_push_send_attaches_file_and_chains_nudge_draft(self) -> None:
+        from proposal_followup import MockEmailProvider, one_push_approve_send_email
+
+        store = self._store("pf-send.db")
+        d = store.create("rep-a", pf_payload())["drafts"][0]
+
+        class FakeAuth:
+            def __init__(self) -> None:
+                self.events = []
+
+            def record_send_handoff_started(self, **kw):
+                self.events.append("handoff_started")
+                return {"audit_id": "a1"}
+
+            def record_send_handed_off(self, **kw):
+                self.events.append("handed_off")
+                return {"audit_id": "a2"}
+
+            def record_send_provider_failure(self, **kw):
+                self.events.append("provider_failed")
+                return {"audit_id": "a3"}
+
+        auth = FakeAuth()
+        provider = MockEmailProvider()
+        res = one_push_approve_send_email(
+            tenant_id="rep-a",
+            store=store,
+            authority=auth,
+            item_id=d["id"],
+            actor="rep",
+            provider=provider,
+            chain_next=lambda tid, rec: store.chain_nudge(tid, rec),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "SENT")
+        self.assertFalse(res["policy_auto_send"])
+        self.assertEqual(auth.events[:2], ["handoff_started", "handed_off"])
+        self.assertFalse(res["reversible"])
+        sent = provider.sent[0]
+        self.assertEqual(sent["to"], ["maria@example.com", "ana@example.com"])
+        self.assertEqual(sent["attachments"][0]["filename"], "Maria_Mota_Proposal.pdf")
+        # After send: next recommended draft chained as a DRAFT — never auto-sent.
+        chained = res["chained"]
+        self.assertEqual(chained["task_type"], "proposal_nudge")
+        self.assertEqual(chained["status"], "DRAFT")
+        self.assertEqual(chained["chained_from"], d["id"])
+        self.assertIn("subject to site survey", chained["body"].lower())
+        self.assertEqual(len(provider.sent), 1)
+
+    def test_spanish_preference_flagged_default_english(self) -> None:
+        store = self._store("pf-es.db")
+        en = store.create("rep-a", pf_payload())["drafts"][0]
+        self.assertFalse(en["flags"]["spanish_preference"])
+        self.assertEqual(en["flags"]["language"], "en")
+        self.assertTrue(en["body"].startswith("Hi Maria Mota"))
+        self.assertIn("Your monthly payment is", en["body"])
+        self.assertNotIn("Avíseme", en["body"])
+        es = store.create("rep-a", pf_payload(
+            language_preference="es",
+            spanish_close=True,
+            recipients=[{"name": "Maria", "email": "maria-es@example.com"}],
+        ))["drafts"][0]
+        self.assertTrue(es["flags"]["spanish_preference"])
+        self.assertEqual(es["flags"]["language"], "es")
+        self.assertEqual(es["flags"]["quote_expiration"], "2027-01-31")
+        # English body by default, optional Spanish close.
+        self.assertIn("Your monthly payment is", es["body"])
+        self.assertIn("Avíseme si tiene alguna pregunta", es["body"])
+
+    def test_style_sign_off_flows_into_signature(self) -> None:
+        store = self._store("pf-style.db")
+        res = store.create("rep-a", pf_payload(), style_sign_off="Warmly,")
+        body = res["drafts"][0]["body"]
+        self.assertIn("Warmly,", body)
+        self.assertIn("Alex Rep", body)
+        self.assertIn("Acme Solar", body)
+
+    def test_send_authority_stays_disabled(self) -> None:
+        from authority import SEND_AUTHORITY_ENABLED
+
+        self.assertFalse(SEND_AUTHORITY_ENABLED)
+
+
+class TestProposalFollowupMovementData(TempDirMixin, unittest.TestCase):
+    def test_needs_you_cards_and_one_screen_contract(self) -> None:
+        from movement import build_movement
+
+        payload = build_movement(
+            proposal_followups=[
+                {
+                    "id": "pf-1", "customer_name": "Maria Mota", "opportunity_id": "OPP-1",
+                    "task_type": "proposal_followup", "status": "PENDING_APPROVAL",
+                    "recipients": [{"email": "maria@example.com"}, {"email": "ana@example.com"}],
+                    "to": ["maria@example.com", "ana@example.com"],
+                    "send_mode": "one", "subject": "Your solar proposal", "body": "Hi Maria…",
+                    "attachment": {"filename": "p.pdf", "size": 12, "data_b64": "JVBERi0xLjQK"},
+                    "flags": {"spanish_preference": True, "quote_expiration": "2027-01-31"},
+                    "facts": {"monthly_payment": "255.08", "system_size": "9.43 kW"},
+                    "approved_fingerprint": "", "missing_facts": [], "gap": False,
+                    "created_at": "2026-12-14T00:00:00Z",
+                },
+                {
+                    "id": "pf-2", "customer_name": "Joe", "opportunity_id": "OPP-2",
+                    "task_type": "proposal_followup", "status": "NEEDS_YOU",
+                    "recipients": [{"email": "joe@example.com"}], "to": ["joe@example.com"],
+                    "subject": "", "body": "", "attachment": None, "flags": {}, "facts": {},
+                    "approved_fingerprint": "", "missing_facts": ["monthly_payment"], "gap": True,
+                },
+            ],
+            send_authority_enabled=False,
+        )
+        ready = next(i for i in payload["items"] if i["id"] == "pf:pf-1")
+        self.assertEqual(ready["title"], "Proposal follow-up ready for Maria Mota")
+        self.assertIn("$255.08/mo", ready["subtitle"])
+        self.assertEqual(ready["recommended_action"], "Review email")
+        self.assertEqual(ready["recommended_action_id"], "pf_review:pf-1")
+        self.assertEqual(ready["authority_state"], "needs-you")
+        screen = ready["proposal_screen"]
+        for key in ("recipients", "subject", "body", "attachment", "flags"):
+            self.assertIn(key, screen)
+        self.assertEqual(screen["to"], ["maria@example.com", "ana@example.com"])
+        self.assertEqual(screen["attachment"]["filename"], "p.pdf")
+        self.assertNotIn("data_b64", screen["attachment"])
+        self.assertTrue(screen["flags"]["spanish_preference"])
+        gap = next(i for i in payload["items"] if i["id"] == "pf:pf-2")
+        self.assertEqual(gap["title"], "Proposal follow-up needs quote facts for Joe")
+        self.assertEqual(gap["recommended_action_id"], "pf_gap:pf-2")
+        self.assertIn("monthly payment", gap["subtitle"])
+        needs_ids = {i["id"] for i in payload["needs_you"]}
+        self.assertIn("pf:pf-1", needs_ids)
+        self.assertIn("pf:pf-2", needs_ids)
+        stream_keys = {s["key"] for s in payload["streams"]}
+        self.assertIn("proposal_followup", stream_keys)
+
+
+class TestProposalFollowupEndpoints(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro"},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        code, res = self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def test_draft_gap_and_ready_over_http(self) -> None:
+        cookie = self._pro("pf-http@example.com")
+        code, res, _ = self.request("/proposal-followup/draft", {
+            "opportunity_id": "OPP-PF-9",
+            "customer_name": "Maria Mota",
+            "recipients": [dict(r) for r in PF_RECIPIENTS],
+            "quote": {"system_size": "9.43 kW"},
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["missing_facts"], ["monthly_payment"])
+        self.assertEqual(res["drafts"][0]["status"], "NEEDS_YOU")
+        self.assertEqual(res["drafts"][0]["body"], "")
+        code, res2, _ = self.request("/proposal-followup/draft", pf_payload(opportunity_id="OPP-PF-10"),
+                                     headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res2["missing_facts"], [])
+        d = res2["drafts"][0]
+        self.assertEqual(d["status"], "PENDING_APPROVAL")
+        self.assertIn("$255.08", d["body"])
+        self.assertEqual(res2["screens"][0]["attachment"]["filename"], "Maria_Mota_Proposal.pdf")
+
+    def test_edit_approve_send_and_reapproval_over_http(self) -> None:
+        cookie = self._pro("pf-flow@example.com")
+        self.runtime.email_provider.sent.clear()
+        code, res, _ = self.request("/proposal-followup/draft", pf_payload(opportunity_id="OPP-PF-11"),
+                                    headers={"Cookie": cookie})
+        d = res["drafts"][0]
+        # Send without approval of this email → refused (draft-only by default).
+        code, err = self.request_error(f"/proposal-followup/{d['id']}/send", {"actor": "rep"},
+                                       headers={"Cookie": cookie})
+        self.assertEqual(code, 400)
+        self.assertEqual(err.get("error"), "reapproval_required")
+        # Approve, then edit — the approval does not survive the edit.
+        code, ok, _ = self.request(f"/proposal-followup/{d['id']}/approve", {"actor": "rep"},
+                                   headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(ok["item"]["status"], "APPROVED")
+        code, edited, _ = self.request(f"/proposal-followup/{d['id']}/edit",
+                                       {"body": d["body"] + "\nP.S. Happy to help."},
+                                       headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(edited["item"]["status"], "PENDING_APPROVAL")
+        self.assertTrue(edited["item"]["approved_fingerprint"])  # history only — no longer covers this content
+        code, err2 = self.request_error(f"/proposal-followup/{d['id']}/send", {"actor": "rep"},
+                                        headers={"Cookie": cookie})
+        self.assertEqual(err2.get("error"), "reapproval_required")
+        # One-push approve + send of THIS email (human action, never policy auto-send).
+        code, sent, _ = self.request(f"/proposal-followup/{d['id']}/approve_send", {"actor": "rep"},
+                                     headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(sent["ok"])
+        self.assertEqual(sent["status"], "SENT")
+        self.assertFalse(sent["policy_auto_send"])
+        self.assertFalse(sent["send_authority_enabled"])
+        self.assertEqual(self.runtime.email_provider.sent[0]["attachments"][0]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertEqual(self.runtime.email_provider.sent[0]["to"], ["maria@example.com", "ana@example.com"])
+        # Chained nudge is a draft — draft only, never auto-sent.
+        chained = sent["chained"]
+        self.assertEqual(chained["task_type"], "proposal_nudge")
+        self.assertEqual(chained["status"], "DRAFT")
+        self.assertEqual(len(self.runtime.email_provider.sent), 1)
+
+    def test_movement_card_with_one_screen(self) -> None:
+        cookie = self._pro("pf-mv@example.com")
+        code, res, _ = self.request("/proposal-followup/draft", pf_payload(opportunity_id="OPP-PF-12"),
+                                    headers={"Cookie": cookie})
+        d = res["drafts"][0]
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        card = next(i for i in mv["needs_you"] if i["id"] == "pf:" + d["id"])
+        self.assertEqual(card["title"], "Proposal follow-up ready for Maria Mota")
+        self.assertIn("$255.08/mo", card["subtitle"])
+        self.assertEqual(card["recommended_action"], "Review email")
+        self.assertEqual(card["recommended_action_id"], "pf_review:" + d["id"])
+        screen = card["proposal_screen"]
+        for key in ("recipients", "subject", "body", "attachment", "flags"):
+            self.assertIn(key, screen)
+        self.assertEqual(screen["to"], ["maria@example.com", "ana@example.com"])
+        self.assertTrue(screen["body"])
+        self.assertEqual(screen["attachment"]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertFalse(screen["flags"]["spanish_preference"])
+        self.assertIn("proposal_followup", {s["key"] for s in mv["streams"]})
+        self.assertFalse(mv["summary"]["send_authority_enabled"])
+
+    def test_movement_gap_card(self) -> None:
+        cookie = self._pro("pf-mvgap@example.com")
+        code, res, _ = self.request("/proposal-followup/draft", {
+            "opportunity_id": "OPP-PF-13",
+            "customer_name": "Maria Mota",
+            "recipients": [{"email": "maria@example.com"}],
+            "quote": {"system_size": "9.43 kW"},
+        }, headers={"Cookie": cookie})
+        d = res["drafts"][0]
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        card = next(i for i in mv["needs_you"] if i["id"] == "pf:" + d["id"])
+        self.assertEqual(card["title"], "Proposal follow-up needs quote facts for Maria Mota")
+        self.assertEqual(card["recommended_action_id"], "pf_gap:" + d["id"])
+        self.assertIn("monthly payment", card["subtitle"])
+
+    def test_share_link_attachment_rejected_over_http(self) -> None:
+        cookie = self._pro("pf-share@example.com")
+        code, err = self.request_error(
+            "/proposal-followup/draft",
+            pf_payload(attachment={"url": "https://files.example.com/share/abc"}),
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(err.get("error"), "share_link_not_allowed")
+
+    def test_index_has_proposal_followup_screen(self) -> None:
+        code, body, _ = self._raw_get("/")
+        self.assertEqual(code, 200)
+        html = body.decode("utf-8")
+        for needle in (
+            "pfModal",
+            "pfScreenBody",
+            "pfOpen",
+            "pfApproveSend",
+            "Approve+Send",
+            "pf_review",
+            "Review email",
+            "pfEditToggle",
+            "Approval cleared",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
+
+    def test_send_authority_stays_off(self) -> None:
+        from authority import SEND_AUTHORITY_ENABLED
+
+        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        cookie = self._pro("pf-authz@example.com")
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertFalse(mv["summary"]["send_authority_enabled"])
+
+
 if __name__ == "__main__":
     unittest.main()
