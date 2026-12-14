@@ -72,7 +72,7 @@ from triage import (
     triage_pipeline_csv,
 )
 
-HANDL_VERSION = "1.25.1"
+HANDL_VERSION = "1.26.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
