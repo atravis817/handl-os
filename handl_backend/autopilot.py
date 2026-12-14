@@ -525,7 +525,11 @@ def auto_enroll_stale_report(
                 )
                 return result
 
-        auth_state = getattr(decision, "authority_state", "auto") or "auto"
+        # HSEC: never assume auto. Missing/invalid state holds at needs-you (d51d240 footgun).
+        auth_state = getattr(decision, "authority_state", None)
+        if auth_state not in ("auto", "needs-you", "gated", "human_approved"):
+            auth_state = "needs-you"
+            result["held_reason"] = "authority_state_missing_or_invalid"
         _audit(
             "stale_reengage_send_handoff_started", auth_state,
             policy_clause=";".join(getattr(decision, "matched_clauses", []) or []),
