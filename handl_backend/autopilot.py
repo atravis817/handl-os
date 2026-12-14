@@ -525,11 +525,20 @@ def auto_enroll_stale_report(
                 )
                 return result
 
-        # HSEC: never assume auto. Missing/invalid state holds at needs-you (d51d240 footgun).
+        # HSEC: never assume auto. Missing/invalid state HOLDS: no handoff row, no provider call.
         auth_state = getattr(decision, "authority_state", None)
         if auth_state not in ("auto", "needs-you", "gated", "human_approved"):
-            auth_state = "needs-you"
+            result["authority_state"] = "needs-you"
             result["held_reason"] = "authority_state_missing_or_invalid"
+            result["failed_clauses"] = ["authority_state_missing_or_invalid"]
+            _audit(
+                "stale_reengage_send_held", "needs-you",
+                policy_clause="authority_state_missing_or_invalid",
+                before={"opportunity_id": opp, "queue_item_id": item_id, "to_email": to_email},
+                after={"held_reason": "authority_state_missing_or_invalid", "blank_activity": bool(blank)},
+                detail=f"Decision lacked a valid authority_state for {opp}; held at needs-you, nothing sent",
+            )
+            return result
         _audit(
             "stale_reengage_send_handoff_started", auth_state,
             policy_clause=";".join(getattr(decision, "matched_clauses", []) or []),

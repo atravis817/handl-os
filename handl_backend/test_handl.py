@@ -1862,7 +1862,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.1.5", html)
+        self.assertIn("v2.1.6", html)
 
 
 
@@ -2614,10 +2614,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.1.5")
+        self.assertEqual(res["version"], "2.1.6")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.1.5", html)
+        self.assertIn("v2.1.6", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2728,7 +2728,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.1.5")
+        self.assertEqual(m["whats_new"]["version"], "2.1.6")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2850,7 +2850,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.1.5")
+        self.assertEqual(wn["version"], "2.1.6")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4555,6 +4555,65 @@ class TestStaleReengageAutoEnroll(TempDirMixin, unittest.TestCase):
         for a in auth.list_audit(tenant, limit=200):
             self.assertIn(a["authority_state"], ("auto", "needs-you", "gated", "human_approved"))
 
+    def test_missing_authority_state_holds_no_send(self) -> None:
+        """HSEC: allowed=True with a missing/invalid authority_state must hold, not send."""
+        from autopilot import auto_enroll_stale_report
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        queue = self._queue("ae-hold-q.db")
+        seqs = self._sequences("ae-hold-s.db")
+        auth = self._authority("ae-hold-a.db")
+        model = self._model()
+        tenant = "tenant-hold"
+        seq_id = seqs.stale_reengage_sequence_id(tenant)
+        sends: list = []
+        handoffs: list = []
+
+        class BadDecision:
+            allowed = True
+            authority_state = "bogus_not_a_state"
+            matched_clauses = ["everything_passed"]
+            failed_clauses = []
+            reason = "all_policy_clauses_passed"
+
+            def to_dict(self):
+                return {}
+
+        def bad_evaluate(**kw):
+            return BadDecision()
+
+        def attempt_send(tid, to_email, body):
+            sends.append(to_email)
+            return {"ok": True, "provider": "mock", "provider_id": "p1"}
+
+        def audit(action, authority_state, **kw):
+            if action == "stale_reengage_send_handoff_started":
+                handoffs.append(authority_state)
+
+        result = auto_enroll_stale_report(
+            tenant_id=tenant,
+            report=report,
+            generate_draft=lambda tt, ctx, language="en": model.generate_draft(tt, ctx, language),
+            enqueue=queue.enqueue,
+            enroll=seqs.enroll,
+            sequence_id=seq_id,
+            evaluate_send=bad_evaluate,
+            attempt_send=attempt_send,
+            reserve_enroll_cap=auth.check_and_reserve_enroll_cap,
+            reserve_send_cap=auth.check_and_reserve_send_caps,
+            audit=audit,
+        )
+        # Nothing sent, no handoff rows, every drafted item held at needs-you.
+        self.assertEqual(sends, [])
+        self.assertEqual(handoffs, [])
+        self.assertEqual(result["sent"], 0)
+        for row in result["items"]:
+            if row.get("drafted"):
+                self.assertEqual(row["authority_state"], "needs-you")
+                self.assertEqual(row.get("held_reason"), "authority_state_missing_or_invalid")
+                self.assertIn("authority_state_missing_or_invalid", row.get("failed_clauses") or [])
+
     def test_enroll_cap_respected(self):
         from autopilot import auto_enroll_stale_report
         from stale_pipeline import build_stale_report
@@ -5388,7 +5447,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.1.5",
+            "v2.1.6",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -6710,7 +6769,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.1.5",
+            "v2.1.6",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
