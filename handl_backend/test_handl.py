@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import io
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from http.server import HTTPServer
 
 from approval_queue import ApprovalQueue
@@ -157,8 +159,8 @@ class HttpTestBase(TempDirMixin, unittest.TestCase):
     def url(self, path: str) -> str:
         return f"http://127.0.0.1:{self.port}{path}"
 
-    def _raw_get(self, path: str):
-        req = urllib.request.Request(self.url(path), method="GET")
+    def _raw_get(self, path: str, headers: dict = None):
+        req = urllib.request.Request(self.url(path), method="GET", headers=headers or {})
         with urllib.request.urlopen(req) as resp:
             return resp.status, resp.read(), resp.headers
 
@@ -3455,6 +3457,400 @@ class TestPhaseCChrome(HttpTestBase):
         deal = [d for d in res["do_first"] if d["opportunity_id"] == "OPP-001"][0]
         self.assertIn("Delivery:", deal["delivery"]["label"])
         self.assertIn("is_second_chance", deal)
+
+
+STALE_PIPELINE_CSV = """Opportunity ID,Opportunity Name,Account Name,Stage,Created Date,Last Activity,Last Modified,Opportunity Owner,Opportunity Owner Email,Billing State,Primary Contact,Contact Phone,Contact Mobile,Contact Email,Mailing Address,Opportunity Phone
+OPP-1,Smith Residence,Smith Residence,1 Appointment Set,2026-02-01,2026-06-01,2026-12-01,Alice Rep,alice@real.com,NY,Jane Smith,,,jane@real.com,"12 Main St, Albany, NY 12207",555-0199
+OPP-2,Jones Roof,Jones Roof,2 Quote Preparation,2026-03-01,2026-12-10,2026-06-01,Bob Rep,bob@real.com,NJ,Pat Jones,555-0102,,pat@real.com,"9 Elm St, Newark, NJ 07102",555-0102
+OPP-3,No Activity Co,No Activity Co,3 Contract Preparation,2026-02-15,,2026-12-10,Alice Rep,alice@real.com,NY,Sam Blank,555-0103,,sam@real.com,"1 A St, Buffalo, NY 14201",
+OPP-4,Dup Meter,Dup Customer,1 Appointment Set,2026-01-15,2026-05-01,2026-12-01,Alice Rep,alice@real.com,NY,Nobody,,,noreply@example.com,"9 Elm St, Newark, NJ 07102",555-0199
+OPP-5,Dup Meter 2,Dup Customer,1 Appointment Set,2026-01-20,2026-05-20,2026-12-01,Alice Rep,alice@real.com,NY,Someone,555-0105,,s@real.com,"9 Elm St, Newark, NJ 07102",555-0199
+OPP-6,Fresh Deal,Fresh Deal,1 Appointment Set,2026-02-01,2026-12-01,2026-12-01,Alice Rep,alice@real.com,NY,Fresh Person,555-0106,,fresh@real.com,"1 B St, Buffalo, NY 14201",555-0106
+OPP-7,Closed Deal,Closed Deal,Closed Won,2026-02-01,2026-06-01,2026-12-01,Alice Rep,alice@real.com,NY,Closed Person,555-0107,,closed@real.com,"1 C St, Buffalo, NY 14201",555-0107
+OPP-8,Out Of State,Out Of State,1 Appointment Set,2026-02-01,2026-06-01,2026-12-01,Alice Rep,alice@real.com,PA,Out Person,555-0108,,out@real.com,"1 D St, Philadelphia, PA 19103",555-0108
+OPP-9,Billing NY Mailing PA,Billing NY Mailing PA,1 Appointment Set,2026-02-20,2026-07-01,2026-12-01,Alice Rep,alice@real.com,NY,Mailing Person,555-0109,,mail@real.com,"1 E St, Philadelphia, PA 19103",555-0109
+OPP-10,Placeholder Email,Placeholder Email,1 Appointment Set,2026-02-05,2026-08-01,2026-12-01,Bob Rep,bob@real.com,NJ,Test Person,555-0110,,test@example.com,"1 F St, Newark, NJ 07102",555-0110
+"""
+
+STALE_CONTACTS_CSV = """Opportunity ID,Contact Name,Contact Phone,Contact Mobile,Contact Email,Mailing Address,Primary
+OPP-J1,Non Primary,555-111-1111,,np@real.com,"1 X St, Albany, NY 12207",False
+OPP-J1,Primary Person,555-222-2222,555-333-3333,primary@real.com,"2 Y St, Albany, NY 12207",True
+"""
+
+STALE_JOIN_CSV = """Opportunity ID,Opportunity Name,Stage,Created Date,Last Activity,Opportunity Owner,Billing State,Opportunity Phone
+OPP-J1,Join Job,1 Appointment Set,2026-02-01,2026-06-01,Alice Rep,NY,555-019-9199
+OPP-J2,Other Job,1 Appointment Set,2026-02-01,2026-06-02,Alice Rep,NY,555-019-8198
+"""
+
+
+class TestStalePipelineEngine(TempDirMixin, unittest.TestCase):
+    def test_stale_blank_cleanup_merge_and_sort(self) -> None:
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        self.assertTrue(report["read_only"])
+        self.assertEqual(report["crm_writes"], 0)
+        self.assertEqual(report["stale_cutoff"], "2026-09-14")
+        self.assertEqual(report["summary"]["stale_count"], 4)
+        self.assertEqual(report["summary"]["blank_activity_count"], 1)
+        self.assertEqual(report["summary"]["duplicates_merged"], 1)
+        # Closed and out-of-state opportunities never reach the report.
+        self.assertEqual(report["summary"]["excluded"]["closed"], 1)
+        self.assertEqual(report["summary"]["excluded"]["state"], 1)
+        # Owner then oldest Last Activity; blanks stay in their own list.
+        self.assertEqual(
+            [r["opportunity_id"] for r in report["rows"]],
+            ["OPP-4", "OPP-1", "OPP-9", "OPP-10"],
+        )
+        self.assertEqual([r["opportunity_id"] for r in report["blank_activity"]], ["OPP-3"])
+
+        merged = report["rows"][0]
+        self.assertEqual(merged["merged_opportunity_ids"], ["OPP-4", "OPP-5"])
+        self.assertEqual(merged["duplicate_count"], 2)
+        self.assertIn("merged_duplicate", merged["flags"])
+        # The merged record keeps the earliest Last Activity, not the newest duplicate.
+        self.assertEqual(merged["last_activity"], "2026-05-01")
+        # A duplicate's valid email is kept over a placeholder.
+        self.assertEqual(merged["contact_email"], "s@real.com")
+        # Last Modified is recent but ignored: OPP-1 is still stale by Last Activity.
+        smith = next(r for r in report["rows"] if r["opportunity_id"] == "OPP-1")
+        self.assertEqual(smith["last_modified"], "2026-12-01")
+        self.assertEqual(smith["last_activity"], "2026-06-01")
+        self.assertIn("phone_from_opportunity", smith["flags"])
+        # Billing state NY but mailing address in PA is flagged.
+        out = next(r for r in report["rows"] if r["opportunity_id"] == "OPP-9")
+        self.assertEqual(out["address_state"], "PA")
+        self.assertIn("address_out_of_state", out["flags"])
+        # Placeholder email is dropped and flagged.
+        placeholder = next(r for r in report["rows"] if r["opportunity_id"] == "OPP-10")
+        self.assertEqual(placeholder["contact_email"], "")
+        self.assertIn("placeholder_email", placeholder["flags"])
+
+        reps = {entry["owner"]: entry for entry in report["per_rep"]}
+        self.assertEqual(reps["Alice Rep"]["stale_count"], 3)
+        self.assertEqual(reps["Alice Rep"]["blank_count"], 1)
+        self.assertEqual(reps["Bob Rep"]["stale_count"], 1)
+
+    def test_primary_contact_join_and_opportunity_phone_fallback(self) -> None:
+        from stale_pipeline import build_stale_report
+
+        report = build_stale_report(
+            STALE_JOIN_CSV,
+            contacts_csv=STALE_CONTACTS_CSV,
+            as_of="2026-12-13",
+        )
+        self.assertEqual(report["summary"]["stale_count"], 2)
+        joined = next(r for r in report["rows"] if r["opportunity_id"] == "OPP-J1")
+        self.assertEqual(joined["contact_name"], "Primary Person")
+        self.assertEqual(joined["contact_phone"], "(555) 222-2222")
+        self.assertEqual(joined["contact_mobile"], "(555) 333-3333")
+        self.assertEqual(joined["contact_email"], "primary@real.com")
+        self.assertIn("Albany, NY", joined["mailing_address"])
+        self.assertEqual(joined["contact_source"], "contact_csv")
+        self.assertEqual(joined["phone_source"], "contact")
+        fallback = next(r for r in report["rows"] if r["opportunity_id"] == "OPP-J2")
+        self.assertEqual(fallback["contact_phone"], "(555) 019-8198")
+        self.assertEqual(fallback["phone_source"], "opportunity")
+        self.assertIn("phone_from_opportunity", fallback["flags"])
+
+    def test_filters_and_voice_changes(self) -> None:
+        from stale_pipeline import apply_voice_changes, build_stale_report, default_filters
+
+        stage_one = build_stale_report(
+            STALE_PIPELINE_CSV,
+            filters={"stages": ["1 Appointment Set"]},
+            as_of="2026-12-13",
+        )
+        self.assertEqual(stage_one["summary"]["stale_count"], 4)
+        self.assertEqual(stage_one["summary"]["blank_activity_count"], 0)
+
+        recent = build_stale_report(
+            STALE_PIPELINE_CSV,
+            filters={"created_on_or_after": "2026-02-01"},
+            as_of="2026-12-13",
+        )
+        ids = [r["opportunity_id"] for r in recent["rows"]]
+        self.assertNotIn("OPP-4", ids)
+        self.assertNotIn("OPP-5", ids)
+        self.assertIn("OPP-1", ids)
+        self.assertEqual(recent["summary"]["blank_activity_count"], 1)
+
+        updated, changes = apply_voice_changes(
+            "add stage 3, exclude Dana Manager, 60 days", default_filters()
+        )
+        self.assertEqual(updated["stale_days"], 60)
+        self.assertEqual(updated["exclude_owners"], ["Dana Manager"])
+        self.assertIn("Excluded Dana Manager", changes)
+
+        updated, _ = apply_voice_changes("remove stage 2", default_filters())
+        self.assertNotIn("2 Quote Preparation", updated["stages"])
+        updated, _ = apply_voice_changes("exclude Dana Manager, Vic VP", default_filters())
+        self.assertEqual(updated["exclude_owners"], ["Dana Manager", "Vic VP"])
+        updated, _ = apply_voice_changes("NY only", default_filters())
+        self.assertEqual(updated["states"], ["NY"])
+
+        from stale_pipeline import normalize_filters
+        self.assertEqual(normalize_filters({"states": ["New York", "nj"]})["states"], ["NY", "NJ"])
+        flags = normalize_filters({"open_only": "false", "include_blank_activity": "no"})
+        self.assertFalse(flags["open_only"])
+        self.assertFalse(flags["include_blank_activity"])
+
+    def test_xlsx_and_pdf_exports(self) -> None:
+        from stale_pipeline import build_stale_report, report_to_pdf, report_to_xlsx
+
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        xlsx = report_to_xlsx(report)
+        self.assertTrue(xlsx.startswith(b"PK"))
+        with zipfile.ZipFile(io.BytesIO(xlsx)) as zf:
+            names = zf.namelist()
+            self.assertIn("xl/workbook.xml", names)
+            self.assertIn("xl/worksheets/sheet1.xml", names)
+            workbook = zf.read("xl/workbook.xml").decode("utf-8")
+            self.assertIn("All by rep", workbook)
+            self.assertIn("Alice Rep", workbook)
+            self.assertIn("Bob Rep", workbook)
+            self.assertIn("Summary", workbook)
+            sheet = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+            self.assertIn("Smith Residence", sheet)
+
+        rep_xlsx = report_to_xlsx(report, "Bob Rep")
+        self.assertTrue(rep_xlsx.startswith(b"PK"))
+
+        pdf = report_to_pdf(report)
+        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+        self.assertIn(b"Stale rows", pdf)
+        self.assertIn(b"Smith Residence", pdf)
+        self.assertIn(b"blank activity", pdf)
+
+    def test_presets_store_is_tenant_scoped(self) -> None:
+        from stale_pipeline import StalePipelineStore
+
+        store = StalePipelineStore(db_path=os.path.join(self._tmp, "stale-presets.db"))
+        builtins = store.list_presets("tenant-a")
+        self.assertTrue(any(p["builtin"] and p["id"] == "preset_stale_90" for p in builtins))
+        saved = store.save_preset("tenant-a", "My 45-day view", {"stale_days": 45})
+        self.assertEqual(saved["filters"]["stale_days"], 45)
+        self.assertTrue(any(p["id"] == saved["id"] for p in store.list_presets("tenant-a")))
+        self.assertFalse(any(p["id"] == saved["id"] for p in store.list_presets("tenant-b")))
+        self.assertFalse(store.delete_preset("tenant-b", saved["id"]))
+        self.assertTrue(store.delete_preset("tenant-a", saved["id"]))
+        self.assertIsNone(store.get_preset("tenant-a", saved["id"]))
+
+    def test_relay_stale_answer(self) -> None:
+        from stale_pipeline import build_stale_report, relay_stale_answer
+
+        empty = relay_stale_answer(None)
+        self.assertIn("No stale pipeline report yet", empty)
+        report = build_stale_report(STALE_PIPELINE_CSV, as_of="2026-12-13")
+        answer = relay_stale_answer(report)
+        self.assertIn("4 stale opportunity", answer)
+        self.assertIn("1 with blank Last Activity", answer)
+        self.assertIn("read-only", answer)
+
+
+class TestStalePipelineEndpoints(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        return self._login_fresh(email).split(";")[0]
+
+    def _free(self, email: str) -> str:
+        code, res, _ = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "plan": "free"},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, _, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def _generate(self, cookie: str, **body) -> dict:
+        payload = {"csv": STALE_PIPELINE_CSV, "as_of": "2026-12-13"}
+        payload.update(body)
+        code, report, _ = self.request(
+            "/stale-pipeline/report", payload, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        return report
+
+    def test_report_requires_sign_in(self) -> None:
+        code, body = self.request_error("/stale-pipeline/report", {"csv": STALE_PIPELINE_CSV})
+        self.assertEqual(code, 402)
+        self.assertIn("subscription_not_found", body["error"])
+        code, body = self.request_error("/stale-pipeline/presets", method="GET")
+        self.assertEqual(code, 401)
+        self.assertEqual(body["error"], "sign_in_required")
+
+    def test_presets_browse_save_and_delete(self) -> None:
+        cookie = self._pro("stale-presets@example.com")
+        code, data, _ = self.request("/stale-pipeline/presets", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(data["locked"])
+        self.assertTrue(any(p["id"] == "preset_stale_90" for p in data["presets"]))
+        self.assertTrue(data["read_only"])
+
+        code, saved, _ = self.request(
+            "/stale-pipeline/presets",
+            {"name": "My stale view", "filters": {"stale_days": 60, "states": ["NY"]}},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        preset_id = saved["preset"]["id"]
+        self.assertIn("stale_days", saved["preset"]["filters"])
+
+        code, data2, _ = self.request("/stale-pipeline/presets", method="GET", headers={"Cookie": cookie})
+        self.assertTrue(any(p["id"] == preset_id for p in data2["presets"]))
+
+        code, deleted, _ = self.request(
+            "/stale-pipeline/presets/delete", {"id": preset_id}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(deleted["deleted"])
+
+    def test_report_export_and_draft_only_handoff(self) -> None:
+        cookie = self._pro("stale-run@example.com")
+        report = self._generate(cookie)
+        self.assertTrue(report["read_only"])
+        self.assertEqual(report["crm_writes"], 0)
+        self.assertEqual(report["summary"]["stale_count"], 4)
+        self.assertEqual(report["summary"]["blank_activity_count"], 1)
+
+        code, stored, _ = self.request("/stale-pipeline/report", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(stored["has_report"])
+        self.assertEqual(stored["report"]["summary"]["stale_count"], 4)
+
+        code, xlsx, hdrs = self._raw_get(
+            "/stale-pipeline/export?format=xlsx", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(xlsx.startswith(b"PK"))
+        self.assertIn("spreadsheetml", hdrs.get("Content-Type", ""))
+        self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+
+        code, pdf, hdrs = self._raw_get(
+            "/stale-pipeline/export?format=pdf", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertEqual(hdrs.get("Content-Type"), "application/pdf")
+
+        code, rep_pdf, _ = self._raw_get(
+            "/stale-pipeline/export?format=pdf&rep=Bob%20Rep", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertIn(b"Placeholder Email", rep_pdf)
+
+        code, handoff, _ = self.request(
+            "/stale-pipeline/handoff",
+            {"rep": "Alice Rep", "include_blank_activity": True},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(handoff["drafted"], 4)
+        self.assertEqual(handoff["sent"], 0)
+        self.assertFalse(handoff["auto_send"])
+        self.assertTrue(handoff["draft_only"])
+        self.assertTrue(all(item["status"] == "PENDING_APPROVAL" for item in handoff["queue_items"]))
+
+        code, queue, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        types = {item["task_type"] for item in queue["items"]}
+        self.assertIn("stale_pipeline_followup", types)
+        self.assertNotIn("followup_touch", types)
+
+    def test_report_validation_and_export_guards(self) -> None:
+        cookie = self._pro("stale-guard@example.com")
+        code, body = self.request_error(
+            "/stale-pipeline/export?format=xlsx", method="GET", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "stale_report_required")
+
+        code, body = self.request_error("/stale-pipeline/handoff", {}, headers={"Cookie": cookie})
+        self.assertEqual(code, 409)
+        self.assertEqual(body["error"], "stale_report_required")
+
+        code, body = self.request_error(
+            "/stale-pipeline/report", {"csv": "   "}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "csv_required")
+
+        code, body = self.request_error(
+            "/stale-pipeline/report",
+            {"csv": STALE_PIPELINE_CSV, "preset_id": "preset_missing"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 404)
+        self.assertEqual(body["error"], "preset_not_found")
+
+        self._generate(cookie)
+        code, body = self.request_error(
+            "/stale-pipeline/export?format=pdf&rep=Missing%20Rep",
+            method="GET",
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 404)
+        self.assertEqual(body["error"], "rep_not_found")
+        code, body = self.request_error(
+            "/stale-pipeline/export?format=csv", method="GET", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 400)
+        self.assertEqual(body["error"], "invalid_format")
+
+    def test_free_tier_can_browse_but_not_generate_or_export(self) -> None:
+        cookie = self._free("stale-free@example.com")
+        code, data, _ = self.request("/stale-pipeline/presets", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["locked"])
+        self.assertTrue(data["presets"])
+
+        code, body = self.request_error(
+            "/stale-pipeline/report", {"csv": STALE_PIPELINE_CSV}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 402)
+        self.assertEqual(body["error"], "free_tier_limited")
+        self.assertIn("checkout_url", body)
+
+        code, body = self.request_error(
+            "/stale-pipeline/export?format=xlsx", method="GET", headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 402)
+        self.assertEqual(body["error"], "free_tier_limited")
+
+        code, stored, _ = self.request("/stale-pipeline/report", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(stored["has_report"])
+
+    def test_relay_answers_stuck_question_from_report(self) -> None:
+        cookie = self._pro("stale-relay@example.com")
+        code, res, _ = self.request(
+            "/helper/ask",
+            {"question": "What is stuck or stale?", "csv": STALE_PIPELINE_CSV, "as_of": "2026-12-13"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("Stale pipeline", res["answer"])
+        self.assertIn("4 stale opportunity", res["answer"])
+        # Asking Relay with a CSV drives the same read-only report the card uses.
+        code, stored, _ = self.request("/stale-pipeline/report", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(stored["has_report"])
+        self.assertEqual(stored["report"]["summary"]["stale_count"], 4)
+
+    def test_index_contains_stale_pipeline_surface(self) -> None:
+        code, body, _ = self._raw_get("/")
+        self.assertEqual(code, 200)
+        html = body.decode("utf-8")
+        for needle in (
+            "Stale pipeline report",
+            "staleCsv",
+            "staleBlank",
+            "generateStaleReport",
+            "Draft-only handoff",
+            "stalePreset",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
 
 
 if __name__ == "__main__":

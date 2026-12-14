@@ -54,6 +54,17 @@ from oauth_client import (
 )
 from model_adapter import DefaultTemplateAdapter
 from sequences import SequenceEngine
+from stale_pipeline import (
+    DEFAULT_STALE_DAYS,
+    StalePipelineStore,
+    apply_voice_changes,
+    build_stale_report,
+    default_filters,
+    relay_stale_answer,
+    report_rows_for_rep,
+    report_to_pdf,
+    report_to_xlsx,
+)
 from triage import (
     deal_brief,
     mine_opportunities,
@@ -228,6 +239,11 @@ class HandlRuntime:
         self.queue = ApprovalQueue(db_path=db_path)
         self.agents = AgentRegistry(db_path=db_path)
         self.sequences = SequenceEngine(db_path=db_path)
+        # Read-only Salesforce stale-pipeline reports + saved filter presets.
+        self.stale = StalePipelineStore(db_path=db_path)
+        self.stale_reports: Dict[str, Dict[str, Any]] = {}
+        self.stale_csvs: Dict[str, str] = {}
+        self.stale_contacts: Dict[str, str] = {}
         self.delivery = DeliveryChecklist(db_path=db_path)
         self.intake_agent = VirtualIntakeAgent(queue=self.queue, agents=self.agents)
         self.integrations = IntegrationManager()
@@ -262,6 +278,24 @@ class HandlRuntime:
         cfg["ai_connected"] = bool(cfg.get("api_key"))
         cfg.pop("api_key", None)
         return cfg
+
+    def stale_answer(self, tenant: str, data: Optional[Dict[str, Any]] = None) -> str:
+        """Relay's "what is stuck/stale" answer, optionally driving a report from CSV."""
+        data = data or {}
+        csv_str = (data.get("csv") or self.stale_csvs.get(tenant, "") or "").strip()
+        if csv_str and (data.get("csv") or not self.stale_reports.get(tenant)):
+            try:
+                report = build_stale_report(
+                    csv_str,
+                    filters=data.get("filters") or {},
+                    contacts_csv=data.get("contacts_csv") or "",
+                    as_of=data.get("as_of") or None,
+                )
+                self.stale_reports[tenant] = report
+                self.stale_csvs[tenant] = csv_str
+            except Exception:
+                pass
+        return relay_stale_answer(self.stale_reports.get(tenant))
 
     def save_model_config(self, tenant: str, provider: str, model_id: str, api_key: str = "") -> Dict[str, str]:
         existing = self.model_config.get(tenant, {})
@@ -733,6 +767,59 @@ def create_handler(runtime: HandlRuntime):
         <input id="seqEmail" class="field" placeholder="Contact email (optional)" style="flex:1;min-width:150px;" />
         <button class="btn btn-sm" onclick="enrollSequence()">Enroll</button>
         <button class="btn btn-sm btn-ghost" onclick="openIntakeForm()">Open intake form</button>
+      </div>
+    </div>
+
+    <div class="card" id="missionStalePipeline" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Stale pipeline report</h2>
+          <span style="font-size:11px;color:var(--muted);">Read-only · stale by Last Activity (not Last Modified) · blank-activity list · per-rep .xlsx/PDF</span>
+        </div>
+        <span class="tag" id="staleStateTag">Idle</span>
+      </div>
+      <div id="staleLocked" class="hidden"></div>
+      <div id="staleControls">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+          <select id="stalePreset" class="field" style="flex:1;min-width:180px;" aria-label="Stale report filter preset"></select>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="loadStalePresets()">Refresh presets</button>
+        </div>
+        <textarea id="staleCsv" placeholder="Paste a Salesforce Opportunity export with Last Activity, Owner, Stage, Created Date, Billing State and optional primary-contact columns. Read-only; nothing is written back." style="height:74px;"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+          <label class="file-label">📄 Opportunity CSV<input type="file" accept=".csv,text/csv" onchange="readStaleCsv(this)" /></label>
+          <label class="file-label">👤 Contact Roles CSV (optional)<input type="file" accept=".csv,text/csv" onchange="readStaleContactsCsv(this)" /></label>
+          <span style="font-size:11px;color:var(--muted);">Primary contact joins fill name, phone, mobile, email, mailing address.</span>
+        </div>
+        <textarea id="staleContactsCsv" placeholder="Optional second CSV: Contact Roles / primary contacts keyed by Opportunity ID. Primary = True wins." style="height:54px;margin-top:8px;"></textarea>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px;">
+          <label style="font-size:11px;color:var(--muted);">Stages (comma separated)<input id="staleStages" class="field" style="width:100%;margin-top:4px;" value="1 Appointment Set, 2 Quote Preparation, 3 Contract Preparation" /></label>
+          <label style="font-size:11px;color:var(--muted);">Stale threshold (days)<input id="staleDays" class="field" type="number" min="1" max="3650" style="width:100%;margin-top:4px;" value="90" /></label>
+          <label style="font-size:11px;color:var(--muted);">Created on or after<input id="staleAfter" class="field" type="date" style="width:100%;margin-top:4px;" value="2026-01-01" /></label>
+          <label style="font-size:11px;color:var(--muted);">States<input id="staleStates" class="field" style="width:100%;margin-top:4px;" value="NY, NJ" /></label>
+          <label style="font-size:11px;color:var(--muted);">As of date (optional)<input id="staleAsOf" class="field" type="date" style="width:100%;margin-top:4px;" /></label>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:10px;">
+          <label style="font-size:11px;color:var(--muted);">Team roster — rep names (paste one per line or comma separated)<textarea id="staleOwners" placeholder="Alice Rep&#10;Bob Rep" style="height:58px;margin-top:4px;"></textarea></label>
+          <label style="font-size:11px;color:var(--muted);">Exclude managers / VPs<textarea id="staleExclude" placeholder="Dana Manager&#10;Vic VP" style="height:58px;margin-top:4px;"></textarea></label>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+          <input id="staleVoice" class="field" style="flex:1;min-width:200px;" placeholder="Relay / voice command: add stage 3 · exclude Dana Manager · 60 days · NY only" />
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="applyStaleVoice()">Apply &amp; re-run</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+          <button type="button" class="btn btn-sm stale-pro-action" onclick="generateStaleReport()">Generate report</button>
+          <select id="staleExportRep" class="field" style="min-width:140px;" aria-label="Export one rep"></select>
+          <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="xlsx">Export .xlsx</button>
+          <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="pdf">Export PDF</button>
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="handoffStaleReport()">Draft-only handoff</button>
+          <input id="stalePresetName" class="field" style="flex:1;min-width:130px;" placeholder="Save current filters as preset" />
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="saveStalePreset()">Save preset</button>
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="deleteStalePreset()">Delete preset</button>
+        </div>
+        <div id="staleSummary" style="margin-top:12px;"><p class="empty-state">Upload a Salesforce opportunity CSV to build a read-only stale list. Last Activity decides stale; Last Modified only changes on system updates.</p></div>
+        <div id="staleReps" style="margin-top:8px;"></div>
+        <div id="staleRows" style="margin-top:8px;overflow-x:auto;"></div>
+        <div id="staleBlank" style="margin-top:10px;"></div>
       </div>
     </div>
 
@@ -1776,7 +1863,7 @@ function showTab(tab, el) {
   if (tab === 'inbox') loadMailbox();
   if (tab === 'pipeline') loadPipelineRows();
   if (tab === 'owner') loadInAppTenants();
-  if (tab === 'mission') { loadMission(); loadAgents(true); loadSequences(); }
+  if (tab === 'mission') { loadMission(); loadAgents(true); loadSequences(); loadStalePresets(); }
   if (tab === 'account') { loadAgentScope(); loadCredits(); loadSecurity(); loadFlags(); }
 }
 async function runTriage() {
@@ -1874,6 +1961,346 @@ function exportQueueCsv() {
   ]));
   downloadCsv('handl-queue.csv', rows);
 }
+let __stalePresets = [];
+let __staleReport = null;
+function staleSetTag(text, cls) {
+  const el = document.getElementById('staleStateTag');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'tag ' + (cls || '');
+}
+function staleSetLocked(locked) {
+  const lockEl = document.getElementById('staleLocked');
+  const controls = document.getElementById('staleControls');
+  if (!lockEl || !controls) return;
+  // Browse stays available on the free tier: presets, CSV fields and any
+  // previously generated report remain visible; generate/export are Pro.
+  controls.classList.remove('hidden');
+  if (locked) {
+    lockEl.classList.remove('hidden');
+    lockEl.innerHTML = lockedEmpty('Stale pipeline report generate & export');
+    staleSetTag('Browse · Pro to run', 'stall');
+  } else {
+    lockEl.classList.add('hidden');
+    lockEl.innerHTML = '';
+  }
+  document.querySelectorAll('#staleControls .stale-pro-action').forEach(b => { b.disabled = !!locked; });
+}
+function staleValue(id) {
+  const el = document.getElementById(id);
+  return el ? String(el.value || '').trim() : '';
+}
+function staleRelayCsv() {
+  return staleValue('staleCsv');
+}
+function staleSetValue(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.value = value == null ? '' : String(value);
+}
+function staleSplitList(value) {
+  return String(value || '').split(/[\\n,;]+/).map(x => x.trim()).filter(Boolean);
+}
+function staleFillFilters(filters) {
+  const f = filters || {};
+  if (f.stages) staleSetValue('staleStages', (f.stages || []).join(', '));
+  if (f.stale_days != null) staleSetValue('staleDays', f.stale_days);
+  if (f.created_on_or_after !== undefined) staleSetValue('staleAfter', f.created_on_or_after || '');
+  if (f.states) staleSetValue('staleStates', (f.states || []).join(', '));
+  if (f.owners) staleSetValue('staleOwners', (f.owners || []).join(String.fromCharCode(10)));
+  if (f.exclude_owners) staleSetValue('staleExclude', (f.exclude_owners || []).join(String.fromCharCode(10)));
+  if (f.as_of) staleSetValue('staleAsOf', f.as_of);
+}
+function staleFiltersFromForm() {
+  return {
+    stages: staleSplitList(staleValue('staleStages')),
+    stale_days: Number(staleValue('staleDays')) || 90,
+    created_on_or_after: staleValue('staleAfter'),
+    states: staleSplitList(staleValue('staleStates')),
+    owners: staleValue('staleOwners'),
+    exclude_owners: staleValue('staleExclude'),
+    open_only: true,
+    include_blank_activity: true,
+    as_of: staleValue('staleAsOf')
+  };
+}
+async function loadStalePresets() {
+  try {
+    const res = await fetch('/stale-pipeline/presets');
+    const data = await readJson(res);
+    if (!res.ok) {
+      if (res.status === 401) return;
+      staleSetTag('Unavailable', 'stall');
+      return;
+    }
+    __stalePresets = data.presets || [];
+    const locked = !!data.locked || isPaywalled(res, data);
+    staleSetLocked(locked);
+    const sel = document.getElementById('stalePreset');
+    if (sel) {
+      sel.innerHTML = __stalePresets.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+      if (__stalePresets.length && !window.__stalePresetPicked) {
+        sel.value = __stalePresets[0].id;
+        staleFillFilters(__stalePresets[0].filters || {});
+        window.__stalePresetPicked = true;
+      }
+    }
+    if (!locked) staleSetTag('Idle', '');
+  } catch (e) {
+    staleSetTag('Unavailable', 'stall');
+  }
+}
+function applyStalePreset(id) {
+  const preset = (__stalePresets || []).find(p => p.id === id);
+  if (!preset) return;
+  staleFillFilters(preset.filters || {});
+  window.__stalePresetPicked = true;
+  staleSetTag('Preset loaded', 'ok');
+  toast('Loaded preset: ' + preset.name, false);
+}
+function readStaleCsv(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    staleSetValue('staleCsv', reader.result);
+    toast('Loaded ' + file.name + '. Generate the stale report when ready.', false);
+  };
+  reader.readAsText(file);
+}
+function readStaleContactsCsv(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    staleSetValue('staleContactsCsv', reader.result);
+    toast('Loaded Contact Roles CSV ' + file.name + '. Primary = True wins.', false);
+  };
+  reader.readAsText(file);
+}
+function staleFlagTags(flags) {
+  return (flags || []).map(f => {
+    const cls = (f === 'merged_duplicate' || f === 'phone_from_opportunity') ? 'ok' : (f.indexOf('missing') === 0 || f === 'address_out_of_state' || f === 'placeholder_email' ? 'stall' : '');
+    return `<span class="tag ${cls}">${esc(f)}</span>`;
+  }).join(' ');
+}
+function staleRowTable(rows, emptyTitle, emptyBlurb) {
+  if (!rows || !rows.length) {
+    return `<p class="empty-state">${esc(emptyTitle)} ${esc(emptyBlurb || '')}</p>`;
+  }
+  const shown = rows.slice(0, 50);
+  const more = rows.length > shown.length ? `<p style="font-size:11px;color:var(--muted);">Showing first ${shown.length} of ${rows.length}. Exports include every row.</p>` : '';
+  return `<div class="table-wrap"><table>
+    <thead><tr>
+      <th style="text-align:left;">Owner</th><th style="text-align:left;">Opportunity</th><th style="text-align:left;">Stage</th>
+      <th style="text-align:left;">Last activity</th><th style="text-align:left;">Contact</th><th style="text-align:left;">Phone</th>
+      <th style="text-align:left;">Email</th><th style="text-align:left;">Flags</th>
+    </tr></thead>
+    <tbody>${shown.map(r => `<tr>
+      <td>${esc(r.owner || '')}</td>
+      <td><strong>${esc(r.name || '')}</strong><div style="font-size:10px;color:var(--muted);">${esc(r.opportunity_id || '')} · ${esc(r.state || '')}</div></td>
+      <td>${esc(r.stage || '')}</td>
+      <td>${esc(r.last_activity || 'blank activity')}${r.days_stale != null ? `<div style="font-size:10px;color:var(--muted);">${esc(String(r.days_stale))}d stale</div>` : ''}</td>
+      <td>${esc(r.contact_name || '—')}</td>
+      <td>${esc(r.contact_phone || '—')}${r.phone_source === 'opportunity' ? '<div style="font-size:10px;color:var(--muted);">main phone fallback</div>' : ''}</td>
+      <td>${esc(r.contact_email || '—')}</td>
+      <td>${staleFlagTags(r.flags)}</td>
+    </tr>`).join('')}</tbody>
+  </table></div>${more}`;
+}
+function renderStaleReport(data) {
+  const s = data.summary || {};
+  const filters = data.filters || {};
+  const warnings = data.warnings || [];
+  const voice = data.voice_changes || [];
+  const summaryEl = document.getElementById('staleSummary');
+  if (summaryEl) {
+    summaryEl.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+      <span class="tag ok">${esc(String(s.stale_count || 0))} stale</span>
+      <span class="tag ${Number(s.blank_activity_count || 0) ? 'stall' : ''}">${esc(String(s.blank_activity_count || 0))} blank activity</span>
+      <span class="tag">${esc(String(s.reps || 0))} rep(s)</span>
+      <span class="tag">${esc(String(s.duplicates_merged || 0))} duplicate(s) merged</span>
+      <span class="tag ok">Read-only · 0 CRM writes</span>
+    </div>
+    <p style="font-size:11px;color:var(--muted);margin:0 0 6px;">As of ${esc(data.as_of || '')} · stale cutoff ${esc(data.stale_cutoff || '')} · Last Activity on or before cutoff qualifies. Last Modified is ignored.</p>
+    <p style="font-size:11px;color:var(--muted);margin:0;">Stages: ${esc((filters.stages || []).join(', '))} · States: ${esc((filters.states || []).join('/'))} · Owners: ${esc((filters.owners || []).length ? (filters.owners || []).join(', ') : 'all')} · Excluded: ${esc((filters.exclude_owners || []).length ? (filters.exclude_owners || []).join(', ') : 'none')}</p>
+    ${voice.length ? `<div style="margin-top:6px;">${voice.map(v => `<span class="tag ok">${esc(v)}</span>`).join(' ')}</div>` : ''}
+    ${warnings.length ? `<ul style="margin:8px 0 0;padding-left:18px;font-size:11px;color:var(--muted);">${warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
+  }
+  const repsEl = document.getElementById('staleReps');
+  if (repsEl) {
+    const reps = data.per_rep || [];
+    repsEl.innerHTML = reps.length ? `<div class="table-wrap"><table>
+      <thead><tr><th style="text-align:left;">Rep</th><th style="text-align:left;">Stale</th><th style="text-align:left;">Blank</th><th style="text-align:left;">Total</th><th style="text-align:left;">Oldest activity</th><th style="text-align:left;">Roster</th><th style="text-align:left;">Export</th></tr></thead>
+      <tbody>${reps.map(r => `<tr>
+        <td>${esc(r.owner || '')}</td><td>${esc(String(r.stale_count || 0))}</td><td>${esc(String(r.blank_count || 0))}</td>
+        <td>${esc(String(r.total || 0))}</td><td>${esc(r.oldest_last_activity || 'blank')}</td>
+        <td><button type="button" class="btn btn-sm btn-ghost stale-roster" data-mode="only" data-owner="${esc(r.owner || '')}">Only</button> <button type="button" class="btn btn-sm btn-ghost stale-roster" data-mode="exclude" data-owner="${esc(r.owner || '')}">Exclude</button></td>
+        <td><button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="xlsx" data-rep="${esc(r.owner || '')}">.xlsx</button> <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="pdf" data-rep="${esc(r.owner || '')}">PDF</button></td>
+      </tr>`).join('')}</tbody>
+    </table></div>` : '<p class="empty-state">No rep rows for these filters.</p>';
+  }
+  const rowsEl = document.getElementById('staleRows');
+  if (rowsEl) rowsEl.innerHTML = `<div style="font-size:12px;font-weight:600;margin:4px 0 6px;">Stale opportunities — owner, then oldest Last Activity</div>` + staleRowTable(data.rows || [], 'No stale opportunities.', 'Either the filters exclude them or Last Activity is inside the threshold.');
+  const blankEl = document.getElementById('staleBlank');
+  if (blankEl) blankEl.innerHTML = `<div style="font-size:12px;font-weight:600;margin:4px 0 6px;">Blank Last Activity — second pass, kept separate</div>` + staleRowTable(data.blank_activity || [], 'No blank-activity rows.', 'Rows with a blank Last Activity appear here, never mixed into the stale list.');
+  const repSel = document.getElementById('staleExportRep');
+  if (repSel) {
+    repSel.innerHTML = '<option value="">All reps</option>' + (data.per_rep || []).map(r => `<option value="${esc(r.owner || '')}">${esc(r.owner || '')}</option>`).join('');
+  }
+}
+async function generateStaleReport(utterance) {
+  if (requirePaywall()) return;
+  const csv = staleValue('staleCsv');
+  if (!csv) {
+    toast('Paste or upload a Salesforce opportunity CSV with a Last Activity column first.', true);
+    const box = document.getElementById('staleCsv');
+    if (box) box.focus();
+    return;
+  }
+  const body = { csv: csv, contacts_csv: staleValue('staleContactsCsv'), filters: staleFiltersFromForm() };
+  if (utterance !== undefined && String(utterance || '').trim()) body.utterance = String(utterance).trim();
+  staleSetTag('Generating…', '');
+  const summaryEl = document.getElementById('staleSummary');
+  if (summaryEl) summaryEl.innerHTML = '<p class="empty-state">Filtering open opportunities, measuring Last Activity, and joining primary contacts…</p>';
+  try {
+    const res = await fetch('/stale-pipeline/report', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+    const data = await readJson(res);
+    if (!res.ok) {
+      if (res.status === 402 || data.error === 'free_tier_limited') {
+        staleSetLocked(true);
+        toast(lockedMsg('Stale pipeline report'), true);
+        return;
+      }
+      staleSetTag('Needs attention', 'stall');
+      if (summaryEl) summaryEl.innerHTML = `<p class="empty-state">${esc(friendlyError(data, 'Could not generate the stale report.'))}</p>`;
+      toast(friendlyError(data, 'Could not generate the stale report.'), true);
+      return;
+    }
+    __staleReport = data;
+    renderStaleReport(data);
+    staleSetLocked(false);
+    staleSetTag('Ready', 'ok');
+    toast('Stale report ready in ' + (data.read_only ? 'read-only' : '') + ' mode. Nothing written to the CRM.', false);
+  } catch (e) {
+    staleSetTag('Needs attention', 'stall');
+    if (summaryEl) summaryEl.innerHTML = '<p class="empty-state">Network error while generating the report. Try again.</p>';
+    toast('Network error while generating the stale report.', true);
+  }
+}
+function applyStaleVoice() {
+  const cmd = staleValue('staleVoice');
+  if (!cmd) { toast('Type a Relay command like “add stage 3” or “exclude Dana Manager”.', true); return; }
+  generateStaleReport(cmd);
+}
+async function exportStale(fmt, rep) {
+  if (requirePaywall()) return;
+  if (!__staleReport) {
+    toast('Generate the stale report before exporting.', true);
+    return;
+  }
+  const chosen = rep !== undefined && rep !== null && rep !== '' ? rep : ((document.getElementById('staleExportRep') || {}).value || '');
+  const res = await fetch('/stale-pipeline/export?format=' + encodeURIComponent(fmt) + '&rep=' + encodeURIComponent(chosen));
+  if (!res.ok) {
+    const data = await readJson(res);
+    if (res.status === 402 || data.error === 'free_tier_limited') { staleSetLocked(true); toast(lockedMsg('Stale pipeline export'), true); return; }
+    toast(friendlyError(data, 'Could not export the stale report.'), true);
+    return;
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('Content-Disposition') || '';
+  const match = cd.match(/filename="([^"]+)"/);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = match ? match[1] : ('handl-stale-pipeline.' + fmt);
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Downloaded read-only ' + fmt.toUpperCase() + ' export.', false);
+}
+async function handoffStaleReport() {
+  if (requirePaywall()) return;
+  if (!__staleReport) {
+    toast('Generate the stale report before handing it to outreach.', true);
+    return;
+  }
+  const rep = (document.getElementById('staleExportRep') || {}).value || '';
+  const res = await fetch('/stale-pipeline/handoff', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ rep: rep, include_blank_activity: true })
+  });
+  const data = await readJson(res);
+  if (!res.ok) {
+    if (res.status === 402 || data.error === 'free_tier_limited') { staleSetLocked(true); toast(lockedMsg('Stale pipeline handoff'), true); return; }
+    toast(friendlyError(data, 'Could not hand off the stale list.'), true);
+    return;
+  }
+  staleSetTag('Drafts queued', 'ok');
+  toast('Drafted ' + data.drafted + ' message(s) for sign-off. Nothing was sent.', false);
+  loadSequences();
+}
+async function saveStalePreset() {
+  if (requirePaywall()) return;
+  const name = staleValue('stalePresetName');
+  if (!name) { toast('Name the preset first.', true); return; }
+  const res = await fetch('/stale-pipeline/presets', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ name: name, filters: staleFiltersFromForm() })
+  });
+  const data = await readJson(res);
+  if (!res.ok) {
+    if (res.status === 402 || data.error === 'free_tier_limited') { staleSetLocked(true); toast(lockedMsg('Saved filter presets'), true); return; }
+    toast(friendlyError(data, 'Could not save the preset.'), true);
+    return;
+  }
+  toast('Saved preset: ' + ((data.preset && data.preset.name) || name), false);
+  staleSetValue('stalePresetName', '');
+  await loadStalePresets();
+  const sel = document.getElementById('stalePreset');
+  if (sel && data.preset) sel.value = data.preset.id;
+}
+async function deleteStalePreset() {
+  if (requirePaywall()) return;
+  const sel = document.getElementById('stalePreset');
+  const preset = (__stalePresets || []).find(p => p.id === (sel ? sel.value : ''));
+  if (!preset) { toast('Pick a saved preset first.', true); return; }
+  if (preset.builtin) { toast('Built-in presets cannot be deleted.', true); return; }
+  const res = await fetch('/stale-pipeline/presets/delete', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ id: preset.id })
+  });
+  const data = await readJson(res);
+  if (!res.ok) {
+    if (res.status === 402 || data.error === 'free_tier_limited') { staleSetLocked(true); toast(lockedMsg('Saved filter presets'), true); return; }
+    toast(friendlyError(data, 'Could not delete the preset.'), true);
+    return;
+  }
+  toast('Deleted preset: ' + preset.name, false);
+  await loadStalePresets();
+}
+function stalePickOwner(owner, mode) {
+  if (!owner) return;
+  const fieldId = mode === 'exclude' ? 'staleExclude' : 'staleOwners';
+  const list = staleSplitList(staleValue(fieldId));
+  if (!list.some(name => name.toLowerCase() === owner.toLowerCase())) list.push(owner);
+  staleSetValue(fieldId, list.join(String.fromCharCode(10)));
+  staleSetTag('Roster updated', 'ok');
+  toast((mode === 'exclude' ? 'Excluded ' : 'Added to roster: ') + owner + '. Generate to apply.', false);
+}
+document.addEventListener('click', (e) => {
+  const rosterBtn = e.target.closest('.stale-roster');
+  if (rosterBtn) {
+    stalePickOwner(rosterBtn.dataset.owner || '', rosterBtn.dataset.mode || 'only');
+    return;
+  }
+  const btn = e.target.closest('.stale-export');
+  if (!btn) return;
+  exportStale(btn.dataset.format || 'xlsx', btn.dataset.rep || '');
+});
+document.addEventListener('change', (e) => {
+  if (e.target && e.target.id === 'stalePreset') applyStalePreset(e.target.value);
+});
 function exportAuditJson() {
   const rows = window.__auditLog || [];
   const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), count: rows.length, events: rows }, null, 2)], { type: 'application/json' });
@@ -2065,7 +2492,7 @@ async function askDockRelay() {
   }
   const q = document.getElementById('dockInput').value.trim();
   if (!q) return;
-  const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
+  const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q, csv: staleRelayCsv()}) });
   const data = await readJson(res);
   relayReply(res, data, document.getElementById('dockReply'), false);
 }
@@ -2559,13 +2986,22 @@ async function askHelper() {
   }
   const q = document.getElementById('helperInput').value.trim();
   if (!q) return;
-  const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
+  const res = await fetch('/helper/ask', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q, csv: staleRelayCsv()}) });
   const data = await readJson(res);
   if (isPaywalled(res, data)) {
     if (replyEl) replyEl.innerHTML = lockedEmpty('Relay');
     return;
   }
   if (replyEl) replyEl.innerHTML = `<span style="color:var(--text);">${esc(res.ok ? data.answer : friendlyError(data, 'Relay is unavailable.'))}</span>`;
+  if (res.ok && /stale|stuck/i.test(q) && staleRelayCsv()) {
+    const r2 = await fetch('/stale-pipeline/report');
+    const d2 = await readJson(r2);
+    if (r2.ok && d2.has_report) {
+      __staleReport = d2.report;
+      renderStaleReport(d2.report);
+      staleSetTag('Ready', 'ok');
+    }
+  }
 }
 async function runMiner() {
   if (requirePaywall()) return;
@@ -3028,6 +3464,7 @@ const planTag = document.getElementById('planStatusTag');
   loadMission();
   loadAgents(true);
   loadSequences();
+  loadStalePresets();
   loadAgentScope();
   loadCredits();
 }
@@ -4211,6 +4648,8 @@ loadTenants();
                         ans = "Email context matches: " + " | ".join(f"{m['subject']} (from {m['sender']})" for m in matches)
                     else:
                         ans = f"Checked local inbox ({len(msgs)} recent messages). No exact keyword match; {len(pending)} follow-up drafts are ready in the queue."
+                elif "stale" in q or "stuck" in q:
+                    ans = runtime.stale_answer(tenant, data)
                 else:
                     ans = relay_rule_answer(data.get("question", ""), runtime.synced_opps.get(tenant, []), len(pending), connected, len(plugins))
                 self._send_json(200, {"answer": ans})
@@ -4495,6 +4934,64 @@ loadTenants();
                     "mode": qmode,
                     "role": self._user_role(),
                 })
+                return
+            if self.path.split("?")[0] == "/stale-pipeline/presets":
+                st = runtime.kill_switch.check(tenant)
+                locked = runtime.kill_switch.requires_upgrade(tenant, "stale_pipeline") is not None
+                self._send_json(200, {
+                    "presets": runtime.stale.list_presets(tenant),
+                    "default_filters": default_filters(),
+                    "default_stale_days": DEFAULT_STALE_DAYS,
+                    "locked": locked,
+                    "plan_tier": st.plan_tier() if hasattr(st, "plan_tier") else st.plan,
+                    "read_only": True,
+                })
+                return
+            if self.path.split("?")[0] == "/stale-pipeline/report":
+                report = runtime.stale_reports.get(tenant)
+                self._send_json(200, {
+                    "has_report": bool(report),
+                    "report": report or None,
+                    "read_only": True,
+                })
+                return
+            if self.path.split("?")[0] == "/stale-pipeline/export":
+                if not self._require_pro("stale_pipeline_export"):
+                    return
+                report = runtime.stale_reports.get(tenant)
+                if not report:
+                    self._send_json(409, {
+                        "error": "stale_report_required",
+                        "message": "Generate a stale pipeline report before exporting.",
+                    })
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                fmt = ((qs.get("format") or ["xlsx"])[0] or "xlsx").strip().lower()
+                rep = ((qs.get("rep") or [""])[0] or "").strip()
+                if fmt not in ("xlsx", "pdf"):
+                    self._send_json(400, {"error": "invalid_format", "message": "format must be xlsx or pdf."})
+                    return
+                if rep and not any(report_rows_for_rep(report, rep)):
+                    self._send_json(404, {"error": "rep_not_found", "message": f"No stale rows for rep '{rep}'."})
+                    return
+                try:
+                    blob = report_to_xlsx(report, rep) if fmt == "xlsx" else report_to_pdf(report, rep)
+                except Exception:
+                    self._send_json(500, {"error": "export_failed", "message": "Could not build the export."})
+                    return
+                safe = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in (rep or "all"))
+                filename = f"handl-stale-pipeline-{safe}.{fmt}"
+                content_type = (
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    if fmt == "xlsx" else "application/pdf"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(blob)))
+                self.end_headers()
+                self.wfile.write(blob)
                 return
             if self.path.startswith("/delivery"):
                 get_path = self.path.split("?", 1)[0].rstrip("/")
@@ -5435,6 +5932,8 @@ loadTenants();
                         ans = "Email context matches: " + " | ".join(f"{m['subject']} (from {m['sender']})" for m in matches)
                     else:
                         ans = f"Checked local inbox ({len(msgs)} recent messages). No exact keyword match; {len(pending)} follow-up drafts are ready in the queue."
+                elif "stale" in q or "stuck" in q:
+                    ans = runtime.stale_answer(tenant, data)
                 else:
                     ans = relay_rule_answer(data.get("question", ""), runtime.synced_opps.get(tenant, []), len(pending), connected, len(plugins))
                 self._send_json(200, {"answer": ans})
@@ -5760,6 +6259,174 @@ loadTenants();
                     runtime.kill_switch.consume_credits(tenant, max(1, enqueued))
                 runtime.agents.record_run(tenant, "miner", "ok", f"mined {res.get('mined_count', 0)}")
                 self._send_json(200, {**res, "dry_run": False, "enqueued": enqueued, "sandbox": sandbox})
+                return
+
+            if self.path == "/stale-pipeline/presets":
+                if not self._require_pro("stale_pipeline_presets"):
+                    return
+                data = self._read_json()
+                try:
+                    preset = runtime.stale.save_preset(tenant, data.get("name") or "", data.get("filters") or {})
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_preset", "message": str(exc)})
+                    return
+                self._send_json(200, {"preset": preset, "presets": runtime.stale.list_presets(tenant), "read_only": True})
+                return
+
+            if self.path == "/stale-pipeline/presets/delete":
+                if not self._require_pro("stale_pipeline_presets"):
+                    return
+                data = self._read_json()
+                deleted = runtime.stale.delete_preset(tenant, data.get("id") or "")
+                if not deleted:
+                    self._send_json(404, {"error": "preset_not_found", "message": "Saved preset not found."})
+                    return
+                self._send_json(200, {"deleted": True, "presets": runtime.stale.list_presets(tenant)})
+                return
+
+            if self.path == "/stale-pipeline/report":
+                if not self._require_pro("stale_pipeline_report"):
+                    return
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_request", "message": "Invalid or oversized body."})
+                    return
+                last_report = runtime.stale_reports.get(tenant) or {}
+                preset_id = (data.get("preset_id") or "").strip()
+                base_filters: Dict[str, Any] = {}
+                preset = runtime.stale.get_preset(tenant, preset_id) if preset_id else None
+                if preset:
+                    base_filters = dict(preset.get("filters") or {})
+                elif preset_id:
+                    self._send_json(404, {"error": "preset_not_found", "message": "That saved preset was not found."})
+                    return
+                if isinstance(data.get("filters"), dict):
+                    base_filters.update(data["filters"])
+                elif not base_filters and last_report.get("filters") and data.get("utterance"):
+                    base_filters = dict(last_report.get("filters") or {})
+                utterance = (data.get("utterance") or data.get("voice_text") or "").strip()
+                voice_changes: List[str] = []
+                if utterance:
+                    base_filters, voice_changes = apply_voice_changes(utterance, base_filters)
+                csv_str = data.get("csv") or runtime.stale_csvs.get(tenant, "")
+                if not (csv_str or "").strip():
+                    self._send_json(400, {
+                        "error": "csv_required",
+                        "message": "Paste or upload a Salesforce opportunity CSV, then generate the stale report.",
+                    })
+                    return
+                contacts_csv = data.get("contacts_csv")
+                if contacts_csv is None:
+                    contacts_csv = runtime.stale_contacts.get(tenant, "")
+                contacts_csv = contacts_csv or ""
+                try:
+                    report = build_stale_report(
+                        csv_str,
+                        filters=base_filters,
+                        contacts_csv=contacts_csv,
+                        as_of=data.get("as_of") or None,
+                    )
+                except Exception:
+                    self._send_json(400, {"error": "report_failed", "message": "Could not read that CSV. Use a Salesforce opportunity export with a header row."})
+                    return
+                report["voice_changes"] = voice_changes
+                report["preset_id"] = preset_id
+                report["preset_name"] = (preset or {}).get("name", "")
+                runtime.stale_reports[tenant] = report
+                runtime.stale_csvs[tenant] = csv_str
+                runtime.stale_contacts[tenant] = contacts_csv
+                self._send_json(200, report)
+                return
+
+            if self.path == "/stale-pipeline/handoff":
+                if not self._require_pro("stale_pipeline_handoff"):
+                    return
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_request", "message": "Invalid or oversized body."})
+                    return
+                report = runtime.stale_reports.get(tenant)
+                if not report:
+                    self._send_json(409, {
+                        "error": "stale_report_required",
+                        "message": "Generate a stale pipeline report before handing it to outreach.",
+                    })
+                    return
+                rep = (data.get("rep") or "").strip()
+                stale_rows, blank_rows = report_rows_for_rep(report, rep)
+                include_blank = bool(data.get("include_blank_activity", True))
+                selected = stale_rows + (blank_rows if include_blank else [])
+                wanted_raw = data.get("opportunity_ids") or []
+                if isinstance(wanted_raw, str):
+                    wanted_raw = [x for x in wanted_raw.replace("\n", ",").split(",")]
+                wanted = {str(x).strip() for x in (wanted_raw or []) if str(x).strip()}
+                if wanted:
+                    selected = [
+                        row for row in selected
+                        if (row.get("opportunity_id") in wanted)
+                        or any(oid in wanted for oid in (row.get("merged_opportunity_ids") or []))
+                    ]
+                sequence_id = (data.get("sequence_id") or "").strip()
+                sequence = runtime.sequences.get_sequence(tenant, sequence_id) if sequence_id else None
+                if sequence_id and not sequence:
+                    self._send_json(404, {"error": "sequence_not_found", "message": "That outreach sequence was not found."})
+                    return
+                language = data.get("language") or "en"
+                sandbox = runtime.sandbox_on(tenant)
+                drafted: List[Dict[str, Any]] = []
+                enrollments: List[Dict[str, Any]] = []
+                for row in selected:
+                    opp_id = (row.get("opportunity_id") or "").strip()
+                    if not opp_id:
+                        continue
+                    contact_name = row.get("contact_name") or row.get("name") or "there"
+                    draft = runtime.generate_draft(tenant, "followup_touch", {"customer_name": contact_name}, language=language)
+                    item = runtime.queue.enqueue(
+                        tenant,
+                        opp_id,
+                        "stale_pipeline_followup",
+                        draft,
+                        to_email=row.get("contact_email") or "",
+                        sandbox=sandbox,
+                        owner_email=row.get("owner_email") or "",
+                    )
+                    drafted.append({
+                        "queue_item_id": item.id,
+                        "opportunity_id": opp_id,
+                        "owner": row.get("owner", ""),
+                        "contact": contact_name,
+                        "status": item.status,
+                        "to_email": row.get("contact_email") or "",
+                    })
+                    runtime.agents.log_action(tenant, "closer", "STALE_DRAFT_QUEUED", opp_id)
+                    if sequence:
+                        try:
+                            enrollments.append(runtime.sequences.enroll(
+                                tenant,
+                                sequence_id,
+                                opp_id,
+                                contact_email=row.get("contact_email") or "",
+                                trigger="stale_pipeline",
+                                sandbox=sandbox,
+                            ))
+                        except (KeyError, ValueError):
+                            continue
+                if drafted:
+                    runtime.agents.record_run(tenant, "closer", "ok", f"stale drafts {len(drafted)} (draft-only)")
+                self._send_json(200, {
+                    "drafted": len(drafted),
+                    "sent": 0,
+                    "auto_send": False,
+                    "draft_only": True,
+                    "read_only_crm": True,
+                    "sandbox": sandbox,
+                    "queue_items": drafted,
+                    "enrollments": enrollments,
+                    "sequence_id": sequence_id,
+                    "message": "Drafts only. Nothing was sent; review each draft in the Sign-Off Queue.",
+                })
                 return
 
             if self.path == "/triage/csv":
