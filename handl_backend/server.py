@@ -93,7 +93,7 @@ from movement import (
     build_movement,
 )
 
-HANDL_VERSION = "1.26.0"
+HANDL_VERSION = "1.27.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
