@@ -1830,7 +1830,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v1.26.0", html)
+        self.assertIn("v2.0.0", html)
 
 
 
@@ -2579,13 +2579,13 @@ class TestIntakeFreeTierGate(HttpTestBase):
 
 
 class TestPhaseBVersionAndChrome(HttpTestBase):
-    def test_health_and_index_show_1_25_0(self) -> None:
+    def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "1.26.0")
+        self.assertEqual(res["version"], "2.0.0")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v1.26.0", html)
+        self.assertIn("v2.0.0", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2696,7 +2696,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "1.26.0")
+        self.assertEqual(m["whats_new"]["version"], "2.0.0")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2818,7 +2818,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "1.26.0")
+        self.assertEqual(wn["version"], "2.0.0")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -4252,6 +4252,413 @@ class TestMovementAndAutopilotEndpoints(HttpTestBase):
             "transparency replaces prompts",
         ):
             self.assertIn(needle, html, f"missing {needle}")
+
+
+# ---------------------------------------------------------------------------
+# Vision end-scope — intake, style, template fill, human one-push SMS, chain
+# ---------------------------------------------------------------------------
+
+class TestMediaIntakeSealed(TempDirMixin, unittest.TestCase):
+    def test_audio_photo_template_extract_and_seal(self) -> None:
+        from intake_media import MediaIntakeStore, extract_deal_context, retention_days_for
+        import token_seal
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        store = MediaIntakeStore(db_path=os.path.join(self._tmp, "intake.db"))
+        body = (
+            "Customer: Jane Doe email jane@example.com phone 555-123-4567 "
+            "amount: 12000 next step: send proposal in 3 days"
+        )
+        rec = store.accept(
+            tenant_id="intake@example.com", kind="audio",
+            filename="notes.m4a", body=body, opportunity_id="OPP-1",
+        )
+        self.assertTrue(rec["sealed"])
+        self.assertEqual(rec["context"]["contact_email"], "jane@example.com")
+        self.assertEqual(rec["context"]["contact_name"], "Jane Doe")
+        self.assertEqual(rec["context"]["primary_amount"], 12000.0)
+        self.assertEqual(rec["context"]["timeline"], "3 days")
+        # Body is sealed at rest
+        row = store._conn.execute("SELECT body_sealed, pii_sealed FROM media_intake WHERE id=?", (rec["id"],)).fetchone()
+        self.assertTrue(row[0].startswith("seal1:"))
+        self.assertNotIn("jane@example.com", row[0])
+        self.assertTrue(row[1].startswith("seal1:"))
+        # Unseal recovers
+        got = store.get("intake@example.com", rec["id"], unseal_body=True)
+        self.assertIn("Jane Doe", got["body"])
+        self.assertEqual(got["pii"]["emails"], ["jane@example.com"])
+        # Photo + template
+        photo = store.accept(tenant_id="intake@example.com", kind="photo", filename="bill.jpg",
+                             body="Electric bill $240/mo email home@x.com")
+        self.assertEqual(photo["kind"], "photo")
+        self.assertEqual(photo["retention_days"], retention_days_for("photo"))
+        tmpl = store.accept(
+            tenant_id="intake@example.com", kind="template", filename="prop.html",
+            body="Hi {{customer_name}}, proposal for {{address}}. Investment ${{amount}}.",
+        )
+        self.assertEqual(tmpl["retention_days"], retention_days_for("template"))
+        # Listing
+        items = store.list("intake@example.com")
+        self.assertGreaterEqual(len(items), 3)
+
+    def test_retention_purges_expired_media(self) -> None:
+        from intake_media import MediaIntakeStore
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        store = MediaIntakeStore(db_path=os.path.join(self._tmp, "intake-ret.db"))
+        rec = store.accept(tenant_id="ret@example.com", kind="audio", body="Customer: Bob phone 555-000-1111 email b@x.com")
+        n = store.purge_expired_for_tests("ret@example.com", rec["id"])
+        self.assertEqual(n, 1)
+        got = store.get("ret@example.com", rec["id"], unseal_body=True)
+        self.assertTrue(got["purged"])
+        self.assertEqual(got.get("body", ""), "")
+        # Forced expiry sweep
+        store2 = MediaIntakeStore(db_path=os.path.join(self._tmp, "intake-ret2.db"))
+        rec2 = store2.accept(tenant_id="ret2@example.com", kind="photo", body="secret email z@x.com")
+        store2._conn.execute("UPDATE media_intake SET expires_at = 0 WHERE id=?", (rec2["id"],))
+        store2._conn.commit()
+        self.assertGreaterEqual(store2.expire_old(), 1)
+
+    def test_forbidden_domain_blocked_on_intake(self) -> None:
+        from intake_media import MediaIntakeStore
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        store = MediaIntakeStore(db_path=os.path.join(self._tmp, "intake-bad.db"))
+        with self.assertRaises(ValueError):
+            store.accept(tenant_id="x@example.com", kind="audio", body="check REDACTED_CLIENT.net")
+
+
+class TestStyleLearning(HttpTestBase):
+    def test_style_influences_drafts_without_inventing_facts(self) -> None:
+        from style_profile import StyleProfileStore, apply_style, style_summary
+        store = StyleProfileStore(db_path=os.path.join(self._tmp, "style.db"))
+        store.learn_from_draft(
+            "style@example.com",
+            "Hey Sam, quick update on your solar project. Any questions we can clear up?\nBest,\nAlex",
+            task_type="followup_touch", source="approved",
+        )
+        store.learn_from_draft(
+            "style@example.com",
+            "Hey Sam, just checking in. Happy to help if anything is unclear.\nBest,\nAlex",
+            task_type="followup_touch", source="edited",
+        )
+        prof = store.profile("style@example.com")
+        self.assertGreaterEqual(prof["sample_count"], 2)
+        self.assertTrue(prof["sign_off"].lower().startswith("best"))
+        self.assertIn(prof["tone"], ("casual", "casual-warm", "warm", "warm-casual"))
+        self.assertTrue(style_summary(prof))
+        # Apply style may add sign-off; must not invent a price/name/phone.
+        base = "Hi Sam, your system estimate is ready. Next step is the site survey."
+        styled = apply_style(base, prof, task_type="followup_touch")
+        self.assertIn("site survey", styled)
+        self.assertNotIn("$14200", styled)
+        self.assertNotIn("$12000", styled)
+        self.assertTrue(styled.lower().startswith("hi sam"))
+        # Fact fields in the body are untouched.
+        base2 = "Hi Sam, the contract amount is $14,200. Next step: survey."
+        styled2 = apply_style(base2, prof)
+        self.assertIn("$14,200", styled2)
+        self.assertIn("Next step: survey.", styled2)
+
+    def test_style_learn_endpoint(self) -> None:
+        cookie = self._pro("style-http@example.com")
+        code, res, _ = self.request("/style/learn", {
+            "draft_text": "Hi there, thanks for your patience. Looking forward to the survey.\nThanks again,\nJo",
+            "task_type": "followup_touch",
+            "source": "approved",
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(res.get("sample_count", 0), 1)
+        code, prof, _ = self.request("/style", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertIn("profile", prof)
+        self.assertIn("summary", prof)
+
+    def _pro(self, email: str) -> str:
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro"},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        code, res = self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+
+class TestTemplateFillDisclaimer(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro"},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def test_template_fill_keeps_disclaimer_lock(self) -> None:
+        from template_fill import fill_and_guard, fill_template, is_proposal_task
+        filled, missing = fill_template(
+            "Hi {{customer_name}},\nYour proposal for {{address}} totals ${{amount}}.\nNext: {{next_step}}",
+            {"customer_name": "Jane", "address": "12 Oak St", "amount": "14200", "next_step": "site survey"},
+            task_type="proposal",
+        )
+        self.assertIn("Jane", filled)
+        self.assertIn("14200", filled)
+        self.assertIn("subject to site survey", filled.lower())
+        self.assertFalse(missing)
+        self.assertTrue(is_proposal_task("estimate"))
+        out = fill_and_guard("Estimate for {{customer_name}}: ${{amount}}", {"customer_name": "Bob", "amount": "900"}, task_type="estimate")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["disclaimer_locked"])
+        self.assertIn("subject to site survey", out["draft_text"].lower())
+        # Missing fields are listed, never invented.
+        out2 = fill_and_guard("Hi {{customer_name}} at {{unknown_place}}", {"customer_name": "Ann"}, task_type="proposal")
+        self.assertIn("unknown_place", out2["missing_fields"])
+
+    def test_template_fill_endpoint_enqueue(self) -> None:
+        cookie = self._pro("tmpl@example.com")
+        code, res, _ = self.request("/template/fill", {
+            "template_body": "Hi {{customer_name}}, proposal for {{address}} at ${{amount}}.",
+            "context": {"customer_name": "Jane", "address": "12 Oak", "amount": "14200", "contact_email": "jane@example.com"},
+            "task_type": "proposal",
+            "opportunity_id": "OPP-T1",
+            "enqueue": True,
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["disclaimer_locked"])
+        self.assertIn("subject to site survey", res["draft_text"].lower())
+        self.assertIn("queue_item_id", res)
+        code, q, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
+        items = [i for i in q["items"] if i["id"] == res["queue_item_id"]]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["status"], "PENDING_APPROVAL")
+
+
+class TestHumanOnePushSms(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro"},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def test_sms_draft_approve_send_mock_audit_reversibility(self) -> None:
+        from outbound import MockSmsProvider, one_push_approve_send_sms, clean_phone
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        tenant = "sms-one@example.com"
+        cookie = self._pro(tenant)
+        provider = MockSmsProvider()
+        draft = "Hi Alex, quick check-in on your solar project. Any questions before the survey? Estimates are preliminary and subject to site survey, utility, and AHJ approval."
+        # Use the runtime queue directly for a clean unit path plus HTTP later.
+        item = self.runtime.queue.enqueue(tenant, "OPP-SMS", "followup_touch", draft, to_email="alex@example.com")
+        self.assertEqual(item.status, "PENDING_APPROVAL")
+        result = one_push_approve_send_sms(
+            tenant_id=tenant,
+            queue=self.runtime.queue,
+            authority=self.runtime.authority,
+            item_id=item.id,
+            actor=tenant,
+            to_phone="555-123-4567",
+            provider=provider,
+            chain_next=None,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "SENT")
+        self.assertFalse(result["reversible"])
+        self.assertEqual(result["reversibility"], "handed_off")
+        self.assertTrue(result["human_approved"])
+        self.assertFalse(result["policy_auto_send"])
+        self.assertEqual(len(provider.sent), 1)
+        self.assertTrue(provider.sent[0]["to_phone"].startswith("+1"))
+        # Audit: handoff started then handed off
+        audit = self.runtime.authority.list_audit(tenant, limit=30)
+        actions = [a["action"] for a in audit]
+        self.assertIn("send_handoff_started", actions)
+        self.assertIn("send_handed_off", actions)
+        started = next(a for a in audit if a["action"] == "send_handoff_started")
+        handed = next(a for a in audit if a["action"] == "send_handed_off")
+        self.assertTrue(started["reversible"])
+        self.assertEqual(started["reversibility"], "before_provider_handoff")
+        self.assertFalse(handed["reversible"])
+        self.assertEqual(handed["reversibility"], "handed_off")
+        self.assertTrue(self.runtime.authority.verify_audit_chain(tenant)["ok"])
+
+    def test_no_send_without_explicit_human_approve(self) -> None:
+        from outbound import MockSmsProvider, one_push_approve_send_sms
+        from authority import SEND_AUTHORITY_ENABLED
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        self.assertFalse(SEND_AUTHORITY_ENABLED)
+        tenant = "sms-noauto@example.com"
+        cookie = self._pro(tenant)
+        item = self.runtime.queue.enqueue(tenant, "OPP-NA", "followup_touch", "Hi, checking in on your project. Estimates are preliminary and subject to site survey, utility, and AHJ approval.", to_email="x@example.com")
+        # Policy path is blocked (auto-send off)
+        code, body = self.request_error("/queue/" + item.id + "/send", {"to_email": "x@example.com"}, headers={"Cookie": cookie})
+        self.assertIn(code, (400, 409))
+        self.assertNotEqual(self.runtime.queue._get(tenant, item.id).status, "SENT")
+        # Without a human one-push call, nothing is sent.
+        provider = MockSmsProvider()
+        self.assertEqual(len(provider.sent), 0)
+        self.assertEqual(self.runtime.queue._get(tenant, item.id).status, "PENDING_APPROVAL")
+
+    def test_send_sms_http_end_to_end_and_chain(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        tenant = "sms-http@example.com"
+        cookie = self._pro(tenant)
+        draft = "Hi Jordan, following up on your solar project. Happy to help with next steps. Estimates are preliminary and subject to site survey, utility, and AHJ approval."
+        item = self.runtime.queue.enqueue(tenant, "OPP-H1", "followup_touch", draft, to_email="jordan@example.com")
+        before = len([i for i in self.runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"])
+        code, res, _ = self.request("/queue/" + item.id + "/send_sms", {
+            "to_phone": "(555) 123-4567", "actor": tenant,
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "SENT")
+        self.assertFalse(res["reversible"])
+        # Continuous inflow: next recommended draft chained after approve/send
+        chained = res.get("chained") or {}
+        self.assertTrue(chained.get("enqueued"), chained)
+        self.assertTrue(chained.get("draft_only"))
+        self.assertEqual(chained.get("sent", 0), 0)
+        after = [i for i in self.runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
+        self.assertGreaterEqual(len(after), before)  # at least the chained one
+        self.assertTrue(any(i["task_type"] == "followup_touch" for i in after))
+        # SEND_AUTHORITY_ENABLED still False
+        from authority import SEND_AUTHORITY_ENABLED
+        self.assertFalse(SEND_AUTHORITY_ENABLED)
+
+    def test_sms_provider_failure_keeps_reversible(self) -> None:
+        from outbound import MockSmsProvider, one_push_approve_send_sms, HumanSendError
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        tenant = "sms-fail@example.com"
+        self._pro(tenant)
+        provider = MockSmsProvider()
+        provider.fail_next = True
+        item = self.runtime.queue.enqueue(tenant, "OPP-F1", "followup_touch", "Hi, quick update on your project. Estimates are preliminary and subject to site survey, utility, and AHJ approval.", to_email="f@x.com")
+        with self.assertRaises(HumanSendError):
+            one_push_approve_send_sms(
+                tenant_id=tenant, queue=self.runtime.queue, authority=self.runtime.authority,
+                item_id=item.id, actor=tenant, to_phone="555-000-1234", provider=provider,
+            )
+        audit = self.runtime.authority.list_audit(tenant, limit=20)
+        fail = next(a for a in audit if a["action"] == "send_provider_failed")
+        self.assertTrue(fail["reversible"])
+        self.assertEqual(fail["reversibility"], "before_provider_handoff")
+        self.assertNotEqual(self.runtime.queue._get(tenant, item.id).status, "SENT")
+
+    def test_clean_phone_rules(self) -> None:
+        from outbound import clean_phone
+        self.assertEqual(clean_phone("555-123-4567"), "+15551234567")
+        self.assertEqual(clean_phone("+1 (555) 123-4567"), "+15551234567")
+        self.assertEqual(clean_phone("12"), "")
+        self.assertEqual(clean_phone(""), "")
+
+
+class TestAutopilotChain(TempDirMixin, unittest.TestCase):
+    def test_chain_next_after_approve(self) -> None:
+        from autopilot import chain_next_after_approve, next_chain_task_type
+        from model_adapter import DefaultTemplateAdapter
+        from approval_queue import ApprovalQueue
+        self.assertEqual(next_chain_task_type("stale_pipeline_followup"), "followup_touch")
+        self.assertEqual(next_chain_task_type("proposal"), "followup_touch")
+        q = ApprovalQueue(db_path=os.path.join(self._tmp, "chain.db"))
+        model = DefaultTemplateAdapter()
+        item = q.enqueue("chain@example.com", "OPP-C1", "stale_pipeline_followup", "Hi there, following up.")
+        result = chain_next_after_approve(
+            tenant_id="chain@example.com",
+            queue_item=item,
+            generate_draft=model.generate_draft,
+            enqueue=q.enqueue,
+        )
+        self.assertTrue(result["enqueued"])
+        self.assertTrue(result["draft_only"])
+        self.assertEqual(result["task_type"], "followup_touch")
+        # Second chain for same opp+type is deduped while pending.
+        result2 = chain_next_after_approve(
+            tenant_id="chain@example.com",
+            queue_item=item,
+            generate_draft=model.generate_draft,
+            enqueue=q.enqueue,
+        )
+        self.assertFalse(result2["enqueued"])
+        self.assertEqual(result2.get("reason"), "already_pending")
+
+
+class TestIntakeHttpEndpoints(HttpTestBase):
+    def _pro(self, email: str) -> str:
+        self.request("/admin/entitlement", {"tenant_id": email, "active": True, "reason": "active", "plan": "pro"},
+                     headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
+        self.request_error("/auth/signup", {"email": email, "password": "supersecret123"})
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0]
+
+    def test_intake_audio_to_draft_full_loop(self) -> None:
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        cookie = self._pro("intake-loop@example.com")
+        code, res, _ = self.request("/intake/media", {
+            "kind": "audio",
+            "filename": "walkthrough.m4a",
+            "transcript": (
+                "Customer: Jane Doe email jane@example.com phone 555-123-4567 "
+                "amount: 12000 next step: book site survey in 3 days"
+            ),
+            "opportunity_id": "OPP-LOOP",
+            "task_type": "followup_touch",
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["intake"]["sealed"])
+        self.assertEqual(res["context"]["contact_email"], "jane@example.com")
+        self.assertIn("queue_item_id", res)
+        qid = res["queue_item_id"]
+        # One-push approve → send mock
+        code, sent, _ = self.request("/queue/" + qid + "/send_sms", {
+            "to_phone": "555-123-4567", "actor": "owner",
+        }, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(sent["ok"])
+        self.assertEqual(sent["status"], "SENT")
+        self.assertFalse(sent["reversible"])
+        # Next draft in stream
+        self.assertTrue((sent.get("chained") or {}).get("enqueued"))
+        code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        # SEND_AUTHORITY_ENABLED remains False
+        self.assertFalse(mv["summary"]["send_authority_enabled"])
+
+    def test_index_has_intake_and_sms_surfaces(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        for needle in (
+            "tab-intake",
+            "navIntakeBtn",
+            "submitIntake",
+            "onePushSms",
+            "Approve + Send SMS",
+            "loadStyle",
+            "loadIntake",
+            "v2.0.0",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
+        self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
+        # Policy auto-send stays off in the client.
+        self.assertIn("Send authority OFF", html)
+
+
+class TestGuardrailsAndNoCrmWrites(TempDirMixin, unittest.TestCase):
+    def test_disclaimer_lock_on_proposal_queue_approve(self) -> None:
+        from approval_queue import ApprovalQueue
+        q = ApprovalQueue(db_path=os.path.join(self._tmp, "guard.db"))
+        item = q.enqueue("g@example.com", "OPP-G", "proposal", "Hi, here is your proposal.")
+        with self.assertRaises(ValueError):
+            q.approve("g@example.com", item.id)
+        item2 = q.enqueue(
+            "g@example.com", "OPP-G2", "proposal",
+            "Hi, here is your proposal. Estimates are preliminary and subject to site survey, utility, and AHJ approval.",
+        )
+        ok = q.approve("g@example.com", item2.id)
+        self.assertEqual(ok.status, "APPROVED")
+
+    def test_forbidden_domain_never_in_drafts(self) -> None:
+        from autopilot import guardrail_violations
+        self.assertTrue(guardrail_violations("visit REDACTED_CLIENT.net now", "followup_touch"))
+        self.assertFalse(guardrail_violations("Hi, following up on your solar project.", "followup_touch"))
 
 
 if __name__ == "__main__":

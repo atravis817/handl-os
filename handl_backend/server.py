@@ -92,8 +92,32 @@ from movement import (
     AUTH_NEEDS_YOU as MOVEMENT_NEEDS_YOU,
     build_movement,
 )
+from intake_media import (
+    MediaIntakeStore,
+    context_to_draft_fields,
+    extract_deal_context,
+    retention_days_for,
+    KIND_AUDIO,
+    KIND_PHOTO,
+    KIND_TEMPLATE,
+)
+from style_profile import StyleProfileStore, apply_style, style_summary
+from template_fill import (
+    builtin_proposal,
+    fill_and_guard,
+    fill_template,
+    is_proposal_task,
+)
+from outbound import (
+    HumanSendError,
+    MockSmsProvider,
+    MOCK_SMS,
+    clean_phone,
+    draft_sms,
+    one_push_approve_send_sms,
+)
 
-HANDL_VERSION = "1.27.0"
+HANDL_VERSION = "2.0.0"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -269,6 +293,12 @@ class HandlRuntime:
         # Authority layer (Step 1): scopes/caps/policy/audit. Send authority remains OFF.
         from authority import AuthorityStore
         self.authority = AuthorityStore(db_path=db_path)
+        # Vision end-scope: sealed media intake + per-tenant style learning.
+        if self.config.session_secret and not os.environ.get("HANDL_TOKEN_KEY") and not os.environ.get("HANDL_SESSION_SECRET"):
+            os.environ["HANDL_SESSION_SECRET"] = self.config.session_secret
+        self.media_intake = MediaIntakeStore(db_path=db_path)
+        self.style_profiles = StyleProfileStore(db_path=db_path)
+        self.sms_provider = MOCK_SMS
         self.intake_agent = VirtualIntakeAgent(queue=self.queue, agents=self.agents)
         self.integrations = IntegrationManager()
         self.adoption = AdoptionCoach(store=self.kill_switch)
@@ -723,6 +753,7 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" data-tab="pipeline" onclick="showTab('pipeline', this)">📊 Pipeline & Stages</button>
     <button class="nav-btn" data-tab="miner" onclick="showTab('miner', this)">⛏️ Opportunity Miner</button>
     <button class="nav-btn" data-tab="voice" onclick="showTab('voice', this)">🎙️ Voice Coaching</button>
+    <button class="nav-btn" id="navIntakeBtn" data-tab="intake" onclick="showTab('intake', this)">📥 Intake · Style</button>
     <button class="nav-btn" data-tab="plugins" id="navPluginsBtn" onclick="showTab('plugins', this)">🔌 Tech Stack & Vault</button>
     <button class="nav-btn" data-tab="audit" onclick="showTab('audit', this)">📜 Audit & Autonomy Log</button>
     <button class="nav-btn" data-tab="account" onclick="showTab('account', this)">👤 Account & Billing</button>
@@ -1014,6 +1045,35 @@ def create_handler(runtime: HandlRuntime):
     <div class="card">
       <div class="card-head"><h2>Pending &amp; Approved Drafts</h2><span style="font-size:11px;color:var(--muted);">Agent-autonomous · Disclaimer Lock ON</span></div>
       <div id="queueBox"></div>
+    </div>
+  </div>
+
+  <div id="tab-intake" class="hidden">
+    <div class="top">
+      <div><h1>Intake · Style</h1><p>Audio notes, site photos, and proposal templates. PII sealed at rest. Style learned from your approvals.</p></div>
+    </div>
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-head"><h2>Upload deal context</h2><span style="font-size:11px;color:var(--muted);">audio · photo · template</span></div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <select id="intakeKind" class="field">
+          <option value="audio">Audio note (transcript)</option>
+          <option value="photo">Photo (OCR text)</option>
+          <option value="template">Proposal template</option>
+        </select>
+        <input id="intakeFilename" class="field" placeholder="filename (e.g. site-bill.jpg)" />
+        <textarea id="intakeText" class="field" rows="5" placeholder="Paste transcript, OCR text, or template body. Use double-brace placeholders in templates."></textarea>
+        <input id="intakeOpp" class="field" placeholder="Opportunity ID (optional)" />
+        <button class="btn btn-green" id="intakeSubmitBtn" onclick="submitIntake()">Submit intake to draft</button>
+      </div>
+      <div id="intakeResult" style="margin-top:12px;font-size:12px;color:var(--muted);"></div>
+    </div>
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-head"><h2>Style profile</h2><button class="btn btn-sm btn-ghost" onclick="loadStyle()">Refresh</button></div>
+      <div id="styleProfile"><p class="empty-state">Approve a draft and Handl learns how you speak.</p></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Recent sealed intake</h2><button class="btn btn-sm btn-ghost" onclick="loadIntake()">Refresh</button></div>
+      <div id="intakeList"><p class="empty-state">No intake yet.</p></div>
     </div>
   </div>
 
@@ -2663,6 +2723,7 @@ async function loadQueue() {
       <textarea id="draftEdit-${esc(i.id)}" class="hidden" style="height:100px;">${esc(i.draft_text)}</textarea>
       ${i.status==='PENDING_APPROVAL' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button>
+          <button class="btn btn-sm btn-green" onclick="onePushSms('${esc(i.id)}')">Approve + Send SMS</button>
           <button class="btn btn-sm btn-ghost" onclick="startEditDraft('${esc(i.id)}')">Edit before approve</button>
           <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button>
           <button class="btn btn-sm hidden" id="saveEdit-${esc(i.id)}" onclick="saveDraftEdit('${esc(i.id)}')">Save edit</button>
@@ -2712,6 +2773,87 @@ async function sendDraft(id, toEmail) {
   if (!res.ok) { toast(friendlyError(d, 'Send failed.'), true); return; }
   toast('Sent to ' + maskEmail(d.to_email || to) + '.', false);
   loadQueue();
+}
+
+async function onePushSms(id) {
+  if (requirePaywall()) return;
+  const to = (prompt('Destination phone for one-push SMS:') || '').trim();
+  if (!to) return;
+  const res = await fetch('/queue/' + encodeURIComponent(id) + '/send_sms', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({to_phone: to, actor: 'human-one-push'}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'SMS send failed.'), true); return; }
+  toast('SMS handed off (not reversible after provider).', false);
+  loadQueue();
+  loadMovement();
+}
+
+async function submitIntake() {
+  if (requirePaywall()) return;
+  const kind = document.getElementById('intakeKind').value;
+  const filename = document.getElementById('intakeFilename').value;
+  const text = document.getElementById('intakeText').value;
+  const opp = document.getElementById('intakeOpp').value;
+  const btn = document.getElementById('intakeSubmitBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Working...'; }
+  const res = await fetch('/intake/media', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({kind: kind, filename: filename, text: text, opportunity_id: opp}),
+  });
+  const d = await readJson(res);
+  if (btn) { btn.disabled = false; btn.textContent = 'Submit intake to draft'; }
+  const box = document.getElementById('intakeResult');
+  if (!res.ok) {
+    if (box) box.textContent = friendlyError(d, 'Intake failed.');
+    toast(friendlyError(d, 'Intake failed.'), true);
+    return;
+  }
+  const ctx = d.context || {};
+  const qid = d.queue_item_id || (d.intake && d.intake.queue_item_id) || '';
+  if (box) {
+    box.textContent = 'Sealed intake ' + (d.intake && d.intake.id) + ' · extracted ' +
+      (ctx.contact_email || ctx.contact_name || ctx.phone || 'context') +
+      (qid ? ' · draft ' + qid + ' queued for your one-push approve.' : ' · no auto draft (need opportunity or contact).');
+  }
+  toast('Intake stored sealed. Review the draft in Sign-Off Queue.', false);
+  loadIntake();
+  loadQueue();
+  loadMovement();
+}
+
+async function loadIntake() {
+  const res = await fetch('/intake/media');
+  const d = await readJson(res);
+  const box = document.getElementById('intakeList');
+  if (!box) return;
+  const items = (res.ok && d.items) || [];
+  box.innerHTML = items.length ? items.map(i => {
+    const c = i.context || {};
+    return '<div class="row"><div><strong>' + esc(i.kind) + '</strong> · ' + esc(i.filename || '(unnamed)') +
+      '<div style="font-size:11px;color:var(--muted);">' + esc(i.opportunity_id || '') + ' · ' + esc(String(c.contact_email || c.contact_name || '')) +
+      ' · expires ' + esc(String(i.expires_at || '').slice(0, 10)) + '</div></div></div>';
+  }).join('') : '<p class="empty-state">No intake yet.</p>';
+}
+
+async function loadStyle() {
+  const res = await fetch('/style');
+  const d = await readJson(res);
+  const box = document.getElementById('styleProfile');
+  if (!box) return;
+  if (!res.ok) { box.textContent = friendlyError(d, 'Could not load style.'); return; }
+  const p = d.profile || {};
+  box.innerHTML = '<div style="font-size:12px;line-height:1.6;">' +
+    '<div><strong>Summary:</strong> ' + esc(d.summary || '') + '</div>' +
+    '<div><strong>Tone:</strong> ' + esc(p.tone || 'neutral') + '</div>' +
+    '<div><strong>Sign-off:</strong> ' + esc(p.sign_off || '(none yet)') + '</div>' +
+    '<div><strong>Timelines:</strong> ' + esc((p.timelines || []).join(', ') || '(none)') + '</div>' +
+    '<div><strong>Phrases:</strong> ' + esc((p.common_phrases || []).slice(0, 4).join(' · ') || '(none)') + '</div>' +
+    '<div style="color:var(--muted);margin-top:6px;">Style shapes tone only. Facts always come from deal data + intake.</div>' +
+    '</div>';
 }
 async function act(id, action) {
   if (requirePaywall()) return;
@@ -4378,22 +4520,49 @@ refreshSessionState().then(() => {
                     return d
             return None
 
+        def _after_human_approve(self, tenant: str, item: Any) -> Dict[str, Any]:
+            """Style learning + continuous next-draft chain after a human approve."""
+            style_applied = False
+            chained = None
+            try:
+                text = getattr(item, "draft_text", "") or (item.get("draft_text") if isinstance(item, dict) else "") or ""
+                tt = getattr(item, "task_type", "") or (item.get("task_type") if isinstance(item, dict) else "") or ""
+                if text:
+                    runtime.style_profiles.learn_from_draft(tenant, text, task_type=tt, source="approved")
+                    style_applied = True
+            except Exception:
+                style_applied = False
+            try:
+                from autopilot import chain_next_after_approve
+
+                chained = chain_next_after_approve(
+                    tenant_id=tenant,
+                    queue_item=item,
+                    generate_draft=lambda tt, ctx, lang="en": runtime.generate_draft(tenant, tt, ctx, lang),
+                    enqueue=runtime.queue.enqueue,
+                    language="en",
+                    sandbox=runtime.sandbox_on(tenant),
+                )
+            except Exception:
+                chained = None
+            return {"style_learned": style_applied, "chained": chained}
+
         def _whats_new(self) -> Dict[str, Any]:
             """What's New blurb for this build, listing enabled staged-rollout flags."""
             return {
                 "version": HANDL_VERSION,
-                "released": "Phase C — delivery handoff, second chance, virtual intake, Prep me",
+                "released": "v2.0.0 — vision end-scope: sealed intake, style learning, template fill, human one-push SMS",
                 "items": [
+                    {"id": "media_intake", "title": "Voice · photo · template intake", "detail": "Audio notes, site/bill photos, and proposal templates land as sealed PII intake → structured deal context → drafts."},
+                    {"id": "style_learning", "title": "Style learning", "detail": "Learns tone, sign-off, phrases, and timelines from your approved/edited drafts. Never invents facts."},
+                    {"id": "template_fill", "title": "Template fill", "detail": "Fill uploaded proposal/estimate templates from deal context. Disclaimer lock preserved."},
+                    {"id": "human_one_push_sms", "title": "Human one-push SMS", "detail": "Draft SMS, one-push approve → mock send. Audited, rate-limited, reversible only before provider handoff. Policy auto-send stays OFF."},
+                    {"id": "continuous_inflow", "title": "Continuous inflow", "detail": "After approve/send, Handl enqueues the next recommended touch so the stream never idles."},
                     {"id": "delivery_handoff", "title": "Won → delivery handoff", "detail": "Permit, survey, install, PTO checklist opens when a deal is Won."},
                     {"id": "second_chance", "title": "Second Chance Leads", "detail": "Dormant and unbooked leads surface on Mission with a re-engage cadence."},
-                    {"id": "virtual_intake", "title": "Virtual intake agent", "detail": "Books a survey slot from a complete payload; escalates gaps to a human."},
-                    {"id": "deal_brief", "title": "Prep me brief", "detail": "Deterministic deal brief: health factors, next action, open items."},
                     {"id": "trial_clock", "title": "14-day Pro preview", "detail": "New workspaces try Handl Pro for 14 days, then gate to Stripe."},
-                    {"id": "free_tier", "title": "Free for few", "detail": f"1–{FREE_MAX_SEATS} seats keep read + limited triage."},
                     {"id": "feature_flags", "title": "Feature flags", "detail": "HANDL_FLAGS and per-tenant flags for staged rollout."},
                     {"id": "roles", "title": "Roles & visibility", "detail": "owner | manager | rep | field-tech with deal visibility groups."},
-                    {"id": "session_hardening", "title": "Session hardening", "detail": "Failed-login lockout and revoke-all sessions. SSO/2FA are honest integration points."},
-                    {"id": "adoption_coach", "title": "Adoption coach", "detail": "Setup completeness score with next-action prescriptions on Mission."},
                 ],
             }
 
@@ -5537,6 +5706,25 @@ loadTenants();
                     return
                 self._send_json(200, fetch_local_inbox())
                 return
+            # ---- Vision end-scope: sealed intake + style + template (read) ----
+            if self.path == "/intake/media":
+                kind = (parse_qs(urlparse(self.path).query).get("kind") or [""])[0]
+                items = runtime.media_intake.list(tenant, kind=kind, limit=100)
+                self._send_json(200, {"items": items, "count": len(items), "retention_days": {
+                    "audio": retention_days_for(KIND_AUDIO),
+                    "photo": retention_days_for(KIND_PHOTO),
+                    "template": retention_days_for(KIND_TEMPLATE),
+                }})
+                return
+            if self.path == "/style":
+                prof = runtime.style_profiles.profile(tenant)
+                self._send_json(200, {
+                    "profile": prof,
+                    "summary": style_summary(prof),
+                    "sample_count": runtime.style_profiles.sample_count(tenant),
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                })
+                return
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
@@ -6379,8 +6567,11 @@ loadTenants();
                 if not self._require_pro("miner"):
                     return
             elif _path == "/queue/approve_all" or (
-                _path.startswith("/queue/") and _path.endswith(("/send", "/approve", "/reject", "/edit"))
+                _path.startswith("/queue/") and _path.endswith(("/send", "/send_sms", "/approve", "/reject", "/edit"))
             ):
+                if not self._require_pro("queue_write"):
+                    return
+            elif _path in ("/intake/media", "/template/fill", "/style", "/style/learn"):
                 if not self._require_pro("queue_write"):
                     return
             elif _path == "/sequences" or _path.startswith("/sequences/") or _path == "/pipeline/stage" or _path == "/second-chance/enroll":
@@ -7177,6 +7368,7 @@ loadTenants();
                 try:
                     if action == "approve":
                         item = runtime.queue.approve(tenant, item_id)
+                        self._after_human_approve(tenant, item)
                     elif action == "reject":
                         item = runtime.queue.reject(tenant, item_id)
                     else:
@@ -7200,7 +7392,8 @@ loadTenants();
                 for item in runtime.queue.list_items(tenant):
                     if item["status"] == "PENDING_APPROVAL":
                         try:
-                            runtime.queue.approve(tenant, item["id"])
+                            approved = runtime.queue.approve(tenant, item["id"])
+                            self._after_human_approve(tenant, approved)
                             approved_ids.append(item["id"])
                         except ValueError:
                             pass
@@ -7211,7 +7404,8 @@ loadTenants();
                 item_id = self.path.split("/")[2]
                 try:
                     item = runtime.queue.approve(tenant, item_id)
-                    self._send_json(200, {"id": item.id, "status": item.status})
+                    extra = self._after_human_approve(tenant, item)
+                    self._send_json(200, {"id": item.id, "status": item.status, "next": extra.get("chained"), "style_learned": extra.get("style_learned")})
                 except (KeyError, ValueError) as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -7245,6 +7439,203 @@ loadTenants();
                     self._send_json(404, {"error": str(exc)})
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
+                return
+
+            # ---- Vision end-scope POST: intake / style / template / human SMS ----
+            if self.path == "/intake/media":
+                data = self._read_json()
+                kind = (data.get("kind") or "").strip().lower()
+                body = data.get("text") or data.get("transcript") or data.get("ocr_text") or data.get("body") or ""
+                filename = data.get("filename") or data.get("name") or ""
+                # Accept base64 media: store sealed blob length only in meta; extract from companion text.
+                media_b64 = data.get("media_base64") or data.get("image_base64") or data.get("audio_base64") or ""
+                if media_b64 and not body:
+                    # No ASR/OCR in-process: keep sealed bytes + ask for text via a later pass.
+                    body = ""
+                try:
+                    record = runtime.media_intake.accept(
+                        tenant_id=tenant,
+                        kind=kind,
+                        filename=filename,
+                        body=body,
+                        task_type=data.get("task_type") or "",
+                        opportunity_id=data.get("opportunity_id") or "",
+                        meta={
+                            "media_bytes": len(media_b64) if media_b64 else 0,
+                            "has_media": bool(media_b64),
+                            "source": data.get("source") or kind,
+                        },
+                        extract=True,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                # Intake lands as drafts (never silent CRM writes).
+                ctx = record.get("context") or {}
+                fields = context_to_draft_fields(ctx)
+                opportunity_id = record.get("opportunity_id") or ""
+                task_type = (data.get("task_type") or "").strip()
+                draft_text = ""
+                draft_error = ""
+                chained = None
+                if body and (opportunity_id or fields.get("contact_email") or fields.get("contact_name")):
+                    if not opportunity_id:
+                        opportunity_id = "INTAKE-" + record["id"][-8:].upper()
+                    if kind == KIND_TEMPLATE or task_type in ("proposal", "proposal_recap", "estimate"):
+                        # Template fill path (disclaimer lock).
+                        template_body = body if kind == KIND_TEMPLATE else ""
+                        if template_body:
+                            filled = fill_and_guard(template_body, fields, task_type=task_type or "proposal")
+                        else:
+                            filled = builtin_proposal(fields)
+                        draft_text = filled.get("draft_text") or ""
+                        draft_error = filled.get("error") or ""
+                        task_type = task_type or "proposal"
+                    else:
+                        task_type = task_type or "followup_touch"
+                        try:
+                            draft_text = runtime.generate_draft(tenant, task_type, fields, "en")
+                            draft_text = apply_style(draft_text, runtime.style_profiles.profile(tenant), task_type=task_type)
+                        except Exception as exc:
+                            draft_error = str(exc)
+                    if draft_text and not draft_error:
+                        try:
+                            from autopilot import assert_guardrails
+                            assert_guardrails(draft_text, task_type)
+                            item = runtime.queue.enqueue(
+                                tenant, opportunity_id, task_type, draft_text,
+                                to_email=fields.get("contact_email") or "",
+                                sandbox=runtime.sandbox_on(tenant),
+                            )
+                            record["queue_item_id"] = item.id
+                            record["draft_text_preview"] = (draft_text or "")[:160]
+                            # Recommended next action for the movement item.
+                            record["recommended_action"] = f"Review and approve {task_type.replace('_', ' ')} for {opportunity_id}"
+                            record["recommended_action_id"] = f"approve:{item.id}"
+                        except ValueError as exc:
+                            draft_error = str(exc)
+                record["draft_error"] = draft_error
+                self._send_json(200, {
+                    "intake": record,
+                    "context": record.get("context") or {},
+                    "queue_item_id": record.get("queue_item_id"),
+                    "movement": runtime.movement_payload(tenant),
+                })
+                return
+
+            if self.path == "/style/learn":
+                data = self._read_json()
+                text = data.get("draft_text") or data.get("text") or ""
+                try:
+                    out = runtime.style_profiles.learn_from_draft(
+                        tenant, text,
+                        task_type=data.get("task_type") or "",
+                        source=data.get("source") or "approved",
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, {**out, "summary": style_summary(out.get("profile"))})
+                return
+
+            if self.path == "/template/fill":
+                data = self._read_json()
+                template_body = data.get("template_body") or data.get("body") or ""
+                context = data.get("context") or {}
+                task_type = data.get("task_type") or "proposal"
+                if not template_body.strip():
+                    # Fall back to built-in proposal skeleton from context.
+                    filled = builtin_proposal(context, language=data.get("language") or "en")
+                else:
+                    filled = fill_and_guard(template_body, context, language=data.get("language") or "en", task_type=task_type)
+                out = {
+                    **filled,
+                    "task_type": task_type,
+                    "disclaimer_locked": is_proposal_task(task_type),
+                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
+                }
+                # Optional: enqueue as PENDING_APPROVAL draft.
+                if filled.get("ok") and data.get("enqueue"):
+                    opp = data.get("opportunity_id") or ""
+                    if not opp:
+                        self._send_json(400, {"error": "opportunity_id_required_to_enqueue"})
+                        return
+                    try:
+                        item = runtime.queue.enqueue(
+                            tenant, opp, task_type, filled.get("draft_text") or "",
+                            to_email=(context.get("contact_email") or data.get("to_email") or ""),
+                            sandbox=runtime.sandbox_on(tenant),
+                        )
+                        out["queue_item_id"] = item.id
+                        out["status"] = item.status
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
+                self._send_json(200, out)
+                return
+
+            if self.path.startswith("/queue/") and self.path.endswith("/send_sms"):
+                # Human one-push approve → send (SMS). NOT policy auto-send.
+                item_id = self.path.split("/")[2]
+                data = self._read_json() if self.headers.get("Content-Length") else {}
+                to_phone = data.get("to_phone") or data.get("phone") or ""
+                actor = (data.get("actor") or tenant or "").strip()
+                if not actor:
+                    actor = tenant
+
+                def _rate_ok(key: str) -> bool:
+                    return runtime.rate.allow(key, 20, 3600)
+
+                def _chain(tid: str, sent_item: Any) -> Any:
+                    from autopilot import chain_next_after_approve
+                    return chain_next_after_approve(
+                        tenant_id=tid,
+                        queue_item=sent_item,
+                        generate_draft=lambda tt, ctx, lang="en": runtime.generate_draft(tid, tt, ctx, lang),
+                        enqueue=runtime.queue.enqueue,
+                        language="en",
+                        sandbox=runtime.sandbox_on(tid),
+                    )
+
+                try:
+                    result = one_push_approve_send_sms(
+                        tenant_id=tenant,
+                        queue=runtime.queue,
+                        authority=runtime.authority,
+                        item_id=item_id,
+                        actor=actor,
+                        to_phone=to_phone,
+                        provider=runtime.sms_provider,
+                        agent_id=(data.get("agent_id") or "closer"),
+                        rate_allow=_rate_ok,
+                        chain_next=_chain,
+                    )
+                except HumanSendError as exc:
+                    code = 404 if exc.code == "not_found" else (429 if exc.code == "rate_limited" else 400)
+                    self._send_json(code, exc.to_dict())
+                    return
+                # Style-learn from the human-approved body.
+                try:
+                    item = runtime.queue._get(tenant, item_id)
+                    runtime.style_profiles.learn_from_draft(tenant, item.draft_text, task_type=item.task_type, source="sent")
+                except Exception:
+                    pass
+                self._send_json(200, {**result, "movement": runtime.movement_payload(tenant)})
+                return
+
+            if self.path == "/style":
+                # POST /style with draft_text = learn; GET /style returns profile.
+                data = self._read_json()
+                text = data.get("draft_text") or data.get("text") or ""
+                if not text.strip():
+                    self._send_json(400, {"error": "draft_text_required"})
+                    return
+                try:
+                    out = runtime.style_profiles.learn_from_draft(tenant, text, task_type=data.get("task_type") or "", source="approved")
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, out)
                 return
 
             if self.path == "/account/scope":

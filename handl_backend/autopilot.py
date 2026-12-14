@@ -233,3 +233,111 @@ def enroll_stale_report_draft_only(
         sandbox=sandbox,
         source="stale_pipeline",
     )
+
+
+# ---- continuous inflow: chain the next recommended touch after approve ----
+
+CHAIN_TEMPLATES = {
+    # After a first touch, the next recommended action by task type.
+    GAP_FOLLOWUP: "followup_touch",
+    GAP_STALE: "followup_touch",
+    GAP_TRACK_C: "followup_touch",
+    GAP_STALLED: "stage4_followup",
+    GAP_OPEN_CASES: "followup_touch",
+    GAP_SECOND_CHANCE: "followup_touch",
+    "proposal": "followup_touch",
+    "proposal_recap": "followup_touch",
+    "estimate": "estimate_followup",
+    "estimate_followup": "followup_touch",
+    "sms_touch": "followup_touch",
+}
+
+
+def next_chain_task_type(current_task_type: str) -> str:
+    """Recommended next touch type after the current one is approved/sent."""
+    tt = (current_task_type or "").strip()
+    return CHAIN_TEMPLATES.get(tt, GAP_FOLLOWUP)
+
+
+def chain_next_after_approve(
+    *,
+    tenant_id: str,
+    queue_item: Any,
+    generate_draft: Callable[..., str],
+    enqueue: Callable[..., Any],
+    language: str = "en",
+    sandbox: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """After a human approves/sends, enqueue the next recommended draft.
+
+    The stream never idles: a sent or approved touch produces the next
+    PENDING_APPROVAL draft (never auto-sent). Returns the chain result or None
+    when the queue already has that next touch pending.
+    """
+    if queue_item is None:
+        return None
+    opp = str(getattr(queue_item, "opportunity_id", "") or "").strip()
+    if not opp and isinstance(queue_item, dict):
+        opp = str(queue_item.get("opportunity_id") or "").strip()
+    if not opp:
+        return None
+    current_tt = ""
+    name = ""
+    to_email = ""
+    owner_email = ""
+    if isinstance(queue_item, dict):
+        current_tt = queue_item.get("task_type") or ""
+        to_email = queue_item.get("to_email") or ""
+        owner_email = queue_item.get("owner_email") or ""
+    else:
+        current_tt = getattr(queue_item, "task_type", "") or ""
+        to_email = getattr(queue_item, "to_email", "") or ""
+        owner_email = getattr(queue_item, "owner_email", "") or ""
+    next_tt = next_chain_task_type(current_tt)
+    # Do not chain a duplicate of the same pending type for this opp.
+    try:
+        existing = enqueue.__self__.list_items(tenant_id) if hasattr(enqueue, "__self__") else []
+    except Exception:
+        existing = []
+    for row in existing or []:
+        rid = (row.get("id") if isinstance(row, dict) else "") or ""
+        rtt = (row.get("task_type") if isinstance(row, dict) else "") or ""
+        ropp = (row.get("opportunity_id") if isinstance(row, dict) else "") or ""
+        rst = ((row.get("status") if isinstance(row, dict) else "") or "").upper()
+        if ropp == opp and rtt == next_tt and rst == "PENDING_APPROVAL":
+            return {
+                "opportunity_id": opp,
+                "task_type": next_tt,
+                "enqueued": False,
+                "reason": "already_pending",
+                "draft_only": True,
+            }
+    try:
+        draft = generate_draft(next_tt, {"customer_name": name or "there"}, language)
+        assert_guardrails(draft, next_tt)
+    except ValueError:
+        return {
+            "opportunity_id": opp,
+            "task_type": next_tt,
+            "enqueued": False,
+            "error": "guardrail_blocked",
+            "draft_only": True,
+        }
+    item = enqueue(
+        tenant_id,
+        opp,
+        next_tt,
+        draft,
+        to_email=to_email,
+        sandbox=sandbox,
+        owner_email=owner_email,
+    )
+    item_id = getattr(item, "id", "") or (item.get("id") if isinstance(item, dict) else "")
+    return {
+        "opportunity_id": opp,
+        "task_type": next_tt,
+        "queue_item_id": item_id,
+        "enqueued": True,
+        "draft_only": True,
+        "sent": 0,
+    }
