@@ -18,6 +18,7 @@ from urllib import request as urlrequest
 from urllib.error import URLError
 
 from approval_queue import ApprovalQueue
+import crm_sync
 import db as dbmod
 from authority import (
     AUTH_AUTO,
@@ -387,8 +388,54 @@ class HandlRuntime:
         self._conn = sqlite3.connect(str(db_path) if db_path else str(data_dir() / "handl.db"), check_same_thread=False)
         self._conn.execute("PRAGMA busy_timeout=5000")
         self.oauth = OAuthStore(str(db_path) if db_path else "")
+        # Phase 6: read-only CRM sync cursors (per org + provider).
+        self.crm_cursors = crm_sync.SyncCursorStore(str(db_path) if db_path else "")
         # HSEC: seal any legacy plaintext AI credentials at rest.
         self.migrate_ai_credentials()
+
+    def ingest_pipeline_csv(self, tenant: str, csv_str: str, source: str = "crm_sync") -> Dict[str, Any]:
+        """Feed synced CSV into the live pipeline state Mission/Pipeline read."""
+        brief = triage_pipeline_csv(csv_str)
+        if self.sandbox_on(tenant):
+            self.pipelines_sbx[tenant] = csv_str
+            self.synced_opps_sbx[tenant] = brief["do_first"]
+        else:
+            self.pipelines[tenant] = csv_str
+            self.synced_opps[tenant] = brief["do_first"]
+            self.last_brief[tenant] = {
+                "total_opportunities": brief["total_opportunities"],
+                "do_first_count": brief["do_first_count"],
+            }
+            hist = self.brief_history.setdefault(tenant, [])
+            hist.append({
+                "total_opportunities": brief["total_opportunities"],
+                "do_first_count": brief["do_first_count"],
+            })
+            del hist[:-14]
+        try:
+            self.integrations.mark_imported(source, tenant)
+        except Exception:
+            pass
+        return brief
+
+    def run_crm_sync(self, tenant: str, provider: str = "") -> List[Dict[str, Any]]:
+        """Sync one (or every connected) CRM provider for an org; read-only."""
+        wanted = [provider.strip().lower()] if provider else ["salesforce", "hubspot"]
+        results: List[Dict[str, Any]] = []
+        for prov in wanted:
+            if prov not in ("salesforce", "hubspot"):
+                out = crm_sync.SyncOutcome(False, prov, error="unsupported_provider", message="Only Salesforce and HubSpot sync today.")
+                results.append(out.to_dict())
+                continue
+            out = crm_sync.sync_provider(
+                prov, tenant,
+                token_store=self.oauth,
+                cursor_store=self.crm_cursors,
+            )
+            if out.ok and out.csv_text:
+                self.ingest_pipeline_csv(tenant, out.csv_text)
+            results.append(out.to_dict())
+        return results
 
     def default_model_config(self) -> Dict[str, str]:
         return {"provider": "any-agentic-model", "model_id": "auto-router", "ai_connected": False}
@@ -1396,6 +1443,7 @@ def create_handler(runtime: HandlRuntime):
   <div id="tab-plugins" class="hidden">
     <div class="top">
       <div><h1>Tech Stack &amp; Retention Vault</h1><p>Handl reads whatever is open in your OS browser and keeps it in sync. No CSV required.</p></div>
+      <button class="btn btn-green" data-action="crm-sync-now" title="Sync Salesforce / HubSpot now (read-only)">⟳ Sync now</button>
     </div>
     <div class="card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." data-action="render-plugins" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
@@ -1896,6 +1944,7 @@ const HANDL_ACTIONS = {
   'verify-email': () => verifyEmail(),
   'open-checkout': () => openCheckout(),
   'billing-info': () => toast('Billing is active. Use your Stripe receipt or contact support to manage.', false),
+  'crm-sync-now': () => crmSyncNow(),
   'toggle-exception-only': () => toggleExceptionOnly(),
   'load-movement': () => loadMovement(),
   'set-model': () => setModel(),
@@ -3948,6 +3997,25 @@ function installBookmarklet() {
   a.href = code;
 }
 installBookmarklet();
+async function crmSyncNow() {
+  if (requirePaywall()) return;
+  toast('Syncing Salesforce / HubSpot (read-only)…', false);
+  const res = await fetch('/crm/sync', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'CRM sync failed.'), true); return; }
+  const fails = (d.results || []).filter(r => !r.ok);
+  if (!d.synced) {
+    toast(fails.length ? friendlyError(fails[0], 'Nothing synced — connect Salesforce or HubSpot first.') : 'Nothing synced — connect Salesforce or HubSpot first.', true);
+    return;
+  }
+  toast('Synced ' + d.rows + ' opportunity rows from ' + d.synced + ' CRM(s).', false);
+  loadMovement();
+  loadQueue();
+}
 function renderPlugins() {
   const lockedHost = document.getElementById('pluginLocked');
   const tableWrap = document.getElementById('pluginTableWrap');
@@ -7643,7 +7711,7 @@ loadTenants();
             elif _path == "/sequences" or _path.startswith("/sequences/") or _path == "/pipeline/stage" or _path == "/second-chance/enroll":
                 if not self._require_pro("sequences"):
                     return
-            elif _path in ("/import/page", "/integrations/import"):
+            elif _path in ("/import/page", "/integrations/import", "/crm/sync"):
                 if not self._require_pro("import"):
                     return
             elif _path == "/account/scope" or (
@@ -7863,6 +7931,15 @@ loadTenants();
                 runtime.queue.save_captured_rows(tenant, source, data.get("source_title") or "", data.get("source_url") or "", rows)
                 runtime.queue._log(tenant, source, f"PAGE_IMPORT:{len(rows)}")
                 self._send_json(200, {"imported": len(rows), "brief": brief, "source": source})
+                return
+
+            if self.path == "/crm/sync":
+                data = self._read_json()
+                provider = (data.get("provider") or "").strip().lower()
+                results = runtime.run_crm_sync(tenant, provider)
+                synced = sum(1 for r in results if r.get("ok"))
+                rows = sum(int(r.get("rows") or 0) for r in results if r.get("ok"))
+                self._send_json(200, {"synced": synced, "rows": rows, "results": results})
                 return
 
             if self.path == "/integrations/import":

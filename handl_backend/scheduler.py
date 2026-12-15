@@ -7,6 +7,7 @@ so a restart, crash or double-fire cannot repeat a job. Jobs per tick:
 - advance due sequence_steps into the Sign-Off Queue (previously manual only)
 - send the daily exception digest email at each org's configured hour
 - run the existing 3-day proposal nudge chain for SENT follow-ups missing one
+- run the hourly read-only CRM sync (Salesforce / HubSpot) per org
 
 Disable with HANDL_SCHEDULER=0. Tests inject a clock and call tick() directly.
 """
@@ -60,6 +61,7 @@ class Scheduler:
         email_provider: Any = None,
         digest_payload_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
         tenant_ids_fn: Optional[Callable[[], List[str]]] = None,
+        crm_sync_fn: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
         clock: Optional[Callable[[], float]] = None,
     ) -> None:
         self.db_path = db_path
@@ -70,6 +72,7 @@ class Scheduler:
         self.email_provider = email_provider
         self.digest_payload_fn = digest_payload_fn
         self.tenant_ids_fn = tenant_ids_fn
+        self.crm_sync_fn = crm_sync_fn
         self._clock = clock
         self._thread: Optional[threading.Thread] = None
 
@@ -92,6 +95,7 @@ class Scheduler:
             email_provider=getattr(runtime, "email_provider", None),
             digest_payload_fn=getattr(runtime, "digest_payload", None),
             tenant_ids_fn=_tenants,
+            crm_sync_fn=getattr(runtime, "run_crm_sync", None),
         )
 
     def now(self) -> float:
@@ -134,6 +138,7 @@ class Scheduler:
             "advanced": 0,
             "nudges": 0,
             "digests": 0,
+            "crm_syncs": 0,
             "skipped": [],
         }
         with dbmod.write(self.db_path):
@@ -147,6 +152,7 @@ class Scheduler:
             out["advanced"] = self._advance_sequences(ts)
             out["nudges"] = self._run_nudge_chain(ts)
             out["digests"] = self._send_digest_emails(ts)
+            out["crm_syncs"] = self._sync_crm(ts)
         return out
 
     # ---- jobs ----
@@ -238,6 +244,25 @@ class Scheduler:
             self._record(key, ts, f"sent:{to}")
             sent += 1
         return sent
+
+    def _sync_crm(self, ts: float) -> int:
+        """Hourly read-only CRM sync for each org (idempotent per org + hour)."""
+        if self.crm_sync_fn is None:
+            return 0
+        hour_key = _utc(ts).strftime("%Y-%m-%dT%H")
+        ran = 0
+        for tid in self._tenant_ids():
+            key = f"crmsync:{tid}:{hour_key}"
+            if self._already_ran(key):
+                continue
+            try:
+                results = self.crm_sync_fn(tid) or []
+            except Exception:
+                continue
+            ok = sum(1 for r in results if isinstance(r, dict) and r.get("ok"))
+            self._record(key, ts, f"synced:{ok}")
+            ran += 1
+        return ran
 
     # ---- daemon thread ----
 

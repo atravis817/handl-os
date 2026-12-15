@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -8526,6 +8527,34 @@ class TestScheduler(TempDirMixin, unittest.TestCase):
             len([r for r in store.list(org_id) if r.get("task_type") == "proposal_nudge"]), 1
         )
 
+    def test_scheduler_hourly_crm_sync_idempotent(self) -> None:
+        from scheduler import Scheduler
+
+        dbp = self._db("sched-crm.db")
+        orgs, org_id, _ = self._org("sched-crm.db")
+        calls = []
+
+        def fake_sync(tid):
+            calls.append(tid)
+            return [{"ok": True, "provider": "salesforce", "rows": 2}]
+
+        ts = 1_800_000_000.0
+        sched = Scheduler(db_path=dbp, orgs=orgs, crm_sync_fn=fake_sync, clock=lambda: ts)
+        out = sched.tick()
+        self.assertTrue(out["ran"])
+        self.assertEqual(out["crm_syncs"], 1)
+        self.assertEqual(calls, [org_id])
+        # Later minute, same hour: no second sync.
+        out2 = sched.tick(now=ts + 120)
+        self.assertTrue(out2["ran"])
+        self.assertEqual(out2["crm_syncs"], 0)
+        self.assertEqual(calls, [org_id])
+        # Next hour: syncs again.
+        out3 = sched.tick(now=ts + 3600)
+        self.assertTrue(out3["ran"])
+        self.assertEqual(out3["crm_syncs"], 1)
+        self.assertEqual(calls, [org_id, org_id])
+
     def test_scheduler_disabled_with_env(self) -> None:
         from scheduler import Scheduler
 
@@ -8667,6 +8696,368 @@ class TestAiCreditsUiHonesty(HttpTestBase):
         self.assertNotIn("gpt-4o-mini", html)
         self.assertNotIn("gemini-2.0-flash", html)
         self.assertIn("const AI_MODELS = {", html)
+
+
+class TestCrmSyncMappingAndRefresh(TempDirMixin, unittest.TestCase):
+    """Fake Salesforce / HubSpot servers: mapping, token refresh, cursors."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        os.environ.setdefault("HANDL_TOKEN_KEY", "test-token-key-crm-sync")
+        import crm_sync
+
+        cls.crm = crm_sync
+
+        class FakeCrm(BaseHTTPRequestHandler):
+            log: list = []
+            sfdc_opps: list = []
+            sfdc_roles: list = []
+            sfdc_pages: dict = {}
+            hs_deals: list = []
+            hs_contacts: dict = {}
+            hs_stages: dict = {}
+            token_payload: dict = {}
+            dead_tokens: set = set()
+
+            def log_message(self, *args) -> None:  # quiet
+                pass
+
+            def _auth(self) -> str:
+                return (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+
+            def _send(self, code: int, payload: dict) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                FakeCrm.log.append(("POST", self.path, self._auth()))
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                if self.path.startswith("/oauth/v1/token") or self.path.startswith("/services/oauth2/token"):
+                    self._send(200, FakeCrm.token_payload)
+                elif self.path.endswith("/search"):
+                    self._send(200, {"total": len(FakeCrm.hs_deals), "results": FakeCrm.hs_deals, "paging": {}})
+                else:
+                    self._send(404, {"error": "not_found", "got": raw.decode("utf-8", "replace")})
+
+            def do_GET(self) -> None:
+                FakeCrm.log.append(("GET", self.path, self._auth()))
+                token = self._auth()
+                if token in FakeCrm.dead_tokens:
+                    self._send(401, [{"errorCode": "INVALID_SESSION_ID"}])
+                    return
+                if self.path.startswith("/services/data/"):
+                    if "OpportunityContactRole" in urllib.parse.unquote(self.path):
+                        self._send(200, {"done": True, "totalSize": len(FakeCrm.sfdc_roles), "records": FakeCrm.sfdc_roles})
+                        return
+                    page = FakeCrm.sfdc_pages.get(self.path)
+                    if page is not None:
+                        self._send(200, page)
+                        return
+                    self._send(200, {"done": True, "totalSize": len(FakeCrm.sfdc_opps), "records": FakeCrm.sfdc_opps})
+                    return
+                if self.path.startswith("/crm/v3/objects/deals"):
+                    self._send(200, {"total": len(FakeCrm.hs_deals), "results": FakeCrm.hs_deals, "paging": {}})
+                    return
+                if self.path.startswith("/crm/v3/objects/contacts/"):
+                    cid = urllib.parse.unquote(self.path.split("/contacts/", 1)[1].split("?", 1)[0])
+                    self._send(200, FakeCrm.hs_contacts.get(cid, {}))
+                    return
+                if self.path.startswith("/crm/v3/pipelines/deals"):
+                    stages = [{"id": k, "label": v} for k, v in FakeCrm.hs_stages.items()]
+                    self._send(200, {"results": [{"stages": stages}]})
+                    return
+                self._send(404, {"error": "not_found"})
+
+        cls.fake_handler = FakeCrm
+        cls.fake_srv = HTTPServer(("127.0.0.1", 0), FakeCrm)
+        cls.fake_port = cls.fake_srv.server_address[1]
+        cls.fake_thread = threading.Thread(target=cls.fake_srv.serve_forever, daemon=True)
+        cls.fake_thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.fake_srv.shutdown()
+        cls.fake_srv.server_close()
+        os.environ.pop("HANDL_TOKEN_KEY", None)
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        fh = self.fake_handler
+        fh.log = []
+        fh.sfdc_pages = {}
+        fh.dead_tokens = set()
+        fh.token_payload = {}
+        self.base = f"http://127.0.0.1:{self.fake_port}"
+        self.tokens = self.crm.OAuthStore(os.path.join(self._tmp, f"crm-tok-{self._testMethodName}.db"))
+        self.cursors = self.crm.SyncCursorStore(os.path.join(self._tmp, f"crm-cur-{self._testMethodName}.db"))
+        self.http = self.crm.default_http
+
+    def _connect(self, provider: str, tenant: str, access: str = "access-good", refresh: str = "refresh-1") -> None:
+        self.tokens.upsert_token(self.crm.OAuthToken(
+            provider, tenant, access, refresh, time.time() + 3600, "api refresh_token", "connected",
+            {"instance_url": self.base} if provider == "salesforce" else {},
+        ))
+
+    def _sfdc_opps(self) -> list:
+        return [{
+            "Id": "006ABC", "Name": "Alex Rivera Roof", "StageName": "2 Quote Preparation",
+            "Amount": 12000, "LastActivityDate": "2026-01-05", "CreatedDate": "2025-11-02T10:00:00.000+0000",
+            "LastModifiedDate": "2026-02-01T09:30:00.000+0000", "LastStageChangeDate": "2026-01-05",
+            "SystemModstamp": "2026-02-01T09:30:00.000+0000",
+            "Owner": {"Name": "Dana Manager", "Email": "dana@handl.test"},
+            "Account": {"Name": "Rivera Home", "BillingState": "NJ", "Phone": "555-0100"},
+        }]
+
+    def _sfdc_roles(self) -> list:
+        return [{
+            "OpportunityId": "006ABC", "IsPrimary": True,
+            "Contact": {"Name": "Alex Rivera", "Phone": "555-0101", "MobilePhone": "555-0102",
+                        "Email": "alex@riverasolar.com", "MailingStreet": "1 Solar Way",
+                        "MailingCity": "Newark", "MailingState": "NJ", "MailingPostalCode": "07102"},
+        }]
+
+    def _hs_deals(self) -> list:
+        return [{
+            "id": "9001",
+            "properties": {
+                "dealname": "Jordan Lee Solar", "dealstage": "appointmentscheduled",
+                "createdate": "1741000000000", "hs_lastmodifieddate": "1744000000000",
+                "hs_last_sales_activity_date": "1743000000000", "hubspot_owner_id": "4291",
+            },
+            "associations": {"contacts": {"results": [{"id": "77"}]}},
+        }]
+
+    def _hs_contacts(self) -> dict:
+        return {
+            "77": {"id": "77", "properties": {
+                "firstname": "Jordan", "lastname": "Lee", "email": "jordan@leehome.com",
+                "phone": "555-0200", "mobilephone": "555-0201", "address": "2 Panel Rd",
+                "city": "Jersey City", "state": "NJ", "zip": "07302", "company": "Lee Household",
+            }},
+        }
+
+    # ---- mapping ----
+
+    def test_salesforce_sync_maps_into_csv_alias_rows(self) -> None:
+        fh = self.fake_handler
+        fh.sfdc_opps = self._sfdc_opps()
+        fh.sfdc_roles = self._sfdc_roles()
+        self._connect("salesforce", "org-sf")
+        out = self.crm.sync_provider("salesforce", "org-sf", token_store=self.tokens, cursor_store=self.cursors, http=self.http)
+        self.assertTrue(out.ok, out.message)
+        self.assertEqual(out.rows, 1)
+        self.assertIn("Opportunity ID,Opportunity Name,Account Name,Stage", out.csv_text)
+        self.assertIn("006ABC,Alex Rivera Roof,Rivera Home,2 Quote Preparation", out.csv_text)
+        self.assertIn("Dana Manager", out.csv_text)
+        self.assertIn("Alex Rivera", out.csv_text)
+        self.assertIn("alex@riverasolar.com", out.csv_text)
+        self.assertIn("Days in Stage", out.csv_text)
+        # The alias layer downstream consumes the same rows unchanged.
+        from stale_pipeline import build_stale_report
+        report = build_stale_report(out.csv_text, {
+            "stages": ["2 Quote Preparation"], "stale_days": 30, "created_on_or_after": "",
+        })
+        self.assertEqual(report["summary"]["total_rows_in_csv"], 1)
+        rows = report["rows"]
+        self.assertEqual(rows[0]["contact_email"], "alex@riverasolar.com")
+        from triage import triage_pipeline_csv
+        brief = triage_pipeline_csv(out.csv_text)
+        self.assertEqual(brief["total_opportunities"], 1)
+
+    def test_salesforce_mapper_computes_days_in_stage(self) -> None:
+        rows = self.crm.map_salesforce_opportunities(
+            self._sfdc_opps(), {"006ABC": self._sfdc_roles()}, as_of="2026-02-01",
+        )
+        self.assertEqual(rows[0]["Days in Stage"], "27")
+        self.assertEqual(rows[0]["Track C"], "")
+        self.assertEqual(rows[0]["Open Cases"], "")
+
+    def test_hubspot_sync_maps_into_csv_alias_rows(self) -> None:
+        fh = self.fake_handler
+        fh.hs_deals = self._hs_deals()
+        fh.hs_contacts = self._hs_contacts()
+        fh.hs_stages = {"appointmentscheduled": "Appointment Set"}
+        self._connect("hubspot", "org-hs")
+        out = self.crm.sync_provider("hubspot", "org-hs", token_store=self.tokens, cursor_store=self.cursors, http=self.http, hubspot_base=self.base)
+        self.assertTrue(out.ok, out.message)
+        self.assertEqual(out.rows, 1)
+        self.assertIn("9001,Jordan Lee Solar,Lee Household,Appointment Set", out.csv_text)
+        self.assertIn("Jordan Lee", out.csv_text)
+        self.assertIn("jordan@leehome.com", out.csv_text)
+        self.assertIn("2 Panel Rd, Jersey City, 07302", out.csv_text)
+        from stale_pipeline import build_stale_report
+        report = build_stale_report(out.csv_text, {
+            "stages": ["Appointment Set"], "stale_days": 30, "created_on_or_after": "",
+        })
+        self.assertEqual(report["summary"]["total_rows_in_csv"], 1)
+
+    def test_hubspot_stage_id_falls_back_without_labels(self) -> None:
+        fh = self.fake_handler
+        fh.hs_deals = self._hs_deals()
+        fh.hs_contacts = self._hs_contacts()
+        fh.hs_stages = {}
+        self._connect("hubspot", "org-hs2")
+        out = self.crm.sync_provider("hubspot", "org-hs2", token_store=self.tokens, cursor_store=self.cursors, http=self.http, hubspot_base=self.base)
+        self.assertTrue(out.ok)
+        self.assertIn("appointmentscheduled", out.csv_text)
+
+    # ---- token refresh ----
+
+    def test_sync_refreshes_token_on_401_and_retries(self) -> None:
+        fh = self.fake_handler
+        fh.sfdc_opps = self._sfdc_opps()
+        fh.sfdc_roles = self._sfdc_roles()
+        fh.dead_tokens = {"access-stale"}
+        self._connect("salesforce", "org-refresh", access="access-stale", refresh="refresh-old")
+        refreshed = []
+
+        def fake_refresh(provider, client_id, client_secret, refresh):
+            refreshed.append(refresh)
+            return {"access_token": "access-new", "refresh_token": "refresh-new", "expires_in": 7200}
+
+        # OAuth app credentials are needed before refresh can run.
+        self.tokens.set_app_credentials("salesforce", "cid-sf", "csec-sf")
+        out = self.crm.sync_provider(
+            "salesforce", "org-refresh",
+            token_store=self.tokens, cursor_store=self.cursors, http=self.http, refresh_fn=fake_refresh,
+        )
+        self.assertTrue(out.ok, out.message)
+        self.assertEqual(refreshed, ["refresh-old"])
+        stored = self.tokens.get_token("salesforce", "org-refresh")
+        self.assertEqual(stored.access_token, "access-new")
+        self.assertEqual(stored.refresh_token, "refresh-new")
+        tokens_used = [t for (_m, _p, t) in fh.log if _p.startswith("/services/data/")]
+        self.assertIn("access-new", tokens_used)
+
+    def test_refresh_failed_reports_error_and_keeps_cursor(self) -> None:
+        fh = self.fake_handler
+        fh.sfdc_opps = self._sfdc_opps()
+        fh.dead_tokens = {"access-stale"}
+        self._connect("salesforce", "org-norefresh", access="access-stale")
+        self.tokens.set_app_credentials("salesforce", "cid-sf", "csec-sf")
+        self.cursors.save("org-norefresh", "salesforce", "2026-01-01", status="ok", rows_synced=3)
+
+        def boom(provider, client_id, client_secret, refresh):
+            raise RuntimeError("refresh_failed:400")
+
+        out = self.crm.sync_provider(
+            "salesforce", "org-norefresh",
+            token_store=self.tokens, cursor_store=self.cursors, http=self.http, refresh_fn=boom,
+        )
+        self.assertFalse(out.ok)
+        self.assertEqual(out.error, "refresh_failed")
+        state = self.cursors.get("org-norefresh", "salesforce")
+        self.assertEqual(state["cursor"], "2026-01-01")
+        self.assertEqual(state["last_status"], "error")
+
+    def test_oauth_refresh_token_exchange_against_fake_server(self) -> None:
+        from oauth_client import OAuthProvider, refresh_token as refresh_fn
+        fh = self.fake_handler
+        fh.token_payload = {"access_token": "from-exchange", "refresh_token": "r2", "expires_in": 1800}
+        provider = OAuthProvider(
+            "salesforce", "Salesforce", "CRM",
+            f"{self.base}/authorize", f"{self.base}/services/oauth2/token", "api refresh_token",
+        )
+        data = refresh_fn(provider, "cid", "csec", "refresh-1")
+        self.assertEqual(data["access_token"], "from-exchange")
+        self.assertIn(("POST", "/services/oauth2/token", ""), fh.log)
+
+    # ---- cursors ----
+
+    def test_cursor_stored_per_org_and_applied_incrementally(self) -> None:
+        fh = self.fake_handler
+        fh.sfdc_opps = self._sfdc_opps()
+        fh.sfdc_roles = self._sfdc_roles()
+        self._connect("salesforce", "org-c1")
+        self._connect("salesforce", "org-c2")
+        out1 = self.crm.sync_provider("salesforce", "org-c1", token_store=self.tokens, cursor_store=self.cursors, http=self.http)
+        self.assertTrue(out1.ok)
+        self.assertEqual(out1.cursor, "2026-02-01")
+        self.assertEqual(self.cursors.get("org-c1", "salesforce")["cursor"], "2026-02-01")
+        self.assertEqual(self.cursors.get("org-c2", "salesforce")["cursor"], "")
+        fh.log = []
+        out2 = self.crm.sync_provider("salesforce", "org-c1", token_store=self.tokens, cursor_store=self.cursors, http=self.http)
+        self.assertTrue(out2.ok)
+        queries = [urllib.parse.unquote(p) for (_m, p, _t) in fh.log if "query?q=" in p]
+        self.assertTrue(any("SystemModstamp > 2026-02-01" in q for q in queries), queries)
+
+    def test_not_connected_is_reported_without_network(self) -> None:
+        out = self.crm.sync_provider("salesforce", "org-none", token_store=self.tokens, cursor_store=self.cursors, http=self.http)
+        self.assertFalse(out.ok)
+        self.assertEqual(out.error, "not_connected")
+        self.assertEqual(self.fake_handler.log, [])
+
+    def test_unsupported_provider_rejected(self) -> None:
+        out = self.crm.sync_provider("zoho", "org-x", token_store=self.tokens, cursor_store=self.cursors, http=self.http)
+        self.assertFalse(out.ok)
+        self.assertEqual(out.error, "unsupported_provider")
+
+
+class TestCrmSyncEndpoint(HttpTestBase):
+    """POST /crm/sync runs the read-only sync and ingests the mapped CSV."""
+
+    def test_crm_sync_endpoint_requires_pro(self) -> None:
+        code, res = self.request_error("/crm/sync", {"provider": "salesforce"})
+        self.assertIn(code, (401, 402, 403))
+
+    def test_crm_sync_endpoint_ingests_salesforce_rows(self) -> None:
+        import crm_sync
+        from orgs import personal_org_id
+        from oauth_client import OAuthToken
+
+        cookie = self._login_fresh("crm-endpoint@example.com")
+        org_id = personal_org_id("crm-endpoint@example.com")
+        self.runtime.oauth.upsert_token(OAuthToken(
+            "salesforce", org_id, "access-good", "refresh-1", time.time() + 3600, "api", "connected",
+            {"instance_url": "https://sf.fake"},
+        ))
+
+        def fake_http(method, url, headers=None, body=None, timeout=30):
+            auth = (headers or {}).get("Authorization", "")
+            self.assertIn("Bearer access-good", auth)
+            if "OpportunityContactRole" in urllib.parse.unquote(url):
+                payload = {"done": True, "records": [{
+                    "OpportunityId": "006EP", "IsPrimary": True,
+                    "Contact": {"Name": "Priya Nair", "Email": "priya@nairhome.com", "Phone": "555-0300"},
+                }]}
+            else:
+                payload = {"done": True, "records": [{
+                    "Id": "006EP", "Name": "Nair Roof Swap", "StageName": "Stage 4",
+                    "LastActivityDate": "2026-01-02", "CreatedDate": "2026-01-01",
+                    "LastModifiedDate": "2026-01-03", "LastStageChangeDate": "2026-01-05",
+                    "SystemModstamp": "2026-01-03",
+                    "Owner": {"Name": "Dana Manager", "Email": "dana@handl.test"},
+                    "Account": {"Name": "Nair Home", "BillingState": "NY"},
+                }]}
+            return 200, {}, json.dumps(payload).encode("utf-8")
+
+        orig = crm_sync.default_http
+        crm_sync.default_http = fake_http
+        try:
+            code, res, _ = self.request("/crm/sync", {"provider": "salesforce"}, headers={"Cookie": cookie})
+        finally:
+            crm_sync.default_http = orig
+        self.assertEqual(code, 200)
+        self.assertEqual(res["synced"], 1)
+        self.assertEqual(res["rows"], 1)
+        self.assertEqual(res["results"][0]["provider"], "salesforce")
+        self.assertTrue(res["results"][0]["ok"])
+        self.assertIn("006EP", self.runtime.pipelines.get(org_id, ""))
+        self.assertEqual(self.runtime.last_brief[org_id]["total_opportunities"], 1)
+        self.assertEqual(self.runtime.synced_opps[org_id][0]["opportunity_id"], "006EP")
+
+    def test_crm_sync_endpoint_reports_not_connected(self) -> None:
+        cookie = self._login_fresh("crm-unconnected@example.com")
+        code, res, _ = self.request("/crm/sync", {"provider": "hubspot"}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["synced"], 0)
+        self.assertEqual(res["results"][0]["error"], "not_connected")
 
 
 if __name__ == "__main__":
