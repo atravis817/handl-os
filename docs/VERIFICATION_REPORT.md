@@ -87,12 +87,17 @@ THIRD_PARTY, HANDOFF_FOR_ACQUIRER, CHANGELOG, .env.example, LICENSE.
   No consulting agreement grants a client ownership/work-for-hire/IP-assignment
   rights. Recorded on item 35 and in docs/legal/AUTHORSHIP_STATEMENT.md (pending
   signature).
-- **Name/domain check (2026-12-14):** handl.com, handlos.com, handl.ai,
-  gethandl.com, handlapp.com all show ACTIVE registrations (owners not
-  determined from whois output here). USPTO TESS search remains a manual step —
-  run queries for "HANDL", "HANDL OS" in the relevant classes (009, 042).
-  Trademark distinctiveness of "Handl" is weak (dictionary-adjacent); expect
-  limited protection regardless.
+- **Name/domain check (2026-12-14): OWNER HOLDS NO DOMAIN.** Owner statement:
+  "I dont currently hold any domain on handl, i never officially registered
+  it." Twelve obvious variants all show ACTIVE third-party registrations
+  (handl.com, handlos.com, handl.ai, gethandl.com, handlapp.com, handl.app,
+  handlos.app, handl.so, handlhq.com, handlsales.com, handlpipeline.com).
+  USPTO TESS search remains a manual step (HANDL / HANDL OS, classes 009/042).
+  Trademark distinctiveness of "Handl" is weak and the DNS namespace is
+  crowded. **Marketability gap:** no owned domain blocks (a) branded buyer
+  demos/email, (b) Resend sending domain with DKIM/SPF (Gate 7 real email),
+  (c) brand trust. Decision needed: acquire a held name, sweep for a
+  distinctive available variant, or rename before buyer outreach.
 - **Drafts prepared (counsel review required before use):**
   docs/legal/AUTHORSHIP_STATEMENT.md (signature block),
   docs/legal/PRIVACY_POLICY.md (dealer=controller, HANDL=data processor,

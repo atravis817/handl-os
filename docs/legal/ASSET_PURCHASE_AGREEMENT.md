@@ -12,7 +12,9 @@ the deal structure for a HANDL OS sale (asset purchase, not stock).
 ## 1. Assets to be transferred (Schedule A)
 
 - Source code repository (full history, post-sanitization) and all IP in it
-- Domains, trademarks/DBAs (subject to Schedule B clearance), logos
+- Domains: NONE currently held (owner statement 2026-12-14) — any domain
+  acquired before sale to be listed here. Trademarks/DBAs (subject to
+  Schedule B clearance), logos
 - Hosting/account assets: Railway project, Stripe account (or a new account
   + data migration), Resend domain, Twilio number, OAuth developer apps
   (Salesforce connected app, HubSpot app, Google, Microsoft)
