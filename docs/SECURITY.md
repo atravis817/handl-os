@@ -81,7 +81,11 @@ within 3 business days. Never include live secrets or customer PII in a report.
 
 `python3 -m bandit -q -r handl_backend -x handl_backend/test_handl.py -ll`
 reports **30 findings** (15 B608 / 14 B310 / 1 B104), all in the same three
-triaged classes (code grew; classes did not):
+triaged classes (code grew; classes did not). Each finding is frozen in
+[`scripts/bandit_baseline.json`](../scripts/bandit_baseline.json) (test id +
+file + code-snippet hash). CI runs `scripts/bandit_check.py`, which fails on
+any medium/high finding **not** in that baseline — so the justified set stays
+visible and new findings cannot slip through.
 
 | Issue | Count | Why not exploitable here |
 |---|---|---|
@@ -90,7 +94,7 @@ triaged classes (code grew; classes did not):
 | B104 bind all interfaces | 1 | `0.0.0.0` only when `PORT` is set (container requirement). |
 
 A B608 whose identifier comes from request data, or a B310 whose URL does, is a
-real finding — fix it, do not extend this table.
+real finding — fix it, do not extend this table or the baseline.
 
 ## Residual risks (honest)
 

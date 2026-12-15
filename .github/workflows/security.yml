@@ -8,6 +8,11 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
       - run: python3 handl_backend/test_handl.py
+      # Working tree must stay free of client-identity / owner PII terms
+      # (patterns live outside the repo in ~/.config/handl/pii_terms.txt).
       - run: bash scripts/pii_scan.sh
       # stdlib-only backend: no third-party runtime deps for pip-audit to scan.
-      - run: pip install bandit && bandit -q -r handl_backend -x handl_backend/test_handl.py -ll
+      # Medium+ bandit findings are allowed only when listed in
+      # scripts/bandit_baseline.json (justified B608/B310/B104 — see
+      # docs/SECURITY.md §Bandit triage). New findings fail this step.
+      - run: pip install bandit && python3 scripts/bandit_check.py
