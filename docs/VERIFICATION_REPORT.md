@@ -481,3 +481,84 @@ python3 scripts/seed_demo.py --out /tmp/handl-demo
   a GitHub support request to purge, or migrate to a fresh repository.
 - Two backup bundles of the pre-scrub history are held outside the repo at
   `~/Documents/Handl_Client_Archive/` (recovery only — do not republish).
+
+## Product gates 5-11/14 receipts (2026-12-15)
+
+Builder pass: closed what is closeable without owner secrets. Suite after every
+commit: `python3 -m unittest discover -s handl_backend` → **470 tests OK**.
+No push, no deploy. `~/.handl/handl.db` untouched. No secrets printed.
+
+### Gate 5 — Durability and concurrency
+
+| Item | Evidence | Verdict |
+|---|---|---|
+| Migrations idempotent (boot twice no-op, `schema_migrations` versions) | `test_migrations_boot_twice_noop_schema_migrations_versions` — second `run_migrations` returns `[]`, version set unchanged, no duplicate rows | PASS |
+| Webhook replay-once (Stripe test events) | `test_webhook_event_remember_replay_once` (store) + `test_stripe_webhook_replay_once_on_signed_event` (signed event processed once; second POST ack `duplicate: true`) | PASS |
+| Backup restore drill | Prior receipt (unchanged) | PASS (prior) |
+
+### Gate 7 — Message delivery and compliance
+
+| Item | Evidence | Verdict |
+|---|---|---|
+| No provider keys → mock + UI "Test mode — not delivered." | `test_mock_send_says_test_mode_not_delivered`, `test_ui_labels_mock_sends_test_mode_not_delivered` | PASS (cited) |
+| Attachment honesty (no PDF, body never claims attached) | `test_body_omits_attachment_claim_when_no_attachment`, `test_attachment_is_a_file_not_a_share_link` | PASS (cited) |
+| Template pin personalization auto-sends; extra sentence / URL / HTML / AI held | `test_pin_personalization_auto_sends`, `test_extra_sentence_blocked`, `test_malicious_fact_blocked`, `test_freeform_ai_text_needs_you` | PASS (cited) |
+| TCPA STOP/START | `test_sms_optout_blocks_send`; **new** `test_twilio_stop_then_start_opt_out_and_in` (webhook STOP→opt-out, START→opt-in). Attribution falls back to the phone we last messaged (`authority.find_send_by_phone`). | PASS |
+| Quiet hours | `test_quiet_hours_blocks_send` | PASS (cited) |
+| Bad webhook signatures 403 (Twilio + Resend) | **new** `test_twilio_bad_signature_is_403`, `test_resend_bad_signature_is_403` (endpoints now reject 403). Unit: `test_twilio_signature_validation`, `test_svix_signature_validation` | PASS |
+| Bounce/complaint auto-demote | `test_complaint_signal_demotes`; **new** `test_resend_bounce_and_complaint_auto_demote` (webhook → `complaint_signal` + `rung_demoted`) | PASS |
+| Scheduler idempotent tick | `test_tick_advances_due_sequence_steps` (same-minute `scheduler_runs` skip), `test_scheduler_hourly_crm_sync_idempotent` | PASS (cited) |
+| CAN-SPAM: sender identity + physical address field + working unsubscribe on sequence/nurture | **IMPLEMENTED** in `can_spam.py` (v2.2.5). Footer on commercial drafts; `GET/POST /unsubscribe` HMAC token records `EmailOptoutStore`; commercial send refuses opted-out recipients; Resend `List-Unsubscribe` header. Tests: `test_sequence_draft_carries_can_spam_footer`, `test_unsubscribe_endpoint_records_optout_and_blocks_send`, `test_unsubscribe_http_records_optout`, `test_outreach_send_refuses_opted_out_recipient` | PASS (implemented) |
+| One-to-one proposal emails = transactional | Documented in FEATURES.md; `test_proposal_and_nudge_are_transactional_no_commercial_footer` (no commercial footer on `build_body` / `build_nudge_body`) | PASS |
+| Live Resend+PDF / Twilio SID receipts | Not performed (no live keys) | **OWNER-OPEN** |
+
+### Gate 9 — CRM sync and extension
+
+| Item | Evidence | Verdict |
+|---|---|---|
+| Fake-server provider shapes | `test_resend_request_shape_via_fake_http_server`, `test_twilio_request_shape_via_fake_http_server` | PASS (cited) |
+| SFDC/HubSpot mapping + Sync now + auto refresh | `test_salesforce_sync_maps_into_csv_alias_rows`, `test_salesforce_mapper_computes_days_in_stage`, `test_hubspot_sync_maps_into_csv_alias_rows`, `test_crm_sync_endpoint_requires_pro`, `test_crm_sync_endpoint_ingests_salesforce_rows`, `test_scheduler_hourly_crm_sync_idempotent` | PASS (cited) |
+| Extension Bearer from pinned ID; cookie-only rejected | `test_bearer_post_from_extension_accepted_without_cookie`, `test_cookie_present_blocks_bearer_shortcut`, `test_invalid_bearer_cross_origin_rejected`, `test_preflight_allowlists_pinned_extension_origin` | PASS (cited) |
+| Live SFDC/HubSpot sandbox receipts | Not performed (no sandbox credentials) | **OWNER-OPEN** |
+
+### Gate 10 — Billing
+
+| Item | Evidence | Verdict |
+|---|---|---|
+| Stripe test-mode webhook (bad sig / stale ts rejected; activation) | `test_webhook_rejects_bad_signature_and_cannot_be_forged`, `test_webhook_rejects_stale_timestamp`, `test_webhook_signed_event_activates_metadata_tenant`, `test_webhook_delete_suspends_tenant` | PASS (cited) |
+| Cancellation survives restart | `test_stripe_cancellation_survives_restart_and_downgrades` | PASS (cited) |
+| Billing portal session | `test_billing_portal_creates_stripe_session`, `test_billing_portal_without_customer_or_key` | PASS (cited) |
+| Seat limits | `test_invite_seat_limit_enforced`, `test_free_tier_defaults_and_seat_cap` | PASS (cited) |
+| Live Stripe test-mode receipt (real test keys) | Not performed (no owner test keys) | **OWNER-OPEN** |
+
+### Gate 14 — Demo and sales
+
+| Item | Evidence | Verdict |
+|---|---|---|
+| `scripts/seed_demo.py` under 2 min | Ran on this host: **real 0.19s** (demo package with 60-opportunity CSV, stale exports, 5 proposal drafts, audit sample). Synthetic `.test`/`example.com`/555 data only | PASS |
+| Product sheet | `docs/PRODUCT_SHEET.md` (problem, ROI math, pricing $1,500 setup + $1,000–1,500/mo, included/not included) | PASS |
+| Pilot offer + DPA stub | `docs/PILOT_OFFER.md` (60-day pilot, $1,500 setup + $1,000–1,500/mo, data processing addendum stub) | PASS |
+| Loom walkthrough | Owner-side asset | **OWNER-OPEN** |
+| Prospect list 15+ | Owner-side asset | **OWNER-OPEN** |
+
+### Gate 8 / 12 re-check after this pass
+
+- FEATURES.md: CAN-SPAM row added; proposal/nudge documented as **transactional**;
+  webhook 403 + phone-fallback attribution noted. No new overclaims.
+- Data room: PRODUCT_SHEET.md + PILOT_OFFER.md added and match `entitlement.py`
+  pricing enforcement language (trial 14 days, seat caps). CHANGELOG v2.2.5
+  matches `HANDL_VERSION` `2.2.5` (Gate 0 consistency preserved).
+- Known honesty gap (one-push mock wiring) unchanged and still tracked in FEATURES.md.
+
+### OWNER-OPEN (unchanged — not faked)
+
+| Item | Why |
+|---|---|
+| Live Resend+PDF / Twilio SID receipts | Needs owner provider keys + verified sending domain |
+| Live SFDC / HubSpot sandbox receipts | Needs owner sandbox credentials |
+| Live Stripe test-mode receipt | Needs owner Stripe test keys |
+| Loom walkthrough + prospect list 15+ | Owner-side commercial assets |
+| D7 history scrub completion | Head of Security owns (not touched here) |
+| D8 secret rotation, Railway env/volume, deploy approval, consulting IP, LICENSE | Owner decisions |
+
+**Product-gate commit:** `5664a49` (feat v2.2.5 CAN-SPAM + webhook 403s + durability tests). Suite **470 green**.

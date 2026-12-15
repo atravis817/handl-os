@@ -27,7 +27,8 @@ Command Center (admin only).
 | Queue/policy send path | `POST /queue/{id}/send` → policy evaluate → caps → provider handoff. Provider resolved **fail-closed**: real Resend when `HANDL_RESEND_API_KEY` + `HANDL_EMAIL_FROM` set; mock only when `HANDL_ALLOW_MOCK_PROVIDERS=1`; otherwise `provider_not_configured` and nothing sent. |
 | Delivery providers (Resend / Twilio) | Real adapters with `provider_id` recorded in audit; attachment honesty helper; SMS body caps. |
 | TCPA / quiet hours | SMS opt-out registry (STOP/START webhook), quiet-hours gate (`HANDL_SMS_UTC_OFFSET_MINUTES`). |
-| Webhooks | `/webhooks/twilio`, `/webhooks/resend` — HMAC-verified bounce/complaint/STOP ingestion into existing complaint signals. |
+| CAN-SPAM (commercial email) | Sequence/nurture outreach carries sender identity, physical postal address field, and a working unsubscribe (`GET/POST /unsubscribe` HMAC token → `EmailOptoutStore`; commercial sends refuse opted-out recipients; `List-Unsubscribe` header on Resend sends). **One-to-one proposal follow-up and nudge emails are transactional** (they answer a specific customer interaction) and do not carry the commercial footer. |
+| Webhooks | `/webhooks/twilio`, `/webhooks/resend` — HMAC-verified bounce/complaint/STOP ingestion into existing complaint signals. Bad signatures rejected **403**. Inbound Twilio STOP/START attribute the tenant by outbound provider_id, with fallback to the phone we last messaged. |
 | Auth | Email/password signup, 6-digit verification before trial, sessions (HttpOnly/SameSite/Secure), lockout, role gates (owner/manager/rep/field-tech), reserved admin email. |
 | Stale re-engagement auto-enroll | Feeds sequences; first touch holds honestly at `needs-you` unless policy allows. |
 | Intake | Voice/photo/template deal context, sealed at rest (`token_seal`), retention purge, `read_pii` gate. |
