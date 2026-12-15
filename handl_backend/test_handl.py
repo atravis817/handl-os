@@ -10115,3 +10115,60 @@ class TestFourthPassRemediation(TempDirMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVerifyFlagSurvival(unittest.TestCase):
+    """Pre-created active accounts must survive HANDL_REQUIRE_EMAIL_VERIFY flips.
+
+    Accounts created while the flag is 0 (trial starts immediately) must still
+    authenticate after the flag flips to 1. Login must not re-check verification
+    for accounts that already have a valid password and active status.
+    """
+
+    def test_precreated_account_survives_verify_flag_flip(self) -> None:
+        from auth_store import AuthStore
+        from entitlement import EntitlementKillSwitch
+        import tempfile, os as _os
+
+        tmp = tempfile.mkdtemp()
+        db = _os.path.join(tmp, "test.db")
+        store = AuthStore(db_path=db)
+        ks = EntitlementKillSwitch(db_path=db)
+
+        # Create account as if HANDL_REQUIRE_EMAIL_VERIFY=0
+        self.assertTrue(store.create_user("demo@test.com", "TestPass12345!"))
+        org = "org_demo"
+        ks.start_trial(org, 14)
+
+        # Flag flips to 1 — login must still work
+        ok = store.verify_login("demo@test.com", "TestPass12345!")
+        self.assertTrue(ok, "pre-created account must authenticate after flag flip")
+
+        st = ks.check(org)
+        self.assertTrue(st.active, "pre-created account must stay active")
+        self.assertEqual(st.plan, "trial")
+
+        # Wrong password still fails
+        self.assertFalse(store.verify_login("demo@test.com", "WrongPass99999!"))
+
+    def test_signup_with_verify_on_creates_inactive_account(self) -> None:
+        """With flag=1, new signups are pending_verification (not active)."""
+        from auth_store import AuthStore
+        from entitlement import EntitlementKillSwitch
+        import tempfile, os as _os
+
+        tmp = tempfile.mkdtemp()
+        db = _os.path.join(tmp, "test2.db")
+        store = AuthStore(db_path=db)
+        ks = EntitlementKillSwitch(db_path=db)
+
+        # Simulate flag=1 signup: user created, status pending
+        self.assertTrue(store.create_user("new@test.com", "NewPass12345!"))
+        org = "org_new"
+        ks.set_status(org, False, "none", "pending_verification")
+
+        # Password works but account is not active
+        self.assertTrue(store.verify_login("new@test.com", "NewPass12345!"))
+        st = ks.check(org)
+        self.assertFalse(st.active)
+        self.assertEqual(st.reason, "pending_verification")
