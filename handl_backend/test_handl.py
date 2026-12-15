@@ -7422,6 +7422,20 @@ class TestRestartPersistence(TempDirMixin, unittest.TestCase):
         entry = dbmod.pop_override_code(rt2.db_path, "CODE-77")
         self.assertEqual((entry or {}).get("email"), "newbie@handl.test")
 
+    def test_stripe_cancellation_survives_restart_and_downgrades(self):
+        """customer.subscription.deleted persisted; after restart tenant is inactive."""
+        rt1 = self._runtime("restart-stripe.db")
+        tenant = "cancel-down@handl.test"
+        rt1.kill_switch.set_status(tenant, True, "pro", "active")
+        # Simulate Stripe cancellation webhook effect (what server.py does on
+        # customer.subscription.deleted): set_status False / unpaid_subscription.
+        rt1.kill_switch.set_status(tenant, False, "pro", "unpaid_subscription")
+        # New runtime over the same DB = process restart.
+        rt2 = self._runtime("restart-stripe.db")
+        status = rt2.kill_switch.check(tenant)
+        self.assertFalse(status.active, "cancellation must survive restart")
+        self.assertEqual(status.reason, "unpaid_subscription")
+
 
 class TestConcurrencySmoke(TempDirMixin, unittest.TestCase):
     """20 concurrent logins + /health: health p95 < 1s, no sqlite errors."""
