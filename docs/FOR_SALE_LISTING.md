@@ -1,16 +1,8 @@
 # Acquisition listing — handl-os (full product sale)
 
-## Demo access (no email code needed)
-- **URL:** https://handl-os-production.up.railway.app
-- **Email:** demo@handl-os.test
-- **Password:** HandlDemo2026!
-- Sign in → Movement tab → Mission → Pipeline. 14-day Pro trial included. Seeded with synthetic demo data (stale report, proposal follow-ups, audit trail).
+## Demo access
+Self-serve demo is on-request for now (email verification is enforced on the public URL — this is intentional security behavior). DM to get a walkthrough link or screenshot pack. Live app: https://handl-os-production.up.railway.app
 
-
-Paste-ready for Acquire.com, Tiny Acquisitions, IndieMaker, Flippa (free tiers).
-No client names, no secrets, no personal data. Do not attach the data room until NDA.
-
----
 
 ## Title
 
