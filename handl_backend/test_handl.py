@@ -16,6 +16,7 @@ import urllib.request
 import zipfile
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
+from unittest import mock
 
 from approval_queue import ApprovalQueue
 from entitlement import EntitlementKillSwitch
@@ -1998,7 +1999,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.2.5", html)
+        self.assertIn("v2.2.6", html)
 
     def test_mission_is_calm_daily_surface(self) -> None:
         """UI-12: Mission is one daily surface — KPI strip, needs-you lane, movement chips, one CTA."""
@@ -2791,13 +2792,13 @@ class TestIntakeFreeTierGate(HttpTestBase):
 
 
 class TestPhaseBVersionAndChrome(HttpTestBase):
-    def test_health_and_index_show_2_0_0(self) -> None:
+    def test_health_and_index_show_version(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.2.5")
+        self.assertEqual(res["version"], "2.2.6")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.2.5", html)
+        self.assertIn("v2.2.6", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2920,7 +2921,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.2.5")
+        self.assertEqual(m["whats_new"]["version"], "2.2.6")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -3064,7 +3065,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.2.5")
+        self.assertEqual(wn["version"], "2.2.6")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -5734,7 +5735,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.2.5",
+            "v2.2.6",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -7083,7 +7084,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.2.5",
+            "v2.2.6",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
@@ -9692,6 +9693,301 @@ class TestCanSpam(TempDirMixin, unittest.TestCase):
         res = handler_cls._send_outreach(inst, "t-out", "gone@example.com", "Hello commercial body.")
         self.assertFalse(res.get("ok"))
         self.assertEqual(res.get("error"), "email_opted_out")
+
+
+class TestOAuthLogin(HttpTestBase):
+    """OAuth LOGIN (identity) for Google/Microsoft: PKCE, single-use state, account link."""
+
+    def _configure_login_provider(self, provider: str = "google") -> None:
+        self.runtime.oauth.set_app_credentials(provider, f"{provider}-client-id", f"{provider}-secret")
+
+    def _start_login(self, provider: str = "google"):
+        return self.request(f"/auth/oauth/start?provider={provider}", method="GET")
+
+    def _callback(self, state: str, code: str = "authcode"):
+        return self._raw_get(f"/auth/oauth/callback?code={code}&state={urllib.parse.quote(state)}")
+
+    def _callback_error(self, state: str, code: str = "authcode"):
+        req = urllib.request.Request(self.url(f"/auth/oauth/callback?code={code}&state={urllib.parse.quote(state)}"), method="GET")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, resp.read(), resp.headers
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), exc.headers
+
+    def _fake_identity(self, email: str, verified: bool = True, subject: str = "sub-google-1"):
+        return {"email": email, "email_verified": verified, "subject": subject}
+
+    def test_oauth_login_happy_path_creates_account(self) -> None:
+        self._configure_login_provider("google")
+        code, start, _ = self._start_login("google")
+        self.assertEqual(code, 200)
+        self.assertIn("authorize_url", start)
+        self.assertIn("state", start)
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("oauth-new@example.com")
+        ):
+            code, body, hdrs = self._callback(start["state"])
+        self.assertEqual(code, 200)
+        self.assertIn("Signed in", body.decode("utf-8"))
+        set_cookie = hdrs.get("Set-Cookie", "")
+        self.assertIn("handl_session=", set_cookie)
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Lax", set_cookie)
+        self.assertIsNotNone(self.runtime.auth.get_user("oauth-new@example.com"))
+        self.assertFalse(self.runtime.auth.has_password("oauth-new@example.com"))
+        methods = self.runtime.auth.list_login_methods("oauth-new@example.com")
+        self.assertEqual([m["provider"] for m in methods], ["google"])
+        org_id = self.runtime.orgs.org_for_user("oauth-new@example.com")
+        self.assertTrue(org_id)
+        st = self.runtime.kill_switch.check(org_id)
+        self.assertTrue(st.active)  # provider-verified email starts the trial
+
+    def test_oauth_login_links_existing_account_by_verified_email(self) -> None:
+        self._configure_login_provider("google")
+        code, res, _ = self.request("/auth/signup", {"email": "oauth-link@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.request("/auth/verify", {"email": "oauth-link@example.com", "code": res["dev_code"]})
+        code, start, _ = self._start_login("google")
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("oauth-link@example.com", subject="sub-9")
+        ):
+            code, body, hdrs = self._callback(start["state"])
+        self.assertEqual(code, 200)
+        methods = self.runtime.auth.list_login_methods("oauth-link@example.com")
+        providers = [m["provider"] for m in methods]
+        self.assertIn("password", providers)
+        self.assertIn("google", providers)
+        self.assertTrue(self.runtime.auth.has_password("oauth-link@example.com"))
+
+    def test_oauth_state_is_single_use(self) -> None:
+        self._configure_login_provider("google")
+        code, start, _ = self._start_login("google")
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("oauth-once@example.com")
+        ):
+            code1, _, _ = self._callback(start["state"])
+            code2, body2, _ = self._callback_error(start["state"])
+        self.assertEqual(code1, 200)
+        self.assertEqual(code2, 400)
+        self.assertIn("did not complete", body2.decode("utf-8"))
+
+    def test_pkce_s256_in_authorize_url_and_verifier_used(self) -> None:
+        self._configure_login_provider("google")
+        code, start, _ = self._start_login("google")
+        self.assertEqual(code, 200)
+        url = start["authorize_url"]
+        self.assertIn("code_challenge=", url)
+        self.assertIn("code_challenge_method=S256", url)
+        self.assertIn("client_id=google-client-id", url)
+        # Single-use pending carries the verifier used at token exchange.
+        pending = self.runtime.oauth.pop_pending(start["state"])
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending.get("kind"), "login")
+        self.assertTrue(pending.get("verifier"))
+        self.assertEqual(pending.get("provider"), "google")
+        self.assertIn("/auth/oauth/callback", pending.get("redirect", ""))
+        captured = {}
+
+        def _fake_exchange(provider, client_id, client_secret, code, redirect_uri, verifier):
+            captured["verifier"] = verifier
+            captured["client_id"] = client_id
+            return {"access_token": "tok"}
+
+        self.runtime.oauth.save_pending(start["state"], pending)
+        with mock.patch("server.exchange_code", side_effect=_fake_exchange), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("oauth-pkce@example.com")
+        ):
+            code, _, _ = self._callback(start["state"])
+        self.assertEqual(code, 200)
+        self.assertEqual(captured.get("verifier"), pending.get("verifier"))
+        self.assertEqual(captured.get("client_id"), "google-client-id")
+
+    def test_oauth_refuses_unverified_email(self) -> None:
+        self._configure_login_provider("microsoft")
+        code, start, _ = self._start_login("microsoft")
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("unverified@example.com", verified=False)
+        ):
+            code, body, _ = self._callback_error(start["state"])
+        self.assertEqual(code, 400)
+        self.assertIn("verified email", body.decode("utf-8"))
+        self.assertIsNone(self.runtime.auth.get_user("unverified@example.com"))
+
+    def test_oauth_refuses_reserved_admin_email(self) -> None:
+        self._configure_login_provider("google")
+        code, start, _ = self._start_login("google")
+        reserved = self.config.admin_email.strip().lower()
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity(reserved)
+        ):
+            code, body, _ = self._callback_error(start["state"])
+        self.assertEqual(code, 403)
+        self.assertIn("reserved", body.decode("utf-8").lower())
+        self.assertIsNone(self.runtime.auth.get_user(reserved))
+
+    def test_oauth_login_honest_coming_soon_without_client_id(self) -> None:
+        # Runtime is shared per class — clear any credentials earlier tests installed.
+        for pid in ("google", "microsoft"):
+            self.runtime.oauth.set_app_credentials(pid, "", "")
+        code, res, _ = self.request("/auth/oauth/providers", method="GET")
+        self.assertEqual(code, 200)
+        by_id = {p["id"]: p for p in res["providers"]}
+        self.assertIn("google", by_id)
+        self.assertIn("microsoft", by_id)
+        for pid in ("google", "microsoft"):
+            self.assertFalse(by_id[pid]["configured"])
+            self.assertEqual(by_id[pid]["action_label"], "Coming soon")
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertIn('id="googleLoginBtn"', html)
+        self.assertIn('id="microsoftLoginBtn"', html)
+        self.assertIn("Coming soon", html)
+        self.assertNotIn("Sign in with Google", html)  # honest until configured
+
+    def test_oauth_login_shows_sign_in_with_when_configured(self) -> None:
+        self._configure_login_provider("google")
+        self.runtime.oauth.set_app_credentials("microsoft", "", "")
+        code, res, _ = self.request("/auth/oauth/providers", method="GET")
+        by_id = {p["id"]: p for p in res["providers"]}
+        self.assertTrue(by_id["google"]["configured"])
+        self.assertEqual(by_id["google"]["action_label"], "Sign in with Google")
+        self.assertFalse(by_id["microsoft"]["configured"])
+        self.assertEqual(by_id["microsoft"]["action_label"], "Coming soon")
+        code, body, _ = self._raw_get("/")
+        self.assertIn("Coming soon", body.decode("utf-8"))  # static default stays honest
+
+    def test_oauth_start_refuses_when_client_id_missing(self) -> None:
+        self.runtime.oauth.set_app_credentials("google", "", "")
+        code, body = self.request_error("/auth/oauth/start?provider=google", method="GET")
+        self.assertEqual(code, 400)
+        self.assertEqual(body.get("error"), "oauth_app_not_configured")
+
+    def test_login_methods_list_and_disconnect_rules(self) -> None:
+        self._configure_login_provider("google")
+        code, start, _ = self._start_login("google")
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("oauth-disconnect@example.com", subject="s1")
+        ):
+            code, body, hdrs = self._callback(start["state"])
+        self.assertEqual(code, 200)
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, sec, _ = self.request("/account/security", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual([m["provider"] for m in sec.get("login_methods", [])], ["google"])
+        self.assertFalse(sec.get("has_password"))
+        # Only method, no password: refuse disconnect.
+        code, body = self.request_error(
+            "/auth/disconnect_login", {"provider": "google"}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(body.get("error"), "set_password_first")
+        self.assertIsNotNone(self.runtime.auth.get_user("oauth-disconnect@example.com"))
+        self.assertIn("google", [m["provider"] for m in self.runtime.auth.list_login_methods("oauth-disconnect@example.com")])
+
+    def test_set_password_then_disconnect_falls_back_to_password(self) -> None:
+        self._configure_login_provider("google")
+        code, start, _ = self._start_login("google")
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("oauth-fallback@example.com", subject="s2")
+        ):
+            code, body, hdrs = self._callback(start["state"])
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, out, _ = self.request(
+            "/auth/set_password", {"password": "supersecret1"}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(out.get("has_password"))
+        self.assertIn("password", [m["provider"] for m in out.get("login_methods", [])])
+        code, out2, _ = self.request(
+            "/auth/disconnect_login", {"provider": "google"}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(out2.get("disconnected"), "google")
+        self.assertEqual([m["provider"] for m in out2.get("login_methods", [])], ["password"])
+        self.assertTrue(self.runtime.auth.has_password("oauth-fallback@example.com"))
+        # Password sign-in still works after disconnect.
+        code, login, hdrs2 = self.request(
+            "/auth/login", {"email": "oauth-fallback@example.com", "password": "supersecret1"}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(login["authenticated"])
+
+    def test_disconnect_second_oauth_is_allowed_without_password(self) -> None:
+        self._configure_login_provider("google")
+        self._configure_login_provider("microsoft")
+        for provider, sub in (("google", "g1"), ("microsoft", "m1")):
+            code, start, _ = self._start_login(provider)
+            with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+                "server.fetch_identity", return_value=self._fake_identity("oauth-two@example.com", subject=sub)
+            ):
+                code, body, hdrs = self._callback(start["state"])
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, out, _ = self.request(
+            "/auth/disconnect_login", {"provider": "google"}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual([m["provider"] for m in out.get("login_methods", [])], ["microsoft"])
+        code, body = self.request_error(
+            "/auth/disconnect_login", {"provider": "microsoft"}, headers={"Cookie": cookie}
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(body.get("error"), "set_password_first")
+
+    def test_session_cookie_flags_and_secure_when_https(self) -> None:
+        code, res, hdrs = self.request("/auth/signup", {"email": "cookie-flags@example.com", "password": "supersecret1"})
+        set_cookie = hdrs.get("Set-Cookie", "")
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Lax", set_cookie)
+        self.assertIn("Path=/", set_cookie)
+        self.assertNotIn("Secure", set_cookie)  # http origin in tests
+        self.runtime.config.allowed_origin = "https://handl.example"
+        try:
+            code, res2, hdrs2 = self.request(
+                "/auth/login", {"email": "cookie-flags@example.com", "password": "supersecret1"}
+            )
+            self.assertIn("Secure", hdrs2.get("Set-Cookie", ""))
+        finally:
+            self.runtime.config.allowed_origin = "http://localhost:9999"
+
+    def test_csrf_gate_holds_on_new_auth_posts(self) -> None:
+        code, body = self.request_error(
+            "/auth/set_password",
+            {"password": "supersecret1"},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "origin_not_allowed")
+        code, body = self.request_error(
+            "/auth/disconnect_login",
+            {"provider": "google"},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(code, 403)
+
+    def test_password_signup_email_verify_behavior_unchanged(self) -> None:
+        code, res, hdrs = self.request("/auth/signup", {"email": "pw-verify@example.com", "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res.get("verification_required"))
+        self.assertFalse(res.get("trial"))
+        self.assertIn("dev_code", res)
+        code, vres, _ = self.request("/auth/verify", {"email": "pw-verify@example.com", "code": res["dev_code"]})
+        self.assertEqual(code, 200)
+        self.assertTrue(vres.get("trial"))
+
+    def test_logout_all_stays_green_with_oauth_session(self) -> None:
+        self._configure_login_provider("google")
+        code, start, _ = self._start_login("google")
+        with mock.patch("server.exchange_code", return_value={"access_token": "tok"}), mock.patch(
+            "server.fetch_identity", return_value=self._fake_identity("oauth-logout@example.com")
+        ):
+            code, body, hdrs = self._callback(start["state"])
+        cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        sid = self.runtime.auth.create_session("oauth-logout@example.com")
+        code, out, _ = self.request("/auth/logout_all", {}, headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(out.get("revoked_sessions", 0), 2)
+        self.assertEqual(self.runtime.auth.get_session_email(sid), "")
 
 
 if __name__ == "__main__":

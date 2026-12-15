@@ -145,7 +145,7 @@ from digest import (
     build_digest,
 )
 
-HANDL_VERSION = "2.2.5"
+HANDL_VERSION = "2.2.6"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 

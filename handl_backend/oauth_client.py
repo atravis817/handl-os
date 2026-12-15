@@ -154,13 +154,13 @@ class OAuthStore:
             pass
 
     def pop_pending(self, state: str) -> Optional[Dict[str, str]]:
+        """Single-use: always consume both the in-memory and SQLite copy."""
         got = self._pending.pop(state, None)
-        if got is not None:
-            return got
         try:
-            return dbmod.pop_oauth_pending(str(self.db_path), state)
+            stored = dbmod.pop_oauth_pending(str(self.db_path), state)
         except Exception:
-            return None
+            stored = None
+        return got if got is not None else stored
 
     def upsert_token(self, tok: OAuthToken) -> None:
         self._conn.execute(
