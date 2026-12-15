@@ -4,8 +4,9 @@
 - **URL:** https://handl-os-production.up.railway.app
 - **Owner login:** demo.owner@handl-os.test / DemoPassw0rd!23
 - **Rep login:** demo.rep@handl-os.test / DemoPassw0rd!23
-- Both are active Handl Pro with a 60-opportunity synthetic pipeline (17 stale / 5 blank / 4 reps).
+- Both are active Handl Pro with a seeded synthetic pipeline (stale report + proposal follow-ups).
 - Sign in → Movement tab → Mission → Pipeline → Stale pipeline report → Proposal follow-up → Audit.
+- Public signup requires 6-digit email verification (security feature, working).
 
 
 ## Title
