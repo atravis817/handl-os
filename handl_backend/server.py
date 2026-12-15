@@ -366,6 +366,8 @@ class HandlRuntime:
         self._conn = sqlite3.connect(str(db_path) if db_path else str(data_dir() / "handl.db"), check_same_thread=False)
         self._conn.execute("PRAGMA busy_timeout=5000")
         self.oauth = OAuthStore(str(db_path) if db_path else "")
+        # HSEC: seal any legacy plaintext AI credentials at rest.
+        self.migrate_ai_credentials()
 
     def default_model_config(self) -> Dict[str, str]:
         return {"provider": "any-agentic-model", "model_id": "auto-router", "ai_connected": False}
@@ -394,6 +396,41 @@ class HandlRuntime:
                 pass
         return relay_stale_answer(self.stale_reports.get(tenant))
 
+    def _ensure_ai_credentials_table(self) -> None:
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_credentials (tenant_id TEXT PRIMARY KEY, provider TEXT, model_id TEXT, api_key TEXT)"
+        )
+
+    def _seal_ai_key(self, key: str) -> str:
+        from token_seal import seal
+        return seal(key or "")
+
+    def _unseal_ai_key(self, stored: str) -> str:
+        from token_seal import unseal
+        return unseal(stored or "")
+
+    def migrate_ai_credentials(self) -> int:
+        """Seal any legacy plaintext api_key rows. Returns count migrated."""
+        try:
+            self._ensure_ai_credentials_table()
+            rows = self._conn.execute(
+                "SELECT tenant_id, api_key FROM ai_credentials"
+            ).fetchall()
+            migrated = 0
+            for tid, stored in rows:
+                if not stored or stored.startswith("seal1:"):
+                    continue
+                self._conn.execute(
+                    "UPDATE ai_credentials SET api_key = ? WHERE tenant_id = ?",
+                    (self._seal_ai_key(stored), tid),
+                )
+                migrated += 1
+            if migrated:
+                self._conn.commit()
+            return migrated
+        except Exception:
+            return 0
+
     def save_model_config(self, tenant: str, provider: str, model_id: str, api_key: str = "") -> Dict[str, str]:
         existing = self.model_config.get(tenant, {})
         key = api_key.strip() if api_key else existing.get("api_key", "")
@@ -403,12 +440,10 @@ class HandlRuntime:
             "api_key": key,
         }
         try:
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS ai_credentials (tenant_id TEXT PRIMARY KEY, provider TEXT, model_id TEXT, api_key TEXT)"
-            )
+            self._ensure_ai_credentials_table()
             self._conn.execute(
                 "INSERT OR REPLACE INTO ai_credentials (tenant_id, provider, model_id, api_key) VALUES (?, ?, ?, ?)",
-                (tenant, provider, model_id, key),
+                (tenant, provider, model_id, self._seal_ai_key(key)),
             )
             self._conn.commit()
         except Exception:
@@ -419,14 +454,16 @@ class HandlRuntime:
         if tenant in self.model_config:
             return
         try:
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS ai_credentials (tenant_id TEXT PRIMARY KEY, provider TEXT, model_id TEXT, api_key TEXT)"
-            )
+            self._ensure_ai_credentials_table()
             row = self._conn.execute(
                 "SELECT provider, model_id, api_key FROM ai_credentials WHERE tenant_id = ?", (tenant,)
             ).fetchone()
             if row:
-                self.model_config[tenant] = {"provider": row[0], "model_id": row[1], "api_key": row[2] or ""}
+                self.model_config[tenant] = {
+                    "provider": row[0],
+                    "model_id": row[1],
+                    "api_key": self._unseal_ai_key(row[2] or ""),
+                }
         except Exception:
             pass
 

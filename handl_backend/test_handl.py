@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from http.server import HTTPServer
+from pathlib import Path
 
 from approval_queue import ApprovalQueue
 from entitlement import EntitlementKillSwitch
@@ -6873,6 +6874,83 @@ class TestPhase2QuickHardening(unittest.TestCase):
                 self.assertTrue(invokes_pip_audit, "installed pip-audit must be run")
         self.assertIn("bandit -q -r handl_backend", text)
         self.assertIn("-ll", text)
+
+
+class TestSealedCredentialsAtRest(TempDirMixin, unittest.TestCase):
+    """Phase 2 item 1: AI + integration keys sealed at rest."""
+
+    def setUp(self) -> None:
+        os.environ.setdefault("HANDL_TOKEN_KEY", "test-token-key-for-unit")
+        self.addCleanup(os.environ.pop, "HANDL_TOKEN_KEY", None)
+
+    def test_ai_credentials_api_key_is_sealed_in_sqlite(self) -> None:
+        from server import HandlConfig, HandlRuntime
+        import sqlite3
+        cfg = HandlConfig(admin_token="tok", session_secret="unit-session-secret")
+        rt = HandlRuntime(config=cfg, db_path=os.path.join(self._tmp, "seal-ai.db"))
+        rt.save_model_config("seal-ai@example.com", "openai", "gpt-4o-mini", "sk-plaintext-should-not-appear")
+        conn = sqlite3.connect(os.path.join(self._tmp, "seal-ai.db"))
+        row = conn.execute(
+            "SELECT api_key FROM ai_credentials WHERE tenant_id = ?", ("seal-ai@example.com",)
+        ).fetchone()
+        conn.close()
+        self.assertIsNotNone(row)
+        self.assertNotIn("sk-plaintext-should-not-appear", row[0] or "")
+        self.assertTrue((row[0] or "").startswith("seal1:"))
+        # Round-trip through load still yields the real key for the model adapter.
+        rt.model_config.pop("seal-ai@example.com", None)
+        rt.load_model_config("seal-ai@example.com")
+        self.assertEqual(rt.model_config["seal-ai@example.com"]["api_key"], "sk-plaintext-should-not-appear")
+
+    def test_ai_credentials_migrate_legacy_plaintext_on_boot(self) -> None:
+        import sqlite3
+        from server import HandlConfig, HandlRuntime
+        db = os.path.join(self._tmp, "seal-migrate.db")
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE ai_credentials (tenant_id TEXT PRIMARY KEY, provider TEXT, model_id TEXT, api_key TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO ai_credentials VALUES (?, ?, ?, ?)",
+            ("legacy@example.com", "openai", "gpt-4o-mini", "sk-legacy-plain"),
+        )
+        conn.commit()
+        conn.close()
+        rt = HandlRuntime(config=HandlConfig(admin_token="tok", session_secret="unit-session-secret"), db_path=db)
+        self.assertGreaterEqual(rt.migrate_ai_credentials(), 0)  # already migrated on boot
+        conn = sqlite3.connect(db)
+        stored = conn.execute(
+            "SELECT api_key FROM ai_credentials WHERE tenant_id = ?", ("legacy@example.com",)
+        ).fetchone()[0]
+        conn.close()
+        self.assertTrue(stored.startswith("seal1:"))
+        self.assertNotIn("sk-legacy-plain", stored)
+        rt.model_config.pop("legacy@example.com", None)
+        rt.load_model_config("legacy@example.com")
+        self.assertEqual(rt.model_config["legacy@example.com"]["api_key"], "sk-legacy-plain")
+
+    def test_integration_keys_json_values_are_sealed(self) -> None:
+        from integrations import IntegrationManager
+        store_path = os.path.join(self._tmp, "connections.json")
+        mgr = IntegrationManager(store_path=store_path)
+        mgr.set_api_key("hubspot", "pat-secret-integration-key", tenant="integ@example.com")
+        raw = Path(mgr.keys_path).read_text(encoding="utf-8")
+        self.assertNotIn("pat-secret-integration-key", raw)
+        self.assertIn("seal1:", raw)
+        self.assertTrue(mgr.has_api_key("hubspot", tenant="integ@example.com"))
+        self.assertEqual(mgr.get_api_key("hubspot", tenant="integ@example.com"), "pat-secret-integration-key")
+
+    def test_integration_keys_migrate_legacy_plaintext_file(self) -> None:
+        import json
+        from integrations import IntegrationManager
+        store_path = os.path.join(self._tmp, "connections2.json")
+        keys_path = Path(store_path).parent / "integration_keys.json"
+        keys_path.write_text(json.dumps({"legacy@example.com": {"hubspot": "pat-legacy-plain"}}), encoding="utf-8")
+        mgr = IntegrationManager(store_path=store_path)
+        self.assertEqual(mgr.get_api_key("hubspot", tenant="legacy@example.com"), "pat-legacy-plain")
+        raw = keys_path.read_text(encoding="utf-8")
+        self.assertNotIn("pat-legacy-plain", raw)
+        self.assertIn("seal1:", raw)
 
 
 if __name__ == "__main__":

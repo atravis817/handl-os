@@ -68,6 +68,16 @@ class IntegrationManager:
     def _norm_tenant(tenant: str) -> str:
         return (tenant or "").strip().lower()
 
+    @staticmethod
+    def _seal_key(value: str) -> str:
+        from token_seal import seal
+        return seal(value or "")
+
+    @staticmethod
+    def _unseal_key(stored: str) -> str:
+        from token_seal import unseal
+        return unseal(stored or "")
+
     def _load_keys(self) -> None:
         if not self.keys_path.exists():
             return
@@ -80,16 +90,34 @@ class IntegrationManager:
         # Nested {tenant: {plugin_id: key}} is current. Flat {plugin_id: key} is legacy.
         if raw and all(isinstance(v, str) for v in raw.values()):
             self._keys = {"__legacy__": dict(raw)}
-            return
-        nested: Dict[str, Dict[str, str]] = {}
-        for tenant, plugins in raw.items():
-            if isinstance(plugins, dict):
-                nested[str(tenant)] = {str(k): str(v) for k, v in plugins.items() if isinstance(v, str)}
-        self._keys = nested
+        else:
+            nested: Dict[str, Dict[str, str]] = {}
+            for tenant, plugins in raw.items():
+                if isinstance(plugins, dict):
+                    nested[str(tenant)] = {str(k): str(v) for k, v in plugins.items() if isinstance(v, str)}
+            self._keys = nested
+        if self._migrate_keys_to_sealed():
+            self._save_keys()
+
+    def _migrate_keys_to_sealed(self) -> bool:
+        """Seal any legacy plaintext values in memory. Returns True when something changed."""
+        changed = False
+        for tenant, plugins in self._keys.items():
+            for pid, val in list(plugins.items()):
+                if val and not val.startswith("seal1:"):
+                    plugins[pid] = self._seal_key(val)
+                    changed = True
+        return changed
 
     def _save_keys(self) -> None:
+        # Persist sealed values only (at-rest encryption via token_seal).
+        sealed = {
+            tenant: {pid: (val if (not val or val.startswith("seal1:")) else self._seal_key(val))
+                     for pid, val in plugins.items()}
+            for tenant, plugins in self._keys.items()
+        }
         tmp = self.keys_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._keys), encoding="utf-8")
+        tmp.write_text(json.dumps(sealed), encoding="utf-8")
         os.replace(tmp, self.keys_path)
         try:
             os.chmod(self.keys_path, 0o600)
@@ -265,7 +293,7 @@ class IntegrationManager:
             raise KeyError(f"Plugin '{plugin_id}' not found.")
         keys = self._keys.setdefault(t, {})
         if api_key:
-            keys[plugin_id] = api_key
+            keys[plugin_id] = self._seal_key(api_key)
         else:
             keys.pop(plugin_id, None)
         self._save_keys()
@@ -282,7 +310,7 @@ class IntegrationManager:
 
     def get_api_key(self, plugin_id: str, tenant: str = "") -> str:
         t = self._norm_tenant(tenant)
-        return self._keys.get(t, {}).get(plugin_id, "")
+        return self._unseal_key(self._keys.get(t, {}).get(plugin_id, ""))
 
     def mark_imported(self, plugin_id: str, tenant: str = "") -> Dict:
         t = self._require_tenant(tenant)
