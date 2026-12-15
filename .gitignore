@@ -22,6 +22,8 @@ Handl.app/
 
 # Tool output
 .playwright-cli/
+
+# OAuth client credentials live outside the repo at ~/.config/handl/oauth-apps/
 oauth-apps/
 tools/node_modules/
 Handl Sync.command
