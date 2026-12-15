@@ -392,7 +392,7 @@ class SequenceEngine:
             if not enr or enr.get("status") != "active":
                 continue
             sandbox = (step.get("detail") or "") == "sandbox"
-            draft_text = self._draft_for(step, enr, draft_fn)
+            draft_text = self._draft_for(step, enr, draft_fn, tenant_id=tid)
             item = None
             if queue is not None:
                 item = queue.enqueue(
@@ -424,20 +424,37 @@ class SequenceEngine:
             })
         return created
 
-    def _draft_for(self, step: Dict[str, Any], enrollment: Dict[str, Any], draft_fn: Any) -> str:
+    def _draft_for(
+        self,
+        step: Dict[str, Any],
+        enrollment: Dict[str, Any],
+        draft_fn: Any,
+        tenant_id: str = "",
+    ) -> str:
         name = enrollment.get("contact_email") or enrollment.get("opportunity_id") or "there"
+        body = ""
         if draft_fn is not None:
             try:
                 text = draft_fn(step.get("task_type", "followup_touch"), {"customer_name": name})
                 if text:
-                    return str(text)
+                    body = str(text)
             except Exception:
-                pass
-        task_type = step.get("task_type", "followup_touch")
-        return (
-            f"[sequence:{step.get('kind', 'draft')}] Follow up with {name} "
-            f"({enrollment.get('opportunity_id', '')}) — step {step.get('step_index', 0) + 1}, "
-            f"task '{task_type}'. Estimates are preliminary and subject to site survey, utility, and AHJ approval."
+                body = ""
+        if not body:
+            task_type = step.get("task_type", "followup_touch")
+            body = (
+                f"[sequence:{step.get('kind', 'draft')}] Follow up with {name} "
+                f"({enrollment.get('opportunity_id', '')}) — step {step.get('step_index', 0) + 1}, "
+                f"task '{task_type}'. Estimates are preliminary and subject to site survey, utility, and AHJ approval."
+            )
+        # Sequence/nurture outreach is commercial: CAN-SPAM footer is required.
+        from can_spam import apply_commercial_footer
+
+        return apply_commercial_footer(
+            body,
+            kind="outreach",
+            tenant_id=tenant_id,
+            email=enrollment.get("contact_email") or "",
         )
 
     def mark_reply(

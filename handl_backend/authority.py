@@ -543,6 +543,40 @@ class AuthorityStore:
                 }
         return None
 
+    def find_send_by_phone(self, phone: str) -> Optional[Dict[str, Any]]:
+        """Most recent send_handed_off to this phone (inbound STOP/START attribution).
+
+        Inbound Twilio MessageSid is not our outbound provider_id, so opt-out
+        webhooks resolve the tenant from the phone we last messaged.
+        """
+        num = (phone or "").strip()
+        digits = "".join(c for c in num if c.isdigit())
+        if len(digits) < 10:
+            return None
+        rows = self._conn.execute(
+            """SELECT audit_id, tenant_id, agent_id, action, authority_state, policy_clause,
+                      before_json, after_json, reversibility, reversible, actor, detail, ts, ts_epoch
+               FROM authority_audit
+               WHERE action = 'send_handed_off'
+               ORDER BY seq DESC LIMIT 200"""
+        ).fetchall()
+        for r in rows:
+            after = json.loads(r[7] or "{}")
+            before = json.loads(r[6] or "{}")
+            for field in (after, before):
+                for key in ("to_email", "to_phone", "phone"):
+                    val = str(field.get(key) or "")
+                    vd = "".join(c for c in val if c.isdigit())
+                    if vd and vd[-10:] == digits[-10:]:
+                        return {
+                            "audit_id": r[0], "tenant_id": r[1], "agent_id": r[2], "action": r[3],
+                            "authority_state": r[4], "policy_clause": r[5],
+                            "before": before, "after": after,
+                            "reversibility": r[8], "reversible": bool(r[9]), "actor": r[10], "detail": r[11],
+                            "ts": r[12], "ts_epoch": r[13],
+                        }
+        return None
+
     def verify_audit_chain(self, tenant_id: str) -> Dict[str, Any]:
         """Verify hash chain integrity for a tenant. Returns {ok, count, broken_at}."""
         tid = (tenant_id or "").strip().lower()
@@ -927,13 +961,20 @@ class AuthorityStore:
 
         skeleton = row[1] or ""
         th = row[0] or template_hash(ttype, skeleton)
+        # CAN-SPAM commercial footers are appended at draft/send time and are not
+        # part of the pinned skeleton. Strip a recognized footer before comparing.
+        try:
+            from can_spam import strip_commercial_footer
+            body_for_pin = strip_commercial_footer(draft_text or "")
+        except Exception:
+            body_for_pin = draft_text or ""
         # No placeholders: draft must be the skeleton itself (exact match).
         if not extract_placeholders(skeleton):
-            if (draft_text or "").strip() == skeleton.strip():
+            if body_for_pin.strip() == skeleton.strip():
                 return True, th
             return False, template_hash(ttype, draft_text or "")
         # Skeleton has placeholders: verify render(skeleton, facts) == draft.
-        ok, reason = verify_template_render(skeleton, ttype, draft_text, facts or {})
+        ok, reason = verify_template_render(skeleton, ttype, body_for_pin, facts or {})
         if ok:
             return True, th
         return False, template_hash(ttype, draft_text or "")

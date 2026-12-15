@@ -142,7 +142,7 @@ from digest import (
     build_digest,
 )
 
-HANDL_VERSION = "2.2.4"
+HANDL_VERSION = "2.2.5"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -5270,6 +5270,55 @@ refreshSessionState().then(() => {
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_html(self, code: int, html: str) -> None:
+            body = html.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _handle_unsubscribe(self) -> bool:
+            """Working CAN-SPAM unsubscribe. GET shows confirm; both record opt-out."""
+            from urllib.parse import parse_qs, urlparse
+
+            raw = self.path.split("?", 1)[1] if "?" in self.path else ""
+            params = {k: (vs[0] if vs else "") for k, vs in parse_qs(raw).items()}
+            if self.path.startswith("/unsubscribe"):
+                if self.path.split("?")[0] not in ("/unsubscribe", "/unsubscribe/"):
+                    return False
+            else:
+                return False
+            email = (params.get("e") or params.get("email") or "").strip()
+            tenant = (params.get("t") or params.get("tenant") or "").strip()
+            token = (params.get("s") or params.get("token") or "").strip()
+            from can_spam import EmailOptoutStore, verify_unsubscribe_token
+
+            ok = bool(email and tenant and verify_unsubscribe_token(tenant, email, token))
+            if ok:
+                EmailOptoutStore(db_path=runtime.db_path).opt_out(tenant, email, reason="unsubscribe")
+                try:
+                    runtime.queue._log(tenant, email, "EMAIL_UNSUBSCRIBE")
+                except Exception:
+                    pass
+            if self.command == "GET":
+                title = "Unsubscribed" if ok else "Unsubscribe link invalid"
+                msg = (
+                    "You are unsubscribed. You will not receive further commercial email at this address."
+                    if ok
+                    else "This unsubscribe link is not valid. Contact your representative to be removed."
+                )
+                self._send_html(
+                    200 if ok else 400,
+                    f"<!doctype html><html><head><meta charset='utf-8'><title>{title}</title></head>"
+                    f"<body style='font-family:sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;'>"
+                    f"<h1>{title}</h1><p>{msg}</p></body></html>",
+                )
+                return True
+            self._send_json(200 if ok else 400, {"unsubscribed": ok, "email": email[:64] if ok else ""})
+            return True
+
         def _send_static(self, filename: str, content_type: str) -> None:
             path = os.path.join(os.path.dirname(__file__), filename)
             with open(path, "rb") as f:
@@ -5618,8 +5667,19 @@ refreshSessionState().then(() => {
             Returns {ok, provider, provider_id, error}. Never called unless policy allows.
             Fail-closed: missing provider credentials => provider_not_configured,
             nothing is sent (no silent mock fallback in production).
+            Sequence/nurture outreach is commercial: CAN-SPAM footer applied,
+            email opt-outs refuse the send.
             """
+            from can_spam import EmailOptoutStore, apply_commercial_footer, list_unsubscribe_header
+
             subject = __import__("industry_packs").outbound_subject()
+            optouts = EmailOptoutStore(db_path=runtime.db_path)
+            if optouts.is_opted_out(tenant, to_email):
+                runtime.queue._log(tenant, to_email, "OUTREACH_BLOCKED:email_opted_out")
+                return {"ok": False, "provider": "none", "provider_id": "", "error": "email_opted_out"}
+            body_text = apply_commercial_footer(
+                body_text, kind="outreach", tenant_id=tenant, email=to_email
+            )
             from delivery_providers import resolve_email_provider
             resolved = resolve_email_provider()
             if not resolved.get("ok"):
@@ -5633,9 +5693,13 @@ refreshSessionState().then(() => {
                 }
             provider = resolved["instance"]
             try:
+                metadata = {"tenant_id": tenant, "path": "outreach"}
+                unsub = list_unsubscribe_header(tenant, to_email)
+                if unsub:
+                    metadata["list_unsubscribe"] = unsub
                 sent = provider.send(
                     [to_email], subject, body_text,
-                    metadata={"tenant_id": tenant, "path": "outreach"},
+                    metadata=metadata,
                 )
                 if sent.get("ok"):
                     runtime.queue._log(tenant, to_email, "OUTREACH_SENT")
@@ -5712,6 +5776,11 @@ refreshSessionState().then(() => {
             )
             if self.path.split("?")[0] in _mutating:
                 self._send_json(405, {"error": "method_not_allowed", "message": "Use POST for this endpoint."})
+                return
+            # CAN-SPAM unsubscribe links arrive as GET from email clients. Token-authenticated,
+            # idempotent, scoped to one tenant+email — not an app state mutation.
+            if self.path.split("?")[0] in ("/unsubscribe", "/unsubscribe/"):
+                self._handle_unsubscribe()
                 return
             if self.path == "/" or self.path.startswith("/?"):
                 html = INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).replace(
@@ -6800,6 +6869,11 @@ loadTenants();
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
+            # Token-authenticated one-click unsubscribe (List-Unsubscribe-Post).
+            # Allowed cross-origin: the HMAC token is the auth, not a session cookie.
+            if self.path.split("?")[0] in ("/unsubscribe", "/unsubscribe/"):
+                self._handle_unsubscribe()
+                return
             # Phase 6: the extension's /import/page POST is the one cross-origin
             # path the CSRF gate allows — Bearer handl_pub_* key, never a cookie.
             ext_tenant = self._extension_import_tenant()
@@ -7327,7 +7401,7 @@ loadTenants();
                 except Exception:
                     form = {}
                 if not auth_token or not verify_twilio_signature(auth_token, url, form, sig):
-                    self._send_json(401, {"error": "invalid_twilio_signature"})
+                    self._send_json(403, {"error": "invalid_twilio_signature"})
                     return
                 msg_sid = (form.get("MessageSid") or form.get("SmsSid") or "").strip()
                 from_phone = (form.get("From") or "").strip()
@@ -7338,9 +7412,13 @@ loadTenants();
                     if not first_time:
                         self._send_json(200, {"received": True, "duplicate": True})
                         return
-                # Tenant attribution ONLY from our own send_handed_off rows (provider_id).
+                # Tenant attribution: our own send_handed_off rows first (provider_id),
+                # then the phone we last messaged (inbound MessageSid is not our SID).
                 row = runtime.authority.find_send_by_provider_id(msg_sid) if msg_sid else None
                 tenant = (row or {}).get("tenant_id", "") if row else ""
+                if not tenant and from_phone:
+                    row = runtime.authority.find_send_by_phone(from_phone)
+                    tenant = (row or {}).get("tenant_id", "") if row else ""
                 kind = classify_sms_reply(body)
                 optouts = SmsOptoutStore(db_path=runtime.db_path)
                 if kind == "stop":
@@ -7379,7 +7457,7 @@ loadTenants();
                 msg_ts = self.headers.get("svix-timestamp", "") or self.headers.get("Svix-Timestamp", "")
                 msg_sig = self.headers.get("svix-signature", "") or self.headers.get("Svix-Signature", "")
                 if not secret or not verify_svix_signature(secret, msg_id, msg_ts, raw_bytes, msg_sig):
-                    self._send_json(401, {"error": "invalid_svix_signature"})
+                    self._send_json(403, {"error": "invalid_svix_signature"})
                     return
                 event_id = msg_id or ""
                 if not event_id:

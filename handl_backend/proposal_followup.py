@@ -74,6 +74,8 @@ DEFAULT_COMPANY_PROFILE: Dict[str, Any] = {
         "production guarantee",
     ],
     "blurb_extra": "",
+    # Physical postal address for commercial (sequence/nurture) footers.
+    "physical_address": "",
     # User signature block (playbook: name / company / phone).
     "signature_name": "",
     "signature_phone": "",

@@ -1998,7 +1998,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.2.4", html)
+        self.assertIn("v2.2.5", html)
 
     def test_mission_is_calm_daily_surface(self) -> None:
         """UI-12: Mission is one daily surface — KPI strip, needs-you lane, movement chips, one CTA."""
@@ -2794,10 +2794,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.2.4")
+        self.assertEqual(res["version"], "2.2.5")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.2.4", html)
+        self.assertIn("v2.2.5", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2920,7 +2920,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.2.4")
+        self.assertEqual(m["whats_new"]["version"], "2.2.5")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -3064,7 +3064,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.2.4")
+        self.assertEqual(wn["version"], "2.2.5")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -5734,7 +5734,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.2.4",
+            "v2.2.5",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -7083,7 +7083,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.2.4",
+            "v2.2.5",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
@@ -9360,6 +9360,338 @@ class TestHonestUiPhase6(HttpTestBase):
             os.environ.pop("HANDL_STRIPE_SECRET_KEY", None)
         self.assertEqual(code, 404)
         self.assertEqual(res.get("error"), "no_billing_customer")
+
+
+class TestDurabilityReceipts(TempDirMixin, unittest.TestCase):
+    """Gate 5: idempotent migrations (boot twice) + webhook replay-once."""
+
+    def test_migrations_boot_twice_noop_schema_migrations_versions(self):
+        import sqlite3
+        import db as dbmod
+
+        db_path = os.path.join(self._tmp, "boot-twice.db")
+        conn = sqlite3.connect(db_path)
+        try:
+            first = dbmod.run_migrations(conn)
+            self.assertTrue(first, "first boot must apply migrations")
+            versions_first = sorted(
+                int(r[0]) for r in conn.execute("SELECT version FROM schema_migrations")
+            )
+            self.assertEqual(versions_first, sorted(first))
+            self.assertTrue(versions_first, "schema_migrations must record versions")
+            # Second boot: no new versions, same schema_migrations rows.
+            second = dbmod.run_migrations(conn)
+            self.assertEqual(second, [], "second boot must be a no-op")
+            versions_second = sorted(
+                int(r[0]) for r in conn.execute("SELECT version FROM schema_migrations")
+            )
+            self.assertEqual(versions_first, versions_second)
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM schema_migrations").fetchone()[0],
+                len(versions_first),
+                "schema_migrations must not accumulate duplicate version rows",
+            )
+        finally:
+            conn.close()
+        # Store re-bootstrap against the same file is also a no-op.
+        from approval_queue import ApprovalQueue
+        from authority import AuthorityStore
+
+        q = ApprovalQueue(db_path=db_path)
+        a = AuthorityStore(db_path=db_path)
+        self.assertIsNotNone(q)
+        self.assertIsNotNone(a)
+        conn = sqlite3.connect(db_path)
+        try:
+            third = dbmod.run_migrations(conn)
+            self.assertEqual(third, [])
+        finally:
+            conn.close()
+
+    def test_webhook_event_remember_replay_once(self):
+        import db as dbmod
+
+        db_path = os.path.join(self._tmp, "replay.db")
+        self.assertTrue(dbmod.remember_webhook_event(db_path, "evt_test_1"))
+        self.assertFalse(dbmod.remember_webhook_event(db_path, "evt_test_1"), "replay must be rejected")
+        self.assertTrue(dbmod.remember_webhook_event(db_path, "evt_test_2"))
+
+
+class TestStripeWebhookReplayOnce(HttpTestBase):
+    """Gate 5: a signed Stripe test event is processed once; replay is acked as duplicate."""
+
+    def test_stripe_webhook_replay_once_on_signed_event(self):
+        body = {"id": "evt_replay_1", "type": "invoice.paid", "data": {"object": {"metadata": {"tenant_id": "stripe-replay@example.com"}}}}
+        payload = json.dumps(body).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = _stripe_sig(STRIPE_SECRET, payload, ts)
+        headers = {"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"}
+        req = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload, headers=headers, method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            first = json.loads(resp.read().decode() or "{}")
+        self.assertTrue(first.get("received"))
+        self.assertNotIn("duplicate", first)
+        # Same event id again: ack, but marked duplicate (processed once).
+        req2 = urllib.request.Request(
+            self.url("/billing/webhook"), data=payload, headers=headers, method="POST",
+        )
+        with urllib.request.urlopen(req2) as resp2:
+            second = json.loads(resp2.read().decode() or "{}")
+        self.assertTrue(second.get("received"))
+        self.assertTrue(second.get("duplicate"))
+
+
+class TestGate7WebhookCompliance(HttpTestBase):
+    """Gate 7: bad webhook signatures 403 (Twilio + Resend), STOP/START, bounce demote."""
+
+    def _post_form(self, path: str, form: dict, headers: dict = None):
+        data = urllib.parse.urlencode(form).encode("utf-8")
+        hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(self.url(path), data=data, headers=hdrs, method="POST")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                raw = resp.read().decode("utf-8") or "{}"
+                return resp.status, json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8") or "{}"
+            return exc.code, (json.loads(raw) if raw.strip() else {})
+
+    def _post_raw(self, path: str, raw: bytes, headers: dict):
+        req = urllib.request.Request(self.url(path), data=raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                body = resp.read().decode("utf-8") or "{}"
+                return resp.status, json.loads(body) if body.strip() else {}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8") or "{}"
+            return exc.code, (json.loads(body) if body.strip() else {})
+
+    def test_twilio_bad_signature_is_403(self):
+        os.environ["HANDL_TWILIO_TOKEN"] = "tw-token-test"
+        try:
+            code, res = self._post_form(
+                "/webhooks/twilio",
+                {"From": "+15551234567", "Body": "STOP", "MessageSid": "SM_bad"},
+                headers={"X-Twilio-Signature": "forged"},
+            )
+        finally:
+            os.environ.pop("HANDL_TWILIO_TOKEN", None)
+        self.assertEqual(code, 403)
+        self.assertEqual(res.get("error"), "invalid_twilio_signature")
+
+    def test_resend_bad_signature_is_403(self):
+        os.environ["HANDL_RESEND_WEBHOOK_SECRET"] = "whsec_resend_test"
+        try:
+            code, res = self._post_raw(
+                "/webhooks/resend",
+                b'{"type":"email.bounced","data":{"id":"e1"}}',
+                {"Content-Type": "application/json", "svix-id": "m1", "svix-timestamp": "1700000000", "svix-signature": "v1,forged"},
+            )
+        finally:
+            os.environ.pop("HANDL_RESEND_WEBHOOK_SECRET", None)
+        self.assertEqual(code, 403)
+        self.assertEqual(res.get("error"), "invalid_svix_signature")
+
+    def test_twilio_stop_then_start_opt_out_and_in(self):
+        from delivery_providers import SmsOptoutStore, twilio_signature
+
+        os.environ["HANDL_TWILIO_TOKEN"] = "tw-token-opt"
+        optouts = SmsOptoutStore(db_path=self.runtime.db_path)
+        phone = "+15550009999"
+        tenant = "opt@example.com"
+        try:
+            # Seed attribution: a send_handed_off row so STOP can resolve the tenant.
+            # to_email holds the SMS phone (outbound audit uses the same field).
+            self.runtime.authority.record_send_handed_off(
+                tenant_id=tenant, agent_id="closer", item_id="i-opt", to_email=phone,
+                provider="twilio", provider_id="SM_opt1", actor=tenant,
+                authority_state="human_approved",
+            )
+            host = f"127.0.0.1:{self.port}"
+            url = f"https://{host}/webhooks/twilio"
+            stop_form = {"From": phone, "Body": "STOP", "MessageSid": "SM_opt1"}
+            sig = twilio_signature("tw-token-opt", url, stop_form)
+            code, res = self._post_form(
+                "/webhooks/twilio", stop_form, headers={"X-Twilio-Signature": sig},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(res.get("action"), "opt_out")
+            self.assertTrue(optouts.is_opted_out(tenant, phone))
+
+            start_form = {"From": phone, "Body": "START", "MessageSid": "SM_opt2"}
+            sig2 = twilio_signature("tw-token-opt", url, start_form)
+            code2, res2 = self._post_form(
+                "/webhooks/twilio", start_form, headers={"X-Twilio-Signature": sig2},
+            )
+            self.assertEqual(code2, 200)
+            self.assertEqual(res2.get("action"), "opt_in")
+            self.assertFalse(optouts.is_opted_out(tenant, phone))
+        finally:
+            os.environ.pop("HANDL_TWILIO_TOKEN", None)
+
+    def test_resend_bounce_and_complaint_auto_demote(self):
+        import base64
+
+        os.environ["HANDL_RESEND_WEBHOOK_SECRET"] = "whsec_demote"
+        secret = "whsec_demote"
+        tenant = "bounce@example.com"
+        try:
+            for provider_id, event_type in (
+                ("em_bounce_1", "email.bounced"),
+                ("em_compl_1", "email.complained"),
+            ):
+                self.runtime.authority.record_send_handed_off(
+                    tenant_id=tenant, agent_id="closer", item_id=f"i-{provider_id}",
+                    to_email="c@d.com", provider="resend", provider_id=provider_id,
+                    actor=tenant, authority_state="human_approved",
+                )
+                body = json.dumps({"type": event_type, "data": {"id": provider_id, "email_id": provider_id}}).encode()
+                msg_id, ts = f"sv_{provider_id}", str(int(time.time()))
+                signed = f"{msg_id}.{ts}.".encode() + body
+                sig = base64.b64encode(
+                    hmac.new(secret.encode(), signed, hashlib.sha256).digest()
+                ).decode()
+                code, res = self._post_raw(
+                    "/webhooks/resend",
+                    body,
+                    {
+                        "Content-Type": "application/json",
+                        "svix-id": msg_id,
+                        "svix-timestamp": ts,
+                        "svix-signature": f"v1,{sig}",
+                    },
+                )
+                self.assertEqual(code, 200, res)
+                self.assertTrue(res.get("received"))
+                self.assertTrue(res.get("handled"))
+            audit = self.runtime.authority.list_audit(tenant, limit=30)
+            self.assertTrue(any(a["action"] == "complaint_signal" for a in audit))
+            self.assertTrue(any(a["action"] == "rung_demoted" for a in audit))
+            self.assertEqual(self.runtime.authority.get_rung(tenant, "closer"), "draft_only")
+        finally:
+            os.environ.pop("HANDL_RESEND_WEBHOOK_SECRET", None)
+
+    def test_unsubscribe_http_records_optout(self):
+        from can_spam import EmailOptoutStore, unsubscribe_token
+
+        tenant, email = "unsub-http@example.com", "buyer@example.com"
+        tok = unsubscribe_token(tenant, email)
+        # GET (email link): HTML confirmation + records opt-out.
+        status, raw, _ = self._raw_get(
+            f"/unsubscribe?e={urllib.parse.quote(email)}&t={urllib.parse.quote(tenant)}&s={tok}"
+        )
+        self.assertEqual(status, 200)
+        self.assertIn(b"Unsubscribed", raw)
+        store = EmailOptoutStore(db_path=self.runtime.db_path)
+        self.assertTrue(store.is_opted_out(tenant, email))
+        # POST one-click: JSON ack.
+        code, res = self.request_error(
+            f"/unsubscribe?e={urllib.parse.quote(email)}&t={urllib.parse.quote(tenant)}&s={tok}",
+            body={}, method="POST",
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res.get("unsubscribed"))
+        # Invalid token is refused.
+        code2, res2 = self.request_error(
+            f"/unsubscribe?e={urllib.parse.quote(email)}&t={urllib.parse.quote(tenant)}&s=bad",
+            body={}, method="POST",
+        )
+        self.assertEqual(code2, 400)
+        self.assertFalse(res2.get("unsubscribed"))
+
+
+class TestCanSpam(TempDirMixin, unittest.TestCase):
+    """Gate 7 CAN-SPAM: commercial footer + working unsubscribe; proposal is transactional."""
+
+    def test_sequence_draft_carries_can_spam_footer(self):
+        from datetime import datetime, timezone
+
+        from sequences import SequenceEngine
+
+        os.environ["HANDL_SENDER_IDENTITY"] = "Acme Solar Co"
+        os.environ["HANDL_COMPANY_POSTAL_ADDRESS"] = "100 Main St, Springfield, ST 00000"
+        try:
+            eng = SequenceEngine(db_path=os.path.join(self._tmp, "canspam-seq.db"))
+            seq = eng.create_sequence(
+                "t-spam",
+                "nurture",
+                steps=[{"kind": "draft", "delay_days": 0, "task_type": "followup_touch"}],
+            )
+            eng.enroll("t-spam", seq["id"], "OPP-SPAM-1", contact_email="buyer@example.com")
+            eng._conn.execute(
+                "UPDATE sequence_steps SET due_at = '2020-01-01T00:00:00+00:00' WHERE tenant_id = ?",
+                ("t-spam",),
+            )
+            eng._conn.commit()
+            created = eng.advance("t-spam", now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+            self.assertEqual(len(created), 1)
+            body = created[0]["draft_text"]
+            self.assertIn("Acme Solar Co", body)
+            self.assertIn("100 Main St, Springfield, ST 00000", body)
+            self.assertIn("Unsubscribe:", body)
+            self.assertIn("/unsubscribe?", body)
+        finally:
+            os.environ.pop("HANDL_SENDER_IDENTITY", None)
+            os.environ.pop("HANDL_COMPANY_POSTAL_ADDRESS", None)
+
+    def test_proposal_and_nudge_are_transactional_no_commercial_footer(self):
+        from proposal_followup import build_body, build_nudge_body, DEFAULT_COMPANY_PROFILE
+
+        body = build_body(
+            customer_name="Jane",
+            quote={"monthly_payment": "100", "system_size": "5 kW"},
+            company_profile=dict(DEFAULT_COMPANY_PROFILE, company_name="Acme"),
+            signature={"name": "Sam", "company": "Acme", "phone": "555"},
+        )
+        self.assertNotIn("Unsubscribe:", body)
+        nudge = build_nudge_body(customer_name="Jane", signature={"name": "Sam", "company": "Acme", "phone": "555"})
+        self.assertNotIn("Unsubscribe:", nudge)
+
+    def test_unsubscribe_endpoint_records_optout_and_blocks_send(self):
+        from can_spam import (
+            EmailOptoutStore,
+            apply_commercial_footer,
+            unsubscribe_token,
+            unsubscribe_url,
+            verify_unsubscribe_token,
+        )
+
+        tenant, email = "unsub@example.com", "buyer@example.com"
+        tok = unsubscribe_token(tenant, email)
+        self.assertTrue(verify_unsubscribe_token(tenant, email, tok))
+        self.assertFalse(verify_unsubscribe_token(tenant, email, "deadbeef"))
+        url = unsubscribe_url(tenant, email)
+        self.assertIn("/unsubscribe?", url)
+        self.assertIn("s=" + tok, url)
+        foot = apply_commercial_footer("Hello there.", kind="outreach", tenant_id=tenant, email=email)
+        self.assertIn("Unsubscribe:", foot)
+        self.assertIn(tok, foot)
+        # Transactional kinds never get the footer.
+        tfoot = apply_commercial_footer("Hi Jane.", kind="proposal_followup", tenant_id=tenant, email=email)
+        self.assertNotIn("Unsubscribe:", tfoot)
+        # Store: opt-out then commercial send must refuse.
+        store = EmailOptoutStore(db_path=os.path.join(self._tmp, "unsub.db"))
+        self.assertFalse(store.is_opted_out(tenant, email))
+        store.opt_out(tenant, email, reason="unsubscribe")
+        self.assertTrue(store.is_opted_out(tenant, email))
+
+    def test_outreach_send_refuses_opted_out_recipient(self):
+        from can_spam import EmailOptoutStore
+        from server import HandlConfig, HandlRuntime, create_handler
+
+        dbp = os.path.join(self._tmp, "outreach-optout.db")
+        cfg = HandlConfig(admin_token=ADMIN_TOKEN, session_secret=SESSION_SECRET, dev_mode=True)
+        rt = HandlRuntime(config=cfg, db_path=dbp)
+        EmailOptoutStore(db_path=dbp).opt_out("t-out", "gone@example.com")
+        handler_cls = create_handler(rt)
+        inst = handler_cls.__new__(handler_cls)
+        res = handler_cls._send_outreach(inst, "t-out", "gone@example.com", "Hello commercial body.")
+        self.assertFalse(res.get("ok"))
+        self.assertEqual(res.get("error"), "email_opted_out")
 
 
 if __name__ == "__main__":

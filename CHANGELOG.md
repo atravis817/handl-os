@@ -3,6 +3,18 @@
 All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
 `handl_backend/server.py`.
 
+## v2.2.5 (2026-12-15)
+- CAN-SPAM for commercial (sequence/nurture) email: sender identity, physical
+  postal address field, working unsubscribe (`GET/POST /unsubscribe` with HMAC
+  token, `EmailOptoutStore` refuse-on-send, `List-Unsubscribe` header).
+  One-to-one proposal follow-ups and nudges stay transactional (no commercial
+  footer).
+- Twilio inbound STOP/START tenant attribution falls back to the phone we last
+  messaged (inbound MessageSid is not our outbound provider_id).
+- Bad Twilio/Resend webhook signatures now reject with **403** (checklist).
+- Template pin render checks strip a recognized commercial footer so auto-send
+  still matches the pinned skeleton.
+
 ## v2.2.4 (2026-12-15)
 - Mission Control becomes one calm daily surface (UI-12): single needs-you
   lane as the only prompt surface, one-push actions inline, calmer hero chips.

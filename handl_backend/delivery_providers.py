@@ -180,6 +180,10 @@ class ResendEmailProvider(EmailProvider):
         rto = (reply_to or self.reply_to).strip()
         if rto:
             payload["reply_to"] = rto
+        # CAN-SPAM: pass through List-Unsubscribe when the caller set it (commercial sends).
+        unsub = str((metadata or {}).get("list_unsubscribe") or "").strip()
+        if unsub:
+            payload["headers"] = [{"List-Unsubscribe": unsub}]
 
         # Attachment honesty: only attach when real bytes exist.
         att_payload = []
