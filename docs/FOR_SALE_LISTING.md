@@ -42,7 +42,7 @@ It is **not** a CRM replacement. It sits on top of Salesforce/HubSpot
 
 ## Why a buyer should care
 
-- **Real product, not a deck.** ~36K LOC Python + vanilla JS, 338+ tests green,
+- **Real product, not a deck.** ~36K LOC Python + vanilla JS, 490 tests green,
   zero pip dependencies (stdlib + SQLite). Cheap to run (one Railway service).
 - **Honest by design.** Every claim in the UI is enforced in `entitlement.py`.
   Mock sends are labeled "Test mode — not delivered." No vapor features.
@@ -57,7 +57,7 @@ It is **not** a CRM replacement. It sits on top of Salesforce/HubSpot
 ## What's included
 
 - Full source (`main` branch) + tests + docs data room
-- Production deployment (Railway project + service) and live domain
+- Production deployment (Railway project + service). Domain: none held — buyer-side acquisition (handl-os.com available)
 - Stripe product / payment link / webhook wiring
 - Chrome extension (Manifest v3, Bearer import)
 - Demo seed script + buyer demo package
@@ -71,10 +71,10 @@ It is **not** a CRM replacement. It sits on top of Salesforce/HubSpot
 | Backend | Python stdlib `ThreadingHTTPServer` + SQLite (WAL) |
 | Frontend | Vanilla JS / HTML / CSS in-app (PWA) |
 | Auth | Email/password + 6-digit verification, PBKDF2, lockout, roles (owner/manager/rep/field-tech) |
-| Integrations | Salesforce + HubSpot OAuth (read-only), Resend email, Twilio SMS (keys optional) |
+| Integrations | Salesforce + HubSpot OAuth (read-only), Resend email & Twilio SMS wiring (mock sends until keys are added) |
 | Billing | Stripe checkout, subscriptions, billing portal |
 | Infra | Railway (single service), optional S3-compatible backups |
-| Tests | `python3 handl_backend/test_handl.py` — 338+ OK |
+| Tests | `python3 handl_backend/test_handl.py` — 490 OK |
 
 ## Live app
 
