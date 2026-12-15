@@ -470,3 +470,14 @@ python3 scripts/seed_demo.py --out /tmp/handl-demo
 - GitHub Actions remote status not readable (`gh` missing on host).
 - Production Railway volume/env not inspected.
 - Did not open `~/.handl/handl.db`.
+
+## History-scrub caveats (D7)
+
+- The sanitized history replaced `origin/main` by force-push on 2026-12-14
+  (final tip `1d36e02`). **Old clones keep the pre-scrub history** — anyone
+  holding a clone must delete or hard-reset to origin; their local copies
+  still contain the client-identity terms.
+- If the GitHub repository was ever public, cached views of old commits need
+  a GitHub support request to purge, or migrate to a fresh repository.
+- Two backup bundles of the pre-scrub history are held outside the repo at
+  `~/Documents/Handl_Client_Archive/` (recovery only — do not republish).
