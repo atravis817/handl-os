@@ -75,7 +75,7 @@ All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
 - Movement screen + draft-only autopilot.
 
 ## v1.26.0
-- Stale pipeline report (REDACTED_CLIENT Grok procedures productized):
+- Stale pipeline report (vertical home-services procedures productized):
   Last-Activity staleness, blank split, contact join, cleanup rules,
   presets + roster, per-rep xlsx/PDF, draft-only outreach handoff, voice
   filters.
