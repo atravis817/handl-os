@@ -31,6 +31,24 @@
    docs/VERIFICATION_REPORT.md, Gate 1, until the re-scan reports zero on
    every pattern.
 
+## Attestation log
+
+- 2026-12-15: Owner chose name posture in the Handl room: **handl-os** (product
+  name/domain family). "Handl" alone is not held and all obvious variants are
+  registered by third parties. Proceeding on handl-os variants for domain +
+  Resend sending domain; trademark clearance still required.
+
+
+- 2026-12-15: Owner stated in the Handl room: they do not currently hold any
+  domain on "Handl" and never officially registered it. Implication: name/logo
+  rights are unregistered; trademark clearance (USPTO TESS) and domain
+  acquisition are buyer/owner commercial actions, not verified holdings.
+
+
+- 2026-12-15: Owner stated in the Handl room, verbatim: "I am the sole owner of
+  this development." This is the pre-agreed attestation phrase in §1. Recorded
+  as the Gate 13 sole-ownership attestation.
+
 ## Signature block — EXECUTED
 
     I, Alan Travis, have read the Authorship & Ownership Statement

@@ -1,15 +1,15 @@
-# HANDL OS — Data room
+# handl-os — Data room
 
 **Stale-pipeline recovery and compliant proposal follow-up for residential
 solar and home-services sales teams.**
 
-HANDL OS is a single workbench: import Salesforce opportunity exports, find
+handl-os is a single workbench: import Salesforce opportunity exports, find
 stalled deals, draft proposal follow-ups in the team's own words, approve and
 send, and keep every open deal moving — with a send-authority model that never
 lets a message leave without explicit human action or a hash-pinned approved
 template.
 
-This folder is the buyer/technical data room. Start here.
+This folder is the buyer/technical data room. Start at [DATA_ROOM_INDEX.md](DATA_ROOM_INDEX.md) for the buyer reading order.
 
 ## What it is
 

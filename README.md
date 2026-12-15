@@ -1,4 +1,4 @@
-# HANDL OS
+# handl-os
 
 **Stale-pipeline recovery and compliant proposal follow-up for residential
 solar and home-services sales teams.** A single workbench: import Salesforce
@@ -7,9 +7,12 @@ team's own words, approve and send, and keep every open deal moving — with a
 send-authority model that never lets a message leave without explicit human
 action or a pinned approved template.
 
+Product name: **handl-os** (see `docs/NAMING.md`). Domain `handl-os.com`
+pending owner registration; trademark clearance pending.
+
 ## What it does
 
-- **Stale pipeline report** — Last-Activity staleness (never Last Modified),
+- **Stale-pipeline report** — Last-Activity staleness (never Last Modified),
   blank-activity second pass, primary-contact join, cleanup rules
   (duplicates, placeholder emails, phone fallback, out-of-state flags),
   saved filter presets, team roster with exclusions, per-rep `.xlsx` / `.pdf`
@@ -50,6 +53,12 @@ HOME=$(mktemp -d) HANDL_DATA_DIR=$(mktemp -d) PYTHONDONTWRITEBYTECODE=1 \
 
 ## Documentation
 
+Start at `docs/DATA_ROOM_INDEX.md` (buyer reading order). Also:
+
+- `docs/NAMING.md` — name posture (handl-os, domain, trademark)
+- `docs/PRODUCT_SHEET.md` — one-pager (problem, ROI, pricing, CTA)
+- `docs/PILOT_OFFER.md` — pilot terms + DPA stub
+- `docs/DEMO_PACKAGE.md` — how to run the buyer demo
 - `docs/DEPLOY.md` — deploy (Docker/Railway), env vars, volume, backups
 - `docs/SECURITY.md` + `SECURITY_KIT_HANDL.md` — controls and findings
 - `docs/VERIFICATION_REPORT.md` — acceptance evidence
