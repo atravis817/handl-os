@@ -1,0 +1,178 @@
+# Acquisition listing — handl-os (full product sale)
+
+## Demo access (no email code needed)
+- **URL:** https://handl-os-production.up.railway.app
+- **Email:** demo@handl-os.test
+- **Password:** HandlDemo2026!
+- Sign in → Movement tab → Mission → Pipeline. 14-day Pro trial included. Seeded with synthetic demo data (stale report, proposal follow-ups, audit trail).
+
+
+Paste-ready for Acquire.com, Tiny Acquisitions, IndieMaker, Flippa (free tiers).
+No client names, no secrets, no personal data. Do not attach the data room until NDA.
+
+---
+
+## Title
+
+**handl-os — Sales follow-up OS for home-services teams (Python/SQLite, live SaaS, Stripe billing)**
+
+## Tagline (60 chars)
+
+The follow-up OS for home-services sales — nothing goes out unapproved
+
+## Category
+
+B2B SaaS · Sales tools · Home services / vertical SaaS · Micro-SaaS
+
+## TL;DR
+
+Selling **100% of handl-os**, a working multi-tenant SaaS for residential
+solar / roofing / HVAC sales teams. Live production app, clean stdlib Python
+codebase, Stripe subscriptions, buyer data room, and a full acquirer handoff
+checklist. Priced to sell — the owner is moving on to other work.
+
+## What it is
+
+handl-os closes the gap between *"proposal sent"* and *"next touch"* — where
+high-ticket home-services deals quietly die.
+
+It is **not** a CRM replacement. It sits on top of Salesforce/HubSpot
+(read-only sync) and gives sales managers the three things they actually need:
+
+1. **Stale-pipeline truth** — who went quiet, why, per-rep lists, exports
+2. **Disciplined follow-up** — proposal composer, sequences, one-push Approve+Send
+3. **Audited send authority** — hash-chained log, quiet hours, opt-outs, TCPA/CAN-SPAM controls
+
+## Why a buyer should care
+
+- **Real product, not a deck.** ~36K LOC Python + vanilla JS, 338+ tests green,
+  zero pip dependencies (stdlib + SQLite). Cheap to run (one Railway service).
+- **Honest by design.** Every claim in the UI is enforced in `entitlement.py`.
+  Mock sends are labeled "Test mode — not delivered." No vapor features.
+- **Vertical wedge.** Solar / roofing / HVAC sales orgs (5–50 reps) where one
+  recovered deal pays for months of the tool. Industry packs:
+  `solar_residential`, `roofing_hvac`, `general_b2b`.
+- **Compliance as a feature.** Hash-chained audit, send fences, STOP/START,
+  quiet hours, unsubscribe — the spreadsheet nobody updates, built in.
+- **Transfer-ready.** Data room, verification report, acquirer handoff
+  (accounts, domains, secrets checklist), demo seed script, pilot offer.
+
+## What's included
+
+- Full source (`main` branch) + tests + docs data room
+- Production deployment (Railway project + service) and live domain
+- Stripe product / payment link / webhook wiring
+- Chrome extension (Manifest v3, Bearer import)
+- Demo seed script + buyer demo package
+- Acquirer handoff checklist (what to rotate, what to transfer)
+- Optional: pilot customer pipeline / offer templates (commercial, not shipped)
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Backend | Python stdlib `ThreadingHTTPServer` + SQLite (WAL) |
+| Frontend | Vanilla JS / HTML / CSS in-app (PWA) |
+| Auth | Email/password + 6-digit verification, PBKDF2, lockout, roles (owner/manager/rep/field-tech) |
+| Integrations | Salesforce + HubSpot OAuth (read-only), Resend email, Twilio SMS (keys optional) |
+| Billing | Stripe checkout, subscriptions, billing portal |
+| Infra | Railway (single service), optional S3-compatible backups |
+| Tests | `python3 handl_backend/test_handl.py` — 338+ OK |
+
+## Live app
+
+`https://handl-os-production.up.railway.app/`
+
+Demo walkthrough: `docs/DEMO_PACKAGE.md` (seed script, ~10 minutes).
+
+## Pricing model (current)
+
+| Item | Amount |
+|---|---|
+| Pilot setup (one-time) | $1,500 |
+| Pilot subscription | $1,000–1,500 / month (by seats + pack) |
+| Trial | 14 days Pro after email verification |
+| Free tier | Read + limited triage (enforced) |
+
+Adjust freely — pricing is config in `entitlement.py`.
+
+## Metrics (fill before listing)
+
+> Replace these with real numbers from Stripe + Railway before publishing.
+> Buyers discount anything unverified.
+
+| Metric | Value |
+|---|---|
+| MRR | $____ |
+| Paying tenants | ____ |
+| Trial / free accounts | ____ |
+| Monthly active seats | ____ |
+| MoM growth | ____ % |
+| Infra cost / month | ~$____ (Railway) |
+| Age of product | ____ months |
+| Hours/week to maintain | ____ |
+
+## Why selling
+
+Owner is a solo builder moving to other work. Product is complete enough to
+run itself with light support; a buyer can grow it vertically or fold it into
+a larger home-services suite. No fire sale story — clean exit.
+
+## Price
+
+**$____ OBO** (suggest: 2–4× annual profit if revenue exists; asset value if pre-revenue)
+
+Open to: outright sale, earn-out, or transition support (30 days included).
+
+## Deal structure
+
+- Asset purchase (see `docs/legal/ASSET_PURCHASE_AGREEMENT.md` draft)
+- Includes: code, domain, live deploy, Stripe setup, docs, extension listing (if any)
+- Excludes: personal consulting history, any third-party client data (scrubbed)
+- Owner available 30 days for handoff; secrets rotated before close
+
+## Diligence package (data room, under NDA)
+
+`docs/DATA_ROOM_INDEX.md` — architecture, features (honest matrix),
+verification report, security posture, secret-rotation checklist, pilot offer,
+demo package, handoff checklist.
+
+## Contact
+
+<your email> · <your city/timezone if you want>
+
+---
+
+## Marketplace field cheat-sheet
+
+**Acquire.com**
+- Listing type: SaaS
+- Monetization: Subscription
+- TTM revenue / profit: fill or "pre-revenue"
+- Tech stack: Python, SQLite, Vanilla JS, Stripe, Railway
+- Reason for sale: Founder moving on
+- Description: use TL;DR + What it is + Why a buyer + What's included
+- Attachments: 2–4 product screenshots (seeded demo, synthetic names only)
+
+**Tiny Acquisitions / IndieMaker**
+- Short version: TL;DR + price + "DM for data room"
+- Tags: saas, sales, home-services, python, stripe
+
+**Reddit (r/SaaS, r/acquisitions, r/Entrepreneur)**
+- Title: "Selling handl-os — follow-up OS for home-services sales teams (live SaaS, Stripe, Python stdlib)"
+- Body: TL;DR + Why selling + Price + "data room under NDA"
+
+**X / Indie Hackers**
+- Thread: 1) what it is 2) demo GIF 3) stack 4) metrics 5) price 6) DM
+
+---
+
+## Posting checklist (before you go live)
+
+1. [ ] Fill the Metrics table with real Stripe/Railway numbers
+2. [ ] Set a price (or "OBO / make offer")
+3. [ ] Confirm PII scrub is done (item 33) — **no listing until scrub is complete**
+4. [ ] Confirm OAuth secrets rotated (D8) before sharing any admin access
+5. [ ] 3–6 demo screenshots, synthetic data only (`example.com`, `555-01xx`)
+6. [ ] Use a sale-specific contact email (not a personal daily one)
+7. [ ] Data room stays private until NDA — never attach the full zip publicly
