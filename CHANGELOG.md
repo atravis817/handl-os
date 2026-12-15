@@ -1,0 +1,59 @@
+# Changelog
+
+## v2.2.0 (2026-12-14)
+- Marketability Phase 1+2: PII scrub (client artifacts out of tree and
+  history), sealed AI/integration keys at rest, hashed API/site tokens,
+  email verification before trial (`HANDL_REQUIRE_EMAIL_VERIFY`),
+  `/health/egress` locked, GET mutation routes 405, complete tenant purge,
+  401 for signed-out posts, CSP delegated handlers (no `script-src-attr`),
+  password-constant cleanup, bandit triage in SECURITY.md.
+- Git history sanitized (client-identity terms removed; verified 0 hits).
+- Verification report + Gate 13 legal drafts + sending-domain checklist.
+
+## v2.1.6 (2026-12-14)
+- Real hold on missing `authority_state` in stale re-engagement (no send
+  without a valid decision state) + regression test.
+
+## v2.1.5 (2026-12-14)
+- Exception-only daily digest with audited vetoes.
+
+## v2.1.4
+- Movement mini-render polish: honest hero chips, needs-you lane, light/dark.
+
+## v2.1.3
+- Intake PII/media sealed at rest, per-tenant retention purge + audit,
+  `read_pii` gate.
+
+## v2.1.2
+- Stale-pipeline re-engagement auto-enroll feeds sequences automatically
+  (draft-only holds).
+
+## v2.1.1
+- Version marker for the send-authority sweep family (live `/health`).
+
+## v2.1.0 (2026-12-13)
+- Policy send authority enabled (templates-only): pinned templates send under
+  `authority_state=auto`; free-form refused; caps fail-closed; complaint
+  demotion; flag-cycle sweep revokes send grants when authority is off.
+
+## v2.0.0 (2026-12-13)
+- Vision end-scope: sealed intake, style learning, template fill, human
+  one-push SMS, continuous inflow; Movement screen + draft-only autopilot;
+  authority layer foundation (scopes, policy, caps, audit).
+
+## v1.27.0
+- Movement screen + draft-only autopilot.
+
+## v1.26.0
+- Stale pipeline report (REDACTED_CLIENT Grok procedures productized):
+  Last-Activity staleness, blank split, contact join, cleanup rules,
+  presets + roster, per-rep xlsx/PDF, draft-only outreach handoff, voice
+  filters.
+
+## v1.25.1
+- Enterprise upgrade (Phases A-C) + security P1 fixes (site-token intake-only,
+  free-tier gates).
+
+## v1.21.x
+- Token seal at rest, CSP script nonces, non-root Docker, password floor 12,
+  session rotation, security hardening HSEC-01..12.

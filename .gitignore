@@ -27,3 +27,6 @@ Handl.app/
 oauth-apps/
 tools/node_modules/
 Handl Sync.command
+
+# Allow the placeholder env template (never .env itself)
+!.env.example
