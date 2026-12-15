@@ -1,5 +1,35 @@
 # Changelog
 
+All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
+`handl_backend/server.py`.
+
+## v2.2.3 (2026-12-14)
+- Honest UI pass: flag-gated Voice Coaching tab (`voice_coach`; `/voice/analyze`
+  is not a real scorer), real Stripe billing portal.
+- Integration catalog honesty: Salesforce/HubSpot show **OAuth · read-only sync**;
+  every other connector is labeled **Coming soon** (no fake "connected" claims).
+
+## v2.2.2 (2026-12-14)
+- AI credits honesty: platform-key meter enforced when
+  `HANDL_PLATFORM_OPENAI_KEY` is set; bring-your-own-key copy; Gemini header.
+- Scheduler daemon (`HANDL_SCHEDULER=1`): due sequence steps, daily digest
+  email, proposal nudge chain (60s idempotent ticks).
+- Read-only Salesforce/HubSpot CRM sync: OAuth token refresh, per-org cursors,
+  hourly scheduler job, **Sync now**. No CRM writes.
+- Extension Bearer-key import shipped: CSRF carve-out for pinned
+  `chrome-extension://` IDs (`HANDL_EXTENSION_IDS`), options page, bookmarklet
+  retired. Manifest v3, narrow CRM/mail host matches.
+
+## v2.2.1 (2026-12-14)
+- Session context (user_email, org_id, role) + org invites + industry-pack API.
+- Phase 4 residual org-key mismatches fixed (8 failures → green).
+- `delivery_providers` (Resend/Twilio) fail-closed + attachment honesty
+  (`provider_not_configured` never silently falls back to mock in production).
+- Twilio/Resend webhooks, SMS opt-outs (TCPA), quiet hours.
+- Template skeleton pinning (typed facts, render verification; extra-sentence
+  and malicious-fact blocks).
+- Phase 5 delivery/provider/template tests + version marker 2.2.1.
+
 ## v2.2.0 (2026-12-14)
 - Marketability Phase 1+2: PII scrub (client artifacts out of tree and
   history), sealed AI/integration keys at rest, hashed API/site tokens,
