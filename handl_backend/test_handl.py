@@ -9060,5 +9060,99 @@ class TestCrmSyncEndpoint(HttpTestBase):
         self.assertEqual(res["results"][0]["error"], "not_connected")
 
 
+class TestExtensionBearerImport(HttpTestBase):
+    """POST /import/page: Bearer handl_pub_* accepted cross-origin; cookies never."""
+
+    EXT_ID = "abcdefghijklmnopqrstuvwxyzabcdef"
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["HANDL_EXTENSION_IDS"] = self.EXT_ID
+
+    def tearDown(self) -> None:
+        os.environ.pop("HANDL_EXTENSION_IDS", None)
+        super().tearDown()
+
+    def _org_and_key(self, email: str) -> tuple:
+        from orgs import personal_org_id
+
+        self._login_fresh(email)
+        org_id = personal_org_id(email)
+        key = self.runtime.kill_switch.issue_api_key(org_id)
+        self.assertTrue(key.startswith("handl_pub_"))
+        return org_id, key
+
+    def _post_import(self, headers: dict):
+        body = json.dumps({"id": "browser_session", "rows": [{"row": "OPP-EXT | Ext Row | Stage 4"}]}).encode("utf-8")
+        hdrs = {"Content-Type": "application/json"}
+        hdrs.update(headers)
+        req = urllib.request.Request(self.url("/import/page"), data=body, headers=hdrs, method="POST")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8") or "{}"), resp.headers
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8") or "{}"), exc.headers
+
+    def test_bearer_post_from_extension_accepted_without_cookie(self) -> None:
+        _org, key = self._org_and_key("ext-bearer@example.com")
+        code, res, hdrs = self._post_import({
+            "Authorization": f"Bearer {key}",
+            "Origin": f"chrome-extension://{self.EXT_ID}",
+        })
+        self.assertEqual(code, 200)
+        self.assertIn("imported", res)
+        self.assertEqual(hdrs.get("Access-Control-Allow-Origin"), f"chrome-extension://{self.EXT_ID}")
+
+    def test_cookie_cross_site_post_rejected(self) -> None:
+        _org, key = self._org_and_key("ext-cookie@example.com")
+        cookie = self._login_fresh("ext-cookie2@example.com")
+        # Same-site style cookie with a cross-site fetch: CSRF gate must reject.
+        code, res, _hdrs = self._post_import({
+            "Authorization": f"Bearer {key}",
+            "Cookie": cookie.split(";", 1)[0],
+            "Origin": "https://evil.example",
+            "Sec-Fetch-Site": "cross-site",
+        })
+        self.assertEqual(code, 403)
+        self.assertEqual(res.get("error"), "origin_not_allowed")
+
+    def test_cookie_present_blocks_bearer_shortcut(self) -> None:
+        _org, key = self._org_and_key("ext-mixed@example.com")
+        code, res, _hdrs = self._post_import({
+            "Authorization": f"Bearer {key}",
+            "Cookie": "handl_session=abc.def",
+            "Origin": f"chrome-extension://{self.EXT_ID}",
+        })
+        self.assertEqual(code, 403)
+        self.assertEqual(res.get("error"), "origin_not_allowed")
+
+    def test_invalid_bearer_cross_origin_rejected(self) -> None:
+        code, res, _hdrs = self._post_import({
+            "Authorization": "Bearer handl_pub_not-a-real-key",
+            "Origin": f"chrome-extension://{self.EXT_ID}",
+        })
+        self.assertIn(code, (401, 403))
+
+    def test_preflight_allowlists_pinned_extension_origin(self) -> None:
+        req = urllib.request.Request(
+            self.url("/import/page"),
+            headers={"Origin": f"chrome-extension://{self.EXT_ID}", "Access-Control-Request-Method": "POST"},
+            method="OPTIONS",
+        )
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), f"chrome-extension://{self.EXT_ID}")
+            self.assertIn("Authorization", resp.headers.get("Access-Control-Allow-Headers", ""))
+
+    def test_preflight_unknown_extension_origin_not_echoed(self) -> None:
+        req = urllib.request.Request(
+            self.url("/import/page"),
+            headers={"Origin": "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "Access-Control-Request-Method": "POST"},
+            method="OPTIONS",
+        )
+        with urllib.request.urlopen(req) as resp:
+            self.assertNotEqual(resp.headers.get("Access-Control-Allow-Origin"), "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+
+
 if __name__ == "__main__":
     unittest.main()

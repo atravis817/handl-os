@@ -1488,11 +1488,10 @@ def create_handler(runtime: HandlRuntime):
         <div style="width:52px;height:52px;border-radius:14px;background:rgba(99,102,241,0.25);display:flex;align-items:center;justify-content:center;font-size:26px;">🔄</div>
         <div style="flex:1;min-width:220px;">
           <h2 style="margin:0 0 4px;font-size:18px;">Handl Sync — live from your desktop</h2>
-          <p style="margin:0;font-size:13px;color:var(--muted);">Mac, Windows, iPhone, Android — keep Mail/Outlook/CRM open and Handl reads it. <strong>No extension, no CSV, no keys.</strong></p>
+          <p style="margin:0;font-size:13px;color:var(--muted);">Mac, Windows, iPhone, Android — keep Mail/Outlook/CRM open and Handl reads it. The Chrome extension posts with your per-tenant API key (Account &amp; Billing), never cookies. The old cookie bookmarklet is retired.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn" id="startSyncBtn" data-action="start-desktop-sync">Start desktop sync</button>
-          <a id="bookmarklet" href="#" data-action="noop" class="btn btn-ghost" style="text-decoration:none;">Bookmarklet</a>
         </div>
       </div>
       <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);">
@@ -3990,13 +3989,6 @@ function startDesktopSync() {
     toast('Open the Handl desktop companion for your OS, or import a CSV.', false);
   }
 }
-function installBookmarklet() {
-  const a = document.getElementById('bookmarklet');
-  if (!a) return;
-  const code = "javascript:void%20function(){const%20rows=[];document.querySelectorAll('table%20tr').forEach(r=>{const%20c=[...r.querySelectorAll('td')].map(x=>x.innerText.trim());if(c.length>1)rows.push(c.join(' | '));});if(!rows.length)return%20alert('No%20table%20rows%20on%20this%20page');const%20t=localStorage.getItem('handl_user')||'';fetch('https://handl-os-production.up.railway.app/import/page',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({id:'browser_session',source_url:location.href,source_title:document.title,rows:rows.map(r=>({row:r}))})}).then(r=>r.json()).then(d=>alert('Handl:%20imported%20'+(d.imported||0)%20+'rows'))}();";
-  a.href = code;
-}
-installBookmarklet();
 async function crmSyncNow() {
   if (requirePaywall()) return;
   toast('Syncing Salesforce / HubSpot (read-only)…', false);
@@ -5113,6 +5105,30 @@ refreshSessionState().then(() => {
 </script>
 </body></html>""".replace("__INTAKE_TITLE__", __import__("industry_packs").intake_title()).replace("__INTAKE_HEADING__", __import__("industry_packs").intake_heading()).replace("__AUTO_ENROLL_ATTR__", enroll_attr)
 
+        def _extension_origin(self) -> str:
+            """chrome-extension://<id> when pinned in HANDL_EXTENSION_IDS, else ''."""
+            origin = self.headers.get("Origin", "")
+            if not origin.startswith("chrome-extension://"):
+                return ""
+            ext_id = origin[len("chrome-extension://"):]
+            allowed = [i.strip() for i in (os.environ.get("HANDL_EXTENSION_IDS") or "").split(",") if i.strip()]
+            return origin if ext_id in allowed else ""
+
+        def _extension_import_tenant(self) -> str:
+            """POST /import/page from the extension: valid Bearer key, no cookie.
+
+            The only cross-origin POST the CSRF gate lets through: it carries a
+            hashed per-tenant handl_pub_* key instead of a session cookie.
+            """
+            if self.path != "/import/page":
+                return ""
+            if self.headers.get("Cookie", ""):
+                return ""
+            header = self.headers.get("Authorization", "")
+            if not header.startswith("Bearer "):
+                return ""
+            return self._bearer_tenant()
+
         def _origin_allowed(self) -> bool:
             if self.headers.get("Sec-Fetch-Site", "") == "cross-site":
                 return False
@@ -5122,12 +5138,16 @@ refreshSessionState().then(() => {
             allowed = runtime.config.allowed_origin
             return allowed == "*" or origin == allowed
 
+        def _cors_origin(self) -> str:
+            """ACAO value: the pinned extension origin when called from one."""
+            return self._extension_origin() or runtime.config.allowed_origin
+
         def _send_json(self, code: int, payload: Dict[str, Any], extra_headers: Dict[str, str] = None) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", runtime.config.allowed_origin)
+            self.send_header("Access-Control-Allow-Origin", self._cors_origin())
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             if extra_headers:
@@ -5149,7 +5169,7 @@ refreshSessionState().then(() => {
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", runtime.config.allowed_origin)
+            self.send_header("Access-Control-Allow-Origin", self._cors_origin())
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.end_headers()
@@ -6655,10 +6675,13 @@ loadTenants();
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
-            if not self._origin_allowed():
+            # Phase 6: the extension's /import/page POST is the one cross-origin
+            # path the CSRF gate allows — Bearer handl_pub_* key, never a cookie.
+            ext_tenant = self._extension_import_tenant()
+            if not ext_tenant and not self._origin_allowed():
                 self._send_json(403, {"error": "origin_not_allowed", "message": "Cross-origin requests are not permitted."})
                 return
-            tenant = self._tenant()
+            tenant = ext_tenant or self._tenant()
             if self.path == "/feedback":
                 if not runtime.rate.allow(f"feedback:{self._client_key()}", 10, 3600):
                     self._send_json(429, {"error": "rate_limited", "message": "Too many feedback submissions."})

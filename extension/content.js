@@ -31,12 +31,19 @@ function extractRows() {
 
 function postToHandl(payload) {
   try {
-    fetch('https://handl-os-production.up.railway.app/import/page', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(payload),
-    }).catch(() => {});
+    chrome.storage.sync.get(['handlApiBase', 'handlApiKey'], (cfg) => {
+      const base = (cfg.handlApiBase || '').replace(/\/+$/, '');
+      const key = cfg.handlApiKey || '';
+      if (!base || !key) return;
+      fetch(base + '/import/page', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + key,
+        },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    });
   } catch (e) {}
 }
 

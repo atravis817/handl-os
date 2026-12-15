@@ -1,13 +1,25 @@
-// Background: live sync of every open CRM/mail tab. No CSV.
+// Background: live sync of every open CRM/mail tab. Bearer API key, no cookies.
 
-const HANDL_ORIGIN = 'https://handl-os-production.up.railway.app';
 const CRM_HINTS = /salesforce|hubspot|service.?titan|jobnimbus|roofr|pipedrive|close\.com|zoho|dynamics|accu|onedraw|lightreach|outlook|office\.com|mail\.google|gmail/i;
 
+function handlConfig() {
+  return new Promise((resolve) => {
+    chrome.storage.sync.get(['handlApiBase', 'handlApiKey'], (cfg) => resolve({
+      base: (cfg.handlApiBase || '').replace(/\/+$/, ''),
+      key: cfg.handlApiKey || '',
+    }));
+  });
+}
+
 async function postRows(payload) {
-  const res = await fetch(HANDL_ORIGIN + '/import/page', {
+  const { base, key } = await handlConfig();
+  if (!base || !key) return false;
+  const res = await fetch(base + '/import/page', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + key,
+    },
     body: JSON.stringify(payload),
   }).catch(() => null);
   return res && res.ok;
