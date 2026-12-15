@@ -17,7 +17,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from autopilot import FORBIDDEN_SUBSTRINGS, assert_guardrails
+from autopilot import assert_guardrails, blocked_substrings
 
 # Conservative SMS body limits (segments awareness is out of scope).
 SMS_MAX_CHARS = 480
@@ -53,7 +53,7 @@ def valid_sms_body(body: str) -> Tuple[bool, List[str]]:
     if len(text) > SMS_MAX_CHARS:
         problems.append("body_too_long")
     lowered = text.lower()
-    for bad in FORBIDDEN_SUBSTRINGS:
+    for bad in blocked_substrings():
         if bad in lowered:
             problems.append(f"forbidden_domain:{bad}")
     return (not problems), problems

@@ -47,6 +47,11 @@ class TempDirMixin:
     @classmethod
     def tearDownClass(cls) -> None:
         os.environ.pop("HANDL_DATA_DIR", None)
+        try:
+            from autopilot import set_tenant_blocked_provider
+            set_tenant_blocked_provider(None)
+        except Exception:
+            pass
         shutil.rmtree(cls._tmp, ignore_errors=True)
 
 
@@ -2833,6 +2838,28 @@ class TestFeatureFlags(TempDirMixin, unittest.TestCase):
         ks.set_status("flags-b@example.com", True, "pro", "active")
         self.assertIn("trial_banner", ks.tenant_flags("flags-b@example.com"))
 
+    def test_per_tenant_blocked_domains(self) -> None:
+        from entitlement import EntitlementKillSwitch
+        from autopilot import blocked_substrings, set_tenant_blocked_provider, guardrail_violations
+        ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "blocked.db"))
+        self.assertEqual(ks.tenant_blocked_domains("bd@example.com"), [])
+        ks.set_blocked_domains("bd@example.com", "Blocked-Example.test, other.example")
+        self.assertEqual(ks.tenant_blocked_domains("bd@example.com"), ["blocked-example.test", "other.example"])
+        set_tenant_blocked_provider(ks.tenant_blocked_domains)
+        try:
+            self.assertIn("blocked-example.test", blocked_substrings("bd@example.com"))
+            self.assertNotIn("blocked-example.test", blocked_substrings("other@example.com"))
+            self.assertTrue(guardrail_violations("see blocked-example.test", "followup_touch", tenant_id="bd@example.com"))
+            self.assertFalse(guardrail_violations("see blocked-example.test", "followup_touch", tenant_id="other@example.com"))
+            os.environ["HANDL_BLOCKED_DOMAINS"] = "env-blocked.example"
+            try:
+                self.assertIn("env-blocked.example", blocked_substrings("bd@example.com"))
+                self.assertIn("blocked-example.test", blocked_substrings("bd@example.com"))
+            finally:
+                os.environ.pop("HANDL_BLOCKED_DOMAINS", None)
+        finally:
+            set_tenant_blocked_provider(None)
+
 
 class TestFeatureFlagEndpoints(HttpTestBase):
     def test_account_flags_roundtrip_and_whatsnew(self) -> None:
@@ -4184,13 +4211,17 @@ class TestAutopilotGuardrails(TempDirMixin, unittest.TestCase):
     def test_forbidden_domain_and_secret_blocked(self) -> None:
         from autopilot import assert_guardrails, guardrail_violations
 
-        self.assertEqual(guardrail_violations("Hi there, following up."), [])
-        v = guardrail_violations("See REDACTED_CLIENT.net for details", "followup_touch")
-        self.assertTrue(any("forbidden_domain" in x for x in v))
-        with self.assertRaises(ValueError):
-            assert_guardrails("See REDACTED_CLIENT.net", "followup_touch")
-        v2 = guardrail_violations("api_key=sk-abc", "followup_touch")
-        self.assertTrue(any("secret_like_content" in x for x in v2))
+        os.environ["HANDL_BLOCKED_DOMAINS"] = "blocked-example.test"
+        try:
+            self.assertEqual(guardrail_violations("Hi there, following up."), [])
+            v = guardrail_violations("See blocked-example.test for details", "followup_touch")
+            self.assertTrue(any("forbidden_domain" in x for x in v))
+            with self.assertRaises(ValueError):
+                assert_guardrails("See blocked-example.test", "followup_touch")
+            v2 = guardrail_violations("api_key=sk-abc", "followup_touch")
+            self.assertTrue(any("secret_like_content" in x for x in v2))
+        finally:
+            os.environ.pop("HANDL_BLOCKED_DOMAINS", None)
 
     def test_proposal_disclaimer_lock(self) -> None:
         from autopilot import assert_guardrails, guardrail_violations
@@ -4917,9 +4948,13 @@ class TestMediaIntakeSealed(TempDirMixin, unittest.TestCase):
     def test_forbidden_domain_blocked_on_intake(self) -> None:
         from intake_media import MediaIntakeStore
         os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
-        store = MediaIntakeStore(db_path=os.path.join(self._tmp, "intake-bad.db"))
-        with self.assertRaises(ValueError):
-            store.accept(tenant_id="x@example.com", kind="audio", body="check REDACTED_CLIENT.net")
+        os.environ["HANDL_BLOCKED_DOMAINS"] = "blocked-example.test"
+        try:
+            store = MediaIntakeStore(db_path=os.path.join(self._tmp, "intake-bad.db"))
+            with self.assertRaises(ValueError):
+                store.accept(tenant_id="x@example.com", kind="audio", body="check blocked-example.test")
+        finally:
+            os.environ.pop("HANDL_BLOCKED_DOMAINS", None)
 
 
 class TestIntakePiiHardening(TempDirMixin, unittest.TestCase):
@@ -5471,8 +5506,14 @@ class TestGuardrailsAndNoCrmWrites(TempDirMixin, unittest.TestCase):
 
     def test_forbidden_domain_never_in_drafts(self) -> None:
         from autopilot import guardrail_violations
-        self.assertTrue(guardrail_violations("visit REDACTED_CLIENT.net now", "followup_touch"))
-        self.assertFalse(guardrail_violations("Hi, following up on your solar project.", "followup_touch"))
+        os.environ["HANDL_BLOCKED_DOMAINS"] = "blocked-example.test"
+        try:
+            self.assertTrue(guardrail_violations("visit blocked-example.test now", "followup_touch"))
+            self.assertFalse(guardrail_violations("Hi, following up on your solar project.", "followup_touch"))
+            # Default empty denylist: nothing hard-coded is blocked.
+        finally:
+            os.environ.pop("HANDL_BLOCKED_DOMAINS", None)
+        self.assertFalse(guardrail_violations("visit blocked-example.test now", "followup_touch"))
 
 
 # ---------------------------------------------------------------------------
@@ -5489,16 +5530,16 @@ PF_QUOTE = {
     "quote_number": "474383",
 }
 PF_RECIPIENTS = [
-    {"name": "Maria Mota", "email": "maria@example.com"},
+    {"name": "Jane Doe", "email": "maria@example.com"},
     {"name": "Ana Mota", "email": "ana@example.com", "relation": "daughter-in-law"},
 ]
-PF_ATTACHMENT = {"filename": "Maria_Mota_Proposal.pdf", "content_base64": "JVBERi0xLjQK"}
+PF_ATTACHMENT = {"filename": "Jane_Doe_Proposal.pdf", "content_base64": "JVBERi0xLjQK"}
 
 
 def pf_payload(**overrides):
     payload = {
         "opportunity_id": "OPP-PF-1",
-        "customer_name": "Maria Mota",
+        "customer_name": "Jane Doe",
         "recipients": [dict(r) for r in PF_RECIPIENTS],
         "quote": dict(PF_QUOTE),
         "attachment": dict(PF_ATTACHMENT),
@@ -5539,7 +5580,7 @@ class TestProposalFollowupFlow(TempDirMixin, unittest.TestCase):
         self.assertIn("design, permits, utility paperwork, and permission to operate", body)
         self.assertIn("workmanship warranty", body)
         self.assertIn("production guarantee", body)
-        self.assertNotIn("REDACTED_CLIENT", body)
+        self.assertNotIn("Contoso", body)
         # One clear next step + disclaimer lock.
         self.assertIn("10 minutes this week", body)
         self.assertIn("subject to site survey", body.lower())
@@ -5612,7 +5653,7 @@ class TestProposalFollowupFlow(TempDirMixin, unittest.TestCase):
         store = self._store("pf-att.db")
         d = store.create("rep-a", pf_payload())["drafts"][0]
         att = d["attachment"]
-        self.assertEqual(att["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertEqual(att["filename"], "Jane_Doe_Proposal.pdf")
         self.assertGreater(att["size"], 0)
         self.assertEqual(att["content_type"], "application/pdf")
         self.assertTrue(d["flags"]["attachment_file"])
@@ -5660,7 +5701,7 @@ class TestProposalFollowupFlow(TempDirMixin, unittest.TestCase):
         self.assertFalse(res["reversible"])
         sent = provider.sent[0]
         self.assertEqual(sent["to"], ["maria@example.com", "ana@example.com"])
-        self.assertEqual(sent["attachments"][0]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertEqual(sent["attachments"][0]["filename"], "Jane_Doe_Proposal.pdf")
         # After send: next recommended draft chained as a DRAFT — never auto-sent.
         chained = res["chained"]
         self.assertEqual(chained["task_type"], "proposal_nudge")
@@ -5674,13 +5715,13 @@ class TestProposalFollowupFlow(TempDirMixin, unittest.TestCase):
         en = store.create("rep-a", pf_payload())["drafts"][0]
         self.assertFalse(en["flags"]["spanish_preference"])
         self.assertEqual(en["flags"]["language"], "en")
-        self.assertTrue(en["body"].startswith("Hi Maria Mota"))
+        self.assertTrue(en["body"].startswith("Hi Jane Doe"))
         self.assertIn("Your monthly payment is", en["body"])
         self.assertNotIn("Avíseme", en["body"])
         es = store.create("rep-a", pf_payload(
             language_preference="es",
             spanish_close=True,
-            recipients=[{"name": "Maria", "email": "maria-es@example.com"}],
+            recipients=[{"name": "Jane", "email": "maria-es@example.com"}],
         ))["drafts"][0]
         self.assertTrue(es["flags"]["spanish_preference"])
         self.assertEqual(es["flags"]["language"], "es")
@@ -5710,11 +5751,11 @@ class TestProposalFollowupMovementData(TempDirMixin, unittest.TestCase):
         payload = build_movement(
             proposal_followups=[
                 {
-                    "id": "pf-1", "customer_name": "Maria Mota", "opportunity_id": "OPP-1",
+                    "id": "pf-1", "customer_name": "Jane Doe", "opportunity_id": "OPP-1",
                     "task_type": "proposal_followup", "status": "PENDING_APPROVAL",
                     "recipients": [{"email": "maria@example.com"}, {"email": "ana@example.com"}],
                     "to": ["maria@example.com", "ana@example.com"],
-                    "send_mode": "one", "subject": "Your solar proposal", "body": "Hi Maria…",
+                    "send_mode": "one", "subject": "Your solar proposal", "body": "Hi Jane…",
                     "attachment": {"filename": "p.pdf", "size": 12, "data_b64": "JVBERi0xLjQK"},
                     "flags": {"spanish_preference": True, "quote_expiration": "2027-01-31"},
                     "facts": {"monthly_payment": "255.08", "system_size": "9.43 kW"},
@@ -5732,7 +5773,7 @@ class TestProposalFollowupMovementData(TempDirMixin, unittest.TestCase):
             send_authority_enabled=False,
         )
         ready = next(i for i in payload["items"] if i["id"] == "pf:pf-1")
-        self.assertEqual(ready["title"], "Proposal follow-up ready for Maria Mota")
+        self.assertEqual(ready["title"], "Proposal follow-up ready for Jane Doe")
         self.assertIn("$255.08/mo", ready["subtitle"])
         self.assertEqual(ready["recommended_action"], "Review email")
         self.assertEqual(ready["recommended_action_id"], "pf_review:pf-1")
@@ -5768,7 +5809,7 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         cookie = self._pro("pf-http@example.com")
         code, res, _ = self.request("/proposal-followup/draft", {
             "opportunity_id": "OPP-PF-9",
-            "customer_name": "Maria Mota",
+            "customer_name": "Jane Doe",
             "recipients": [dict(r) for r in PF_RECIPIENTS],
             "quote": {"system_size": "9.43 kW"},
         }, headers={"Cookie": cookie})
@@ -5783,7 +5824,7 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         d = res2["drafts"][0]
         self.assertEqual(d["status"], "PENDING_APPROVAL")
         self.assertIn("$255.08", d["body"])
-        self.assertEqual(res2["screens"][0]["attachment"]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertEqual(res2["screens"][0]["attachment"]["filename"], "Jane_Doe_Proposal.pdf")
 
     def test_edit_approve_send_and_reapproval_over_http(self) -> None:
         cookie = self._pro("pf-flow@example.com")
@@ -5818,7 +5859,7 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         self.assertEqual(sent["status"], "SENT")
         self.assertFalse(sent["policy_auto_send"])
         self.assertFalse(sent["send_authority_enabled"])
-        self.assertEqual(self.runtime.email_provider.sent[0]["attachments"][0]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertEqual(self.runtime.email_provider.sent[0]["attachments"][0]["filename"], "Jane_Doe_Proposal.pdf")
         self.assertEqual(self.runtime.email_provider.sent[0]["to"], ["maria@example.com", "ana@example.com"])
         # Chained nudge is a draft — draft only, never auto-sent.
         chained = sent["chained"]
@@ -5834,7 +5875,7 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         card = next(i for i in mv["needs_you"] if i["id"] == "pf:" + d["id"])
-        self.assertEqual(card["title"], "Proposal follow-up ready for Maria Mota")
+        self.assertEqual(card["title"], "Proposal follow-up ready for Jane Doe")
         self.assertIn("$255.08/mo", card["subtitle"])
         self.assertEqual(card["recommended_action"], "Review email")
         self.assertEqual(card["recommended_action_id"], "pf_review:" + d["id"])
@@ -5843,7 +5884,7 @@ class TestProposalFollowupEndpoints(HttpTestBase):
             self.assertIn(key, screen)
         self.assertEqual(screen["to"], ["maria@example.com", "ana@example.com"])
         self.assertTrue(screen["body"])
-        self.assertEqual(screen["attachment"]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertEqual(screen["attachment"]["filename"], "Jane_Doe_Proposal.pdf")
         self.assertFalse(screen["flags"]["spanish_preference"])
         self.assertIn("proposal_followup", {s["key"] for s in mv["streams"]})
         self.assertTrue(mv["summary"]["send_authority_enabled"])
@@ -5852,14 +5893,14 @@ class TestProposalFollowupEndpoints(HttpTestBase):
         cookie = self._pro("pf-mvgap@example.com")
         code, res, _ = self.request("/proposal-followup/draft", {
             "opportunity_id": "OPP-PF-13",
-            "customer_name": "Maria Mota",
+            "customer_name": "Jane Doe",
             "recipients": [{"email": "maria@example.com"}],
             "quote": {"system_size": "9.43 kW"},
         }, headers={"Cookie": cookie})
         d = res["drafts"][0]
         code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
         card = next(i for i in mv["needs_you"] if i["id"] == "pf:" + d["id"])
-        self.assertEqual(card["title"], "Proposal follow-up needs quote facts for Maria Mota")
+        self.assertEqual(card["title"], "Proposal follow-up needs quote facts for Jane Doe")
         self.assertEqual(card["recommended_action_id"], "pf_gap:" + d["id"])
         self.assertIn("monthly payment", card["subtitle"])
 
@@ -5974,7 +6015,7 @@ class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
         from proposal_followup import ProposalFollowupStore, extract_quote_facts
 
         template_text = (
-            "Customer: Maria Mota\n"
+            "Customer: Jane Doe\n"
             "Emails: maria@example.com, ana@example.com (daughter-in-law)\n"
             "Monthly payment: $255.08\n"
             "System size: 9.43 kW\n"
@@ -5995,15 +6036,15 @@ class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
         store = ProposalFollowupStore(db_path=os.path.join(self._tmp, "qa-pf.db"))
         res = store.create("qa-pf@example.com", {
             "opportunity_id": "OPP-PF-QA",
-            "customer_name": "Maria Mota",
+            "customer_name": "Jane Doe",
             "recipients": [
-                {"email": "maria@example.com", "name": "Maria Mota"},
+                {"email": "maria@example.com", "name": "Jane Doe"},
                 {"email": "ana@example.com", "name": "Ana Mota", "relation": "family"},
             ],
             "quote": facts,
             "language_preference": "es",
             "spanish_close": True,
-            "attachment": {"filename": "Maria_Mota_Proposal.pdf", "content_base64": "JVBERi0xLjQK"},
+            "attachment": {"filename": "Jane_Doe_Proposal.pdf", "content_base64": "JVBERi0xLjQK"},
             "signature": {"name": "Alex Rep", "company": "Acme Solar", "phone": "(555) 010-2233"},
             "company_profile": {"company_name": "Acme Solar", "years_in_business": "30", "installs": "120,000+"},
         })
@@ -6011,7 +6052,7 @@ class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
         draft = res["drafts"][0]
         # Playbook email, not raw pasted context.
         body = draft["body"]
-        self.assertIn("Hi Maria", body)
+        self.assertIn("Hi Jane", body)
         self.assertIn("Thank you for taking the time", body)
         self.assertIn("$255.08", body)
         self.assertIn("9.43 kW", body)
@@ -6022,7 +6063,7 @@ class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
         self.assertTrue(draft["subject"])
         # Multi-recipient To + PDF attachment + per-email approval fingerprint.
         self.assertEqual(sorted(draft["to"]), ["ana@example.com", "maria@example.com"])
-        self.assertEqual(draft["attachment"]["filename"], "Maria_Mota_Proposal.pdf")
+        self.assertEqual(draft["attachment"]["filename"], "Jane_Doe_Proposal.pdf")
         self.assertTrue(draft["fingerprint"])
         self.assertTrue(draft["flags"]["spanish_preference"])
         self.assertEqual(draft["flags"]["quote_expiration"], "2026-12-31")
@@ -6110,7 +6151,7 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
             "opportunity_id": "OPP-QA-PF",
             "task_type": "proposal",
             "text": (
-                "Customer: Maria Mota email maria@example.com and ana@example.com\n"
+                "Customer: Jane Doe email maria@example.com and ana@example.com\n"
                 "Monthly payment: $255.08\n"
                 "System size: 9.43 kW\n"
                 "Quote expiration: 2026-12-31\n"
@@ -6154,8 +6195,8 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
                     "roof penetration warranty",
                     "production guarantee",
                 ],
-                "signature_name": "REDACTED_NAME",
-                "signature_phone": "(REDACTED_PHONE",
+                "signature_name": "Jordan Rivera",
+                "signature_phone": "(555) 010-0199",
             },
         }, headers={"Cookie": cookie})
         self.assertEqual(code, 200)
@@ -6170,7 +6211,7 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
                 "Monthly payment: $255.08\n"
                 "System size: 9.43 kW\n"
                 "Quote expiration: 2026-12-31\n"
-                "Proposal: First_Last_REDACTED_CLIENT_Proposal.pdf\n"
+                "Proposal: First_Last_Acme_Solar_Proposal.pdf\n"
             ),
         }, headers={"Cookie": cookie})
         self.assertEqual(code, 200)
@@ -6186,13 +6227,13 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         self.assertEqual((item.get("customer_name") or "").strip(), "QA Recheck")
         # 2. Proposal PDF attachment parsed from the filename in the input.
         att = item.get("attachment") or {}
-        self.assertEqual(att.get("filename"), "First_Last_REDACTED_CLIENT_Proposal.pdf")
+        self.assertEqual(att.get("filename"), "First_Last_Acme_Solar_Proposal.pdf")
         self.assertTrue((item.get("flags") or {}).get("attachment_file"))
         self.assertNotIn("No proposal PDF", str(rec.get("screen") or item.get("attachment") or ""))
         # 3. Signature is the user signature (name / company / phone), not bare sign-off.
-        self.assertIn("REDACTED_NAME", body)
+        self.assertIn("Jordan Rivera", body)
         self.assertIn("Acme Solar", body)
-        self.assertIn("(REDACTED_PHONE", body)
+        self.assertIn("(555) 010-0199", body)
         # 4. Company profile blurb + warranties sections applied.
         self.assertIn("in business for 30 years", body)
         self.assertIn("120,000+", body)
@@ -6205,12 +6246,12 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         from proposal_followup import normalize_attachment, parse_proposal_filename, ProposalFollowupError
 
         self.assertEqual(
-            parse_proposal_filename("Proposal: First_Last_REDACTED_CLIENT_Proposal.pdf"),
-            "First_Last_REDACTED_CLIENT_Proposal.pdf",
+            parse_proposal_filename("Proposal: First_Last_Acme_Solar_Proposal.pdf"),
+            "First_Last_Acme_Solar_Proposal.pdf",
         )
         self.assertEqual(
-            parse_proposal_filename("Attachment: Maria_Mota_Proposal.pdf"),
-            "Maria_Mota_Proposal.pdf",
+            parse_proposal_filename("Attachment: Jane_Doe_Proposal.pdf"),
+            "Jane_Doe_Proposal.pdf",
         )
         self.assertEqual(parse_proposal_filename("no pdf here"), "")
         att = normalize_attachment({"filename": "QA_Recheck_Proposal.pdf"})
@@ -6315,7 +6356,7 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         # Proposal follow-up one-push sends match the audit too.
         payload2 = build_movement(
             proposal_followups=[
-                {"id": "pf-1", "customer_name": "Maria", "status": "SENT",
+                {"id": "pf-1", "customer_name": "Jane", "status": "SENT",
                  "to": ["m@x.com"], "facts": {}, "task_type": "proposal_followup"},
             ],
             authority_rows=[
@@ -6474,8 +6515,8 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         store = ProposalFollowupStore(db_path=os.path.join(self._tmp, "qa-44750-shape.db"))
         store.save_company_profile("qa-44750-shape@example.com", {
             "company_name": "Acme Solar",
-            "signature_name": "REDACTED_NAME",
-            "signature_phone": "(REDACTED_PHONE",
+            "signature_name": "Jordan Rivera",
+            "signature_phone": "(555) 010-0199",
         })
         res = store.create("qa-44750-shape@example.com", {
             "opportunity_id": "OPP-QA-44750-SHAPE",
@@ -6486,7 +6527,7 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         body = res["drafts"][0]["body"]
         # Playbook signature: sign-off / Name / Company / Phone — from the
         # profile path, nothing invented.
-        self.assertIn("Best regards\nREDACTED_NAME\nAcme Solar\n(REDACTED_PHONE", body)
+        self.assertIn("Best regards\nJordan Rivera\nAcme Solar\n(555) 010-0199", body)
         self.assertNotIn("[Your name]", body)
 
 

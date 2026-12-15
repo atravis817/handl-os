@@ -164,6 +164,8 @@ class EntitlementKillSwitch:
             self._conn.execute("ALTER TABLE tenants ADD COLUMN seats INTEGER DEFAULT 1")
         if "flags" not in cols:
             self._conn.execute("ALTER TABLE tenants ADD COLUMN flags TEXT DEFAULT ''")
+        if "blocked_domains" not in cols:
+            self._conn.execute("ALTER TABLE tenants ADD COLUMN blocked_domains TEXT DEFAULT ''")
         if "sso_required" not in cols:
             self._conn.execute("ALTER TABLE tenants ADD COLUMN sso_required INTEGER DEFAULT 0")
         if "two_factor_required" not in cols:
@@ -649,6 +651,37 @@ class EntitlementKillSwitch:
 
     def feature_enabled(self, tenant_id: str, flag: str) -> bool:
         return (flag or "").strip().lower() in self.enabled_flags(tenant_id)
+
+    # ---- per-tenant blocked domains (denylist; merged with HANDL_BLOCKED_DOMAINS) ----
+
+    def tenant_blocked_domains(self, tenant_id: str) -> List[str]:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return []
+        row = self._conn.execute(
+            "SELECT blocked_domains FROM tenants WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        raw = (row[0] if row else "") or ""
+        return [p.strip().lower() for p in raw.split(",") if p.strip()]
+
+    def set_blocked_domains(self, tenant_id: str, domains) -> List[str]:
+        tid = self._ensure_tenant_row(tenant_id)
+        if not tid:
+            raise ValueError("INVALID_TENANT")
+        if isinstance(domains, str):
+            parsed = [p.strip().lower() for p in domains.split(",") if p.strip()]
+        else:
+            parsed = []
+            for d in domains or []:
+                p = (d or "").strip().lower()
+                if p and p not in parsed:
+                    parsed.append(p)
+        self._conn.execute(
+            "UPDATE tenants SET blocked_domains = ? WHERE tenant_id = ?",
+            (",".join(parsed), tid),
+        )
+        self._conn.commit()
+        return self.tenant_blocked_domains(tid)
 
     def set_flags(self, tenant_id: str, flags) -> List[str]:
         tid = self._ensure_tenant_row(tenant_id)

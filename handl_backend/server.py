@@ -85,8 +85,8 @@ from triage import (
     triage_pipeline_csv,
 )
 from autopilot import (
-    FORBIDDEN_DOMAIN,
     assert_guardrails,
+    set_tenant_blocked_provider,
     auto_enroll_stale_report,
     enroll_stale_report_draft_only,
     one_line_recommendation,
@@ -294,6 +294,7 @@ class HandlRuntime:
         self.config = config or HandlConfig.from_env()
         self.db_path = db_path
         self.kill_switch = EntitlementKillSwitch(db_path=db_path)
+        set_tenant_blocked_provider(self.kill_switch.tenant_blocked_domains)
         self.auth = AuthStore(db_path=db_path)
         # HSEC-01: the admin identity is config-only; remove any self-registered account squatting on it.
         _adm = (self.config.admin_email or "").strip().lower()

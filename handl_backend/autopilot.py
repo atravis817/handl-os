@@ -3,21 +3,51 @@
 When a deal is flagged (stale report, deal health, missing docs, follow-up gap),
 Handl drafts the next touch (template-shaped) and enqueues it to the approval
 queue. Nothing is sent. Guardrails stay locked: disclaimer on proposal/estimate
-drafts, no CRM writes, no customer contact, no secrets, and never the
-REDACTED_CLIENT.net domain.
+drafts, no CRM writes, no customer contact, no secrets, and never a domain on
+the blocked list (HANDL_BLOCKED_DOMAINS env and per-tenant setting; default empty).
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-# Hard denylist: never address or reference this domain.
-FORBIDDEN_DOMAIN = "REDACTED_CLIENT.net"
-FORBIDDEN_SUBSTRINGS = (
-    FORBIDDEN_DOMAIN,
-    "REDACTED_CLIENT.com",
-    "REDACTED_CLIENT",
-)
+# Optional per-tenant blocked-domain provider (wired at runtime; default none).
+_tenant_blocked_provider: Optional[Callable[[str], Sequence[str]]] = None
+
+
+def set_tenant_blocked_provider(fn: Optional[Callable[[str], Sequence[str]]]) -> None:
+    """Install/remove the per-tenant blocked-domain lookup (comma list or iterable)."""
+    global _tenant_blocked_provider
+    _tenant_blocked_provider = fn
+
+
+def _parse_domain_list(raw: str) -> List[str]:
+    return [part.strip().lower() for part in (raw or "").split(",") if part.strip()]
+
+
+def env_blocked_domains() -> List[str]:
+    """Global denylist from HANDL_BLOCKED_DOMAINS (comma-separated). Default empty."""
+    return _parse_domain_list(os.environ.get("HANDL_BLOCKED_DOMAINS", ""))
+
+
+def blocked_substrings(tenant_id: str = "") -> Tuple[str, ...]:
+    """Merged denylist substrings: env + per-tenant setting. Default empty."""
+    items: List[str] = []
+    for part in env_blocked_domains():
+        if part not in items:
+            items.append(part)
+    tid = (tenant_id or "").strip()
+    if tid and _tenant_blocked_provider is not None:
+        try:
+            provided = _tenant_blocked_provider(tid)
+        except Exception:
+            provided = ()
+        for part in provided:
+            p = (part or "").strip().lower()
+            if p and p not in items:
+                items.append(p)
+    return tuple(items)
 
 # Proposal/estimate drafts must carry the site-survey disclaimer (locked).
 PROPOSAL_TASK_TYPES = frozenset({
@@ -45,12 +75,12 @@ DISCLAIMER_MARKERS = (
 )
 
 
-def guardrail_violations(draft_text: str, task_type: str = "") -> List[str]:
+def guardrail_violations(draft_text: str, task_type: str = "", *, tenant_id: str = "") -> List[str]:
     """Return human-readable guardrail violations for a draft. Empty list = ok."""
     text = (draft_text or "")
     lowered = text.lower()
     violations: List[str] = []
-    for bad in FORBIDDEN_SUBSTRINGS:
+    for bad in blocked_substrings(tenant_id):
         if bad in lowered:
             violations.append(f"forbidden_domain:{bad}")
     # Secrets: refuse obvious key-shaped tokens in drafts.
@@ -64,9 +94,9 @@ def guardrail_violations(draft_text: str, task_type: str = "") -> List[str]:
     return violations
 
 
-def assert_guardrails(draft_text: str, task_type: str = "") -> str:
+def assert_guardrails(draft_text: str, task_type: str = "", *, tenant_id: str = "") -> str:
     """Raise ValueError when a draft breaks draft-only guardrails. Returns text."""
-    violations = guardrail_violations(draft_text, task_type)
+    violations = guardrail_violations(draft_text, task_type, tenant_id=tenant_id)
     if violations:
         raise ValueError("GUARDRAIL_BLOCK: " + ", ".join(violations))
     return draft_text

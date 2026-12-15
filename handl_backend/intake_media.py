@@ -62,12 +62,8 @@ SAFE_CONTEXT_KEYS = (
     "source_text_sha256",
 )
 
-# Never accept or store this domain.
-FORBIDDEN_SUBSTRINGS = (
-    "REDACTED_CLIENT.net",
-    "REDACTED_CLIENT.com",
-    "REDACTED_CLIENT",
-)
+# Never accept or store domains on the blocked list (env + per-tenant; default empty).
+from autopilot import blocked_substrings
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE_RE = re.compile(r"(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}")
@@ -203,7 +199,7 @@ def extract_deal_context(text: str) -> Dict[str, Any]:
     """
     raw = (text or "").strip()
     lowered = raw.lower()
-    for bad in FORBIDDEN_SUBSTRINGS:
+    for bad in blocked_substrings():
         if bad in lowered:
             raise ValueError(f"GUARDRAIL_BLOCK: forbidden_domain:{bad}")
 
@@ -465,12 +461,13 @@ class MediaIntakeStore:
             raise ValueError(f"invalid_kind:{kind}")
         text = body or ""
         lowered = text.lower()
-        for bad in FORBIDDEN_SUBSTRINGS:
+        blocked = blocked_substrings(tid)
+        for bad in blocked:
             if bad in lowered:
                 raise ValueError(f"GUARDRAIL_BLOCK: forbidden_domain:{bad}")
         if media_b64:
             media_l = media_b64.lower()
-            for bad in FORBIDDEN_SUBSTRINGS:
+            for bad in blocked:
                 if bad in media_l:
                     raise ValueError(f"GUARDRAIL_BLOCK: forbidden_domain:{bad}")
         if k == KIND_TEMPLATE and not text.strip():
