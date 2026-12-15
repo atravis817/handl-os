@@ -136,7 +136,7 @@ demo package, handoff checklist.
 
 ## Contact
 
-sales@handl-os.test
+<your email>
 
 ---
 
