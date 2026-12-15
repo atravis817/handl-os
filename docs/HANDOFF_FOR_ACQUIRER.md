@@ -10,7 +10,7 @@ in this document.
 |---|---|---|---|
 | 1 | Source repo | GitHub (see `gh` remote) | Transfer repo or export bundle; revoke old collaborator tokens. Working tree is PII-clean; **history rewrite (D7) is owner-gated** — see VERIFICATION_REPORT Gate 1. |
 | 2 | Production app | Railway project (service + volume) | Project transfer or re-create; migrate the volume (`HANDL_DATA_DIR`) once. |
-| 3 | Domain | **handl-os.com (to be registered by owner — currently not held)** | Transfer registrar lock + auth code once registered; update DNS for Resend + app CNAME. Listing can run on the Railway URL first (decision 2026-12-14). |
+| 3 | Domain | **NONE held** (owner: never registered; drop-without-domain decided 2026-12-14) | BUYER-SIDE ACQUISITION, not a transfer: buyer acquires handl-os.com or the final name, then Resend DKIM/SPF + app CNAME per [DNS_SENDING_DOMAIN.md](DNS_SENDING_DOMAIN.md). Listing runs on the Railway URL meanwhile. |
 | 4 | Email sending | Resend account + verified domain | Domain verification + DKIM/SPF ([DNS_SENDING_DOMAIN.md](DNS_SENDING_DOMAIN.md)); API keys rotated. |
 | 5 | SMS | Twilio account + number | Number port/transfer; auth token rotated; webhook URL updated. |
 | 6 | Billing | Stripe account (or new account + data migration) | Business details, payout account, webhook endpoints + signing secrets. |
@@ -57,7 +57,7 @@ Order matters — see [SECRET_ROTATION.md](SECRET_ROTATION.md):
   name to the buyer
 - `docs/legal/ASSET_PURCHASE_AGREEMENT.md` + `MUTUAL_NDA.md` — executed copies
 - Third-party terms review record ([THIRD_PARTY.md](THIRD_PARTY.md))
-- Trademark/name check remains open (Gate 13): "Handl" is weak/crowded; product
+- Trademark/name check is BUYER-SIDE (mark unregistered; "Handl" is weak/crowded); product
   is named **handl-os** and can be rebranded — docs to regenerate after any name
   change: README, FEATURES, `/trust` copy, tester brief.
 
