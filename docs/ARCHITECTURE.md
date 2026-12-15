@@ -25,6 +25,7 @@ handl_backend/server.py        HTTP router + UI + policy send path
    ├── delivery_providers / outbound  send adapters (mock default; Resend/Twilio via env)
    ├── token_seal.py           encrypt-then-MAC sealing (seal1:) for secrets at rest
    ├── integrations.py / oauth_client.py   connector OAuth (PKCE S256)
+   ├── crm_sync.py             read-only Salesforce/HubSpot sync (cursors, hourly job)
    ├── triage.py / agents.py / sequences   agent registry, runs, dry-run
    └── db.py (shared SQLite)   one connection, WAL, write lock, migrations
 ```
@@ -38,10 +39,11 @@ from email keys). Core tables:
 |---|---|
 | Auth | `users`, `sessions`, `verify_codes`, `login_attempts` |
 | Tenancy/plan | `tenants`, `entitlements`, `api_keys` (hashed), `site_tokens` (hashed), `organizations`, `org_members`, `org_invites` |
-| Work | `queue` (approval queue), `captured_rows`, `pipeline_snapshots`, `stale_reports`, `delivery_*` |
-| Sends/authority | `agent_scopes`, `agent_freeze`, `agent_rung`, `template_pins`, `cap_counters`, `policy_config`, `authority_audit` (hash-chained), `sequence_*`, `proposal_followups`, `media_intake`, `style_profiles` |
+| Work | `queue` (approval queue), `captured_rows`, `pipeline_snapshots`, `stale_reports`, `delivery_checklists`, `delivery_steps` |
+| Sends/authority | `agent_scopes`, `agent_freeze`, `agent_rung`, `template_pins`, `cap_counters`, `policy_config`, `authority_audit` (hash-chained), `sequence_*`, `proposal_followups`, `media_intake`, `style_profiles`, `sms_optouts` |
 | Billing | `billing_customers` (Stripe map), `webhook_events` (dedup) |
-| Ops | `schema_migrations`, backup snapshots (file), `digest_veto_*` |
+| Integrations | `integration_plugins`, `integration_state`, `integration_keys` (sealed), `oauth_pending`, `crm_sync_cursors` |
+| Ops | `schema_migrations`, `admin_sessions`, `override_codes`, backup snapshots (file), `digest_veto_*` |
 
 **Write discipline:** single writer via `db.write()` RLock; `PRAGMA
 journal_mode=WAL`, `busy_timeout`, `foreign_keys=ON`. Background tasks
@@ -68,7 +70,8 @@ requirement — the human is the authority. Nothing sends on any other path.
 - Durable state (pipelines, stale reports, sessions, Stripe map, PKCE
   pending) lives in SQLite; in-memory caches are read-through.
 - Scheduler (optional, `HANDL_SCHEDULER=1`): 60s idempotent ticks advance due
-  sequence steps, send the digest at the org hour, run proposal nudges.
+  sequence steps, send the digest at the org hour, run proposal nudges, and run
+  the hourly read-only CRM sync. Same write lock as request handlers.
 
 ## Security invariants
 
