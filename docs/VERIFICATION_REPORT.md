@@ -245,15 +245,40 @@ Local instance: `HANDL_DATA_DIR=$(mktemp -d) PORT=8099` with admin email/passwor
 | Item | Evidence | Result |
 |---|---|---|
 | Dockerfile non-root + healthcheck + volume | `FROM python:3.11.11-slim`; `USER handl` uid 1000; `HANDL_DATA_DIR=/home/handl/.handl`; `HEALTHCHECK … /health` | PASS (file inspection) |
-| **`docker build` executed** | Docker daemon not running on this host (`Cannot connect to the Docker daemon`) — **no build log** | **FAIL (no evidence)** |
-| Volume persistence | Dockerfile + DEPLOY.md mount instructions | PASS (docs) |
+| **`docker build` executed** | **Builder 2026-12-15:** `docker build .` **succeeded** on this host. Image `handl-os:2.2.4` (manifest `sha256:e2cd78b6…`). `docker run` confirms **uid 1000**, `HANDL_DATA_DIR=/home/handl/.handl`, healthcheck probes `http://127.0.0.1:8080/health`. See **Builder remediation** §Docker build receipt. | **PASS (builder receipt)** |
+| Volume persistence | Dockerfile + DEPLOY.md mount instructions; image data dir `/home/handl/.handl` is the named-volume mount point | PASS (docs + image env) |
 | DEPLOY.md stranger-deployable | Railway steps, env table, volume, boot check, backups/restore, runbook present | PASS |
 | Railway volume matches `HANDL_DATA_DIR` | DEPLOY.md: mount `/data`, set `HANDL_DATA_DIR=/data` (image default `/home/handl/.handl` documented for Docker) | PASS (docs; live Railway env is OWNER-OPEN) |
 | Deploy after owner approval | Not deployed by this verifier (rule: never deploy) | OWNER-OPEN |
 | Logs secret-free | Server boot warnings only (`HANDL_ADMIN_EMAIL` default warning); no secrets in captured server log | PASS (local log) |
 | Uptime check documented | HANDOFF lists external monitor on `/health`; not provisioned | NEEDS-REVIEW |
 
-**Gate 11 verdict: FAIL** (docker build not evidenced). Docs/Dockerfile quality is good.
+**Gate 11 verdict: PASS on docker build (builder receipt 2026-12-15).** Live Railway env/volume remains OWNER-OPEN. Deploy not performed.
+
+### Docker build receipt (builder, 2026-12-15)
+
+```text
+$ docker build .
+#1 [internal] load build definition from Dockerfile
+#2 [internal] load metadata for docker.io/library/python:3.11.11-slim
+#5 [1/4] FROM python:3.11.11-slim@sha256:081075da77b2b55c…
+#7 [2/4] WORKDIR /app
+#8 [3/4] COPY handl_backend/ ./handl_backend/
+#9 [4/4] RUN useradd --create-home --uid 1000 handl && mkdir -p /home/handl/.handl && chown -R handl:handl /home/handl/.handl /app
+#10 exporting to image … DONE
+```
+
+Image tagged `handl-os:2.2.4` (manifest `sha256:e2cd78b6c036690039fd96c7de1817abe2f2ba037f10b1df8d60e7a1bad1eafd`).
+
+Runtime confirmations:
+
+| Check | Command | Result |
+|---|---|---|
+| Non-root uid | `docker run --rm --entrypoint python3 handl-os:2.2.4 -c 'import os; print(os.getuid())'` | **1000** |
+| User | `docker image inspect … --format 'User={{.Config.User}}'` | `handl` |
+| Healthcheck | `docker image inspect … --format '{{.Config.Healthcheck}}'` | `CMD python3 -c "… urlopen('http://127.0.0.1:8080/health'…)"; interval=30s timeout=5s start-period=10s retries=3` |
+| Volume path | image env `HANDL_DATA_DIR` | `/home/handl/.handl` (named-volume mount point) |
+| CMD | `docker image inspect … --format 'Cmd={{.Config.Cmd}}'` | `python3 -u handl_backend/server.py` |
 
 ---
 
@@ -356,7 +381,7 @@ Local instance: `HANDL_DATA_DIR=$(mktemp -d) PORT=8099` with admin email/passwor
 | 8 Claims parity | YES | ☑ | Independent verifier | 2026-12-15 |
 | 9 CRM / extension | **NO** (no live SFDC/HubSpot sandbox) | ☑ | Independent verifier | 2026-12-15 |
 | 10 Billing | **NO** (no live Stripe test path) | ☑ | Independent verifier | 2026-12-15 |
-| 11 Deploy / ops | **NO** (docker build not executed) | ☑ | Independent verifier | 2026-12-15 |
+| 11 Deploy / ops | **YES*** (*docker build receipt 2026-12-15; Railway env still OWNER-OPEN) | ☑ | Independent verifier + builder receipt | 2026-12-15 |
 | 12 Data room | **NO** (CHANGELOG only) | ☑ | Independent verifier | 2026-12-15 |
 | 13 Legal / IP | **NO** (history + authorship claim) | ☑ | Independent verifier | 2026-12-15 |
 | 14 Demo / sales | **NO** (staging/Loom/sheet/pilot/prospects) | ☑ | Independent verifier | 2026-12-15 |
