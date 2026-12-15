@@ -35,7 +35,7 @@ from authority import (
 from agents import AgentRegistry
 from adoption import AdoptionCoach, signals_from_runtime, SETUP_STEPS
 from auth_store import AuthStore, MIN_PASSWORD_LENGTH, data_dir
-from backup import run_backup, schedule_daily_backup
+from backup import run_backup, schedule_daily_backup, warn_if_no_s3
 from delivery import DeliveryChecklist, is_won_stage
 from entitlement import (
     EntitlementKillSwitch,
@@ -1507,7 +1507,7 @@ def create_handler(runtime: HandlRuntime):
   <div id="tab-audit" class="hidden">
     <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div>
       <div style="display:flex;gap:8px;align-items:center;">
-        <span style="font-size:11px;color:var(--muted);">Retention: local SQLite + daily backup (14)</span>
+        <span style="font-size:11px;color:var(--muted);">Retention: local SQLite + daily backup (14) · S3 off-box when HANDL_BACKUP_S3_* set</span>
         <button class="btn btn-sm btn-ghost" data-action="export-audit-csv">CSV</button>
         <button class="btn btn-sm btn-ghost" data-action="export-audit-json">JSON</button>
       </div>
@@ -5565,6 +5565,9 @@ refreshSessionState().then(() => {
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     return
+                from backup import warn_if_no_s3 as _warn_s3
+                _bw = _warn_s3()
+                _bw_html = (f'<div class="card" style="border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);"><strong style="color:#f59e0b;">Off-box backup not configured</strong><br/><span style="color:#a1a1aa;font-size:12px;">{_bw}</span></div>' if _bw else '')
                 owner_html = self._html_with_nonce("""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <title>Handl — Owner Command Center</title>
@@ -5580,6 +5583,7 @@ refreshSessionState().then(() => {
   <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;"><a href="/"><img src="/logo.png" width="28" height="28" style="border-radius:7px;" alt="Handl OS" /></a><h1 style="margin:0;">Owner Command Center</h1>
   <a href="/" style="margin-left:auto;color:#6366f1;font-size:12px;text-decoration:none;">← Back to app</a></div>
   <p style="margin:0 0 18px;color:#a1a1aa;font-size:13px;">Private control plane · Admin only · Kill Switch &amp; Tenant Entitlements</p>
+  " + _bw_html + "
   <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
     <input id="admEmail" type="email" placeholder="Admin Email (admin@handl.os)" />
     <input id="admPass" type="password" placeholder="Admin Password" />
@@ -5859,7 +5863,7 @@ loadTenants();
                         "authentication": "Email/password with PBKDF2-HMAC-SHA256, session rotation, and login rate limits",
                         "admin_access": "Config-only admin identity; admin tokens are scoped and expiring",
                         "secrets": "No secrets in client HTML; keys hashed at rest",
-                        "backup": "Daily local snapshots with 14-day retention",
+                        "backup": "Daily local snapshots with 14-day retention; S3 off-box upload when HANDL_BACKUP_S3_* is set",
                         "audit": "Append-only audit stream for auth, OAuth, billing, admin, and agent writes",
                         "compliance": "Outbound proposal/estimate drafts keep mandatory site-survey / AHJ disclaimers",
                     },

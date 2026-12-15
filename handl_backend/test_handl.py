@@ -727,6 +727,53 @@ class TestAuthFlows(HttpTestBase):
         mode = os.stat(dest).st_mode & 0o777
         self.assertEqual(mode, 0o600)
 
+    def test_backup_warns_without_s3_config(self) -> None:
+        import backup
+        for var in ("HANDL_BACKUP_S3_ENDPOINT", "HANDL_BACKUP_S3_BUCKET", "HANDL_BACKUP_S3_ACCESS_KEY", "HANDL_BACKUP_S3_SECRET_KEY"):
+            os.environ.pop(var, None)
+        warning = backup.warn_if_no_s3()
+        self.assertIn("Off-box backup is not configured", warning)
+
+    def test_backup_no_warning_with_s3_config(self) -> None:
+        import backup
+        os.environ["HANDL_BACKUP_S3_ENDPOINT"] = "https://test.r2.cloudflarestorage.com"
+        os.environ["HANDL_BACKUP_S3_BUCKET"] = "test-bucket"
+        os.environ["HANDL_BACKUP_S3_ACCESS_KEY"] = "AKIA_TEST"
+        os.environ["HANDL_BACKUP_S3_SECRET_KEY"] = "secret_test"
+        try:
+            self.assertEqual(backup.warn_if_no_s3(), "")
+        finally:
+            for var in ("HANDL_BACKUP_S3_ENDPOINT", "HANDL_BACKUP_S3_BUCKET", "HANDL_BACKUP_S3_ACCESS_KEY", "HANDL_BACKUP_S3_SECRET_KEY"):
+                os.environ.pop(var, None)
+
+    def test_sigv4_headers_structure(self) -> None:
+        import backup
+        headers = backup._sigv4_headers(
+            "PUT", "https://test.r2.cloudflarestorage.com/bucket/key.db",
+            b"payload", "AKIA_TEST", "secret_test", "auto",
+        )
+        self.assertIn("Authorization", headers)
+        self.assertIn("AWS4-HMAC-SHA256", headers["Authorization"])
+        self.assertIn("x-amz-content-sha256", headers)
+        self.assertIn("x-amz-date", headers)
+        self.assertIn("Signature=", headers["Authorization"])
+        # Payload hash must match sha256 of payload.
+        import hashlib
+        self.assertEqual(headers["x-amz-content-sha256"], hashlib.sha256(b"payload").hexdigest())
+
+    def test_backup_local_snapshot_without_s3(self) -> None:
+        import backup
+        import sqlite3
+        for var in ("HANDL_BACKUP_S3_ENDPOINT", "HANDL_BACKUP_S3_BUCKET", "HANDL_BACKUP_S3_ACCESS_KEY", "HANDL_BACKUP_S3_SECRET_KEY"):
+            os.environ.pop(var, None)
+        db_path = os.path.join(self._tmp, "local-bk.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE IF NOT EXISTS t (x)")
+        conn.commit()
+        conn.close()
+        dest = backup.run_backup(db_path=db_path, backup_dir=os.path.join(self._tmp, "bk-local"))
+        self.assertTrue(dest and Path(dest).exists())
+
 
 class TestHardening(HttpTestBase):
     """Regression tests for HSEC-01/02/04/05/10."""
