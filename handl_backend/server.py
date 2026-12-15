@@ -147,6 +147,12 @@ def ct_eq(a: str, b: str) -> bool:
     return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
 
 
+def email_verify_required() -> bool:
+    """Default 1: trial starts only after email verification. 0 = local dev shortcut."""
+    raw = (os.environ.get("HANDL_REQUIRE_EMAIL_VERIFY") or "1").strip()
+    return raw not in ("0", "false", "False", "no", "off")
+
+
 def checkout_url_for(email: str) -> str:
     """Payment Link with the payer's email prefilled so the webhook can resolve the tenant."""
     if not CHECKOUT_URL:
@@ -6297,33 +6303,55 @@ loadTenants();
                         "message": "You're in — your workspace already has Handl Pro.",
                     }, {"Set-Cookie": self._set_session_cookie(session_id)})
                     return
-                # Phase B2: every new tenant gets a time-boxed Pro preview (trial clock).
-                # After trial_expires_at, Pro actions gate to Stripe again.
+                # Phase B2 trial starts only after email verification (HANDL_REQUIRE_EMAIL_VERIFY).
                 runtime.kill_switch.set_role(email, "owner")
-                trial_st = runtime.kill_switch.start_trial(email, TRIAL_DAYS)
                 code6 = runtime.auth.issue_verify_code(email)
                 delivered = self._deliver_verify_code(email, code6)
                 runtime.queue._log(email, email, "USER_SIGNUP")
-                runtime.queue._log(email, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
-                resp = {
-                    "authenticated": True,
-                    "email": email,
-                    "override": False,
-                    "active": True,
-                    "plan": "trial",
-                    "plan_tier": "trial",
-                    "trial": True,
-                    "trial_expires_at": trial_st.trial_expires_at,
-                    "trial_days_left": trial_st.trial_days_left(),
-                    "role": "owner",
-                    "verification_required": False,
-                    "checkout_url": checkout_url_for(email),
-                    "delivery": delivered,
-                    "message": (
-                        f"Your {TRIAL_DAYS}-day Handl Pro preview has started. "
-                        "Complete checkout before it ends to keep Pro actions."
-                    ),
-                }
+                if email_verify_required():
+                    runtime.kill_switch.set_status(email, False, "none", "pending_verification")
+                    resp = {
+                        "authenticated": True,
+                        "email": email,
+                        "override": False,
+                        "active": False,
+                        "plan": "none",
+                        "plan_tier": "none",
+                        "trial": False,
+                        "trial_expires_at": None,
+                        "trial_days_left": 0,
+                        "role": "owner",
+                        "verification_required": True,
+                        "checkout_url": checkout_url_for(email),
+                        "delivery": delivered,
+                        "message": (
+                            "Check your email for a 6-digit code. "
+                            f"Your {TRIAL_DAYS}-day Handl Pro preview starts after you verify."
+                        ),
+                    }
+                else:
+                    # Local dev shortcut (HANDL_REQUIRE_EMAIL_VERIFY=0): trial immediately.
+                    trial_st = runtime.kill_switch.start_trial(email, TRIAL_DAYS)
+                    runtime.queue._log(email, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
+                    resp = {
+                        "authenticated": True,
+                        "email": email,
+                        "override": False,
+                        "active": True,
+                        "plan": "trial",
+                        "plan_tier": "trial",
+                        "trial": True,
+                        "trial_expires_at": trial_st.trial_expires_at,
+                        "trial_days_left": trial_st.trial_days_left(),
+                        "role": "owner",
+                        "verification_required": False,
+                        "checkout_url": checkout_url_for(email),
+                        "delivery": delivered,
+                        "message": (
+                            f"Your {TRIAL_DAYS}-day Handl Pro preview has started. "
+                            "Complete checkout before it ends to keep Pro actions."
+                        ),
+                    }
                 if runtime.config.dev_mode:
                     resp["dev_code"] = code6
                 self._send_json(200, resp, {"Set-Cookie": self._set_session_cookie(session_id)})
@@ -6347,15 +6375,35 @@ loadTenants();
                     self._send_json(401, {"error": "invalid_verification_code", "message": "That code is not valid or has expired. You can skip the code and complete checkout instead."})
                     return
                 st = runtime.kill_switch.check(email)
-                if st.reason in ("pending_verification", "subscription_not_found"):
-                    runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
                 runtime.queue._log(email, email, "USER_VERIFIED")
-                self._send_json(200, {
+                trial_st = None
+                if email_verify_required() and not st.active:
+                    # Trial starts only after the 6-digit code is verified.
+                    runtime.kill_switch.set_role(email, "owner")
+                    trial_st = runtime.kill_switch.start_trial(email, TRIAL_DAYS)
+                    runtime.queue._log(email, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
+                elif st.reason in ("pending_verification", "subscription_not_found"):
+                    runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
+                resp = {
                     "verified": True,
                     "email": email,
                     "checkout_url": checkout_url_for(email),
-                    "message": "Email verified. Complete checkout to activate your subscription, then sign in.",
-                })
+                    "message": (
+                        f"Email verified. Your {TRIAL_DAYS}-day Handl Pro preview has started."
+                        if trial_st is not None
+                        else "Email verified. Complete checkout to activate your subscription, then sign in."
+                    ),
+                }
+                if trial_st is not None:
+                    resp.update({
+                        "active": True,
+                        "plan": "trial",
+                        "plan_tier": "trial",
+                        "trial": True,
+                        "trial_expires_at": trial_st.trial_expires_at,
+                        "trial_days_left": trial_st.trial_days_left(),
+                    })
+                self._send_json(200, resp)
                 return
 
             if self.path == "/auth/apply_override":

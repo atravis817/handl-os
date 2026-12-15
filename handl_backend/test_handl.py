@@ -216,16 +216,20 @@ class TestAuthFlows(HttpTestBase):
         code, res, hdrs = self.request("/auth/signup", {"email": "rep-one@example.com", "password": "supersecret1"})
         self.assertEqual(code, 200)
         self.assertTrue(res["authenticated"])
-        # Phase B2: new tenants start a 14-day Pro preview (trial clock).
-        self.assertTrue(res["active"])
-        self.assertEqual(res.get("plan"), "trial")
-        self.assertTrue(res.get("trial_expires_at"))
+        # Phase 2: trial starts only after email verification.
+        self.assertTrue(res.get("verification_required"))
+        self.assertFalse(res.get("trial"))
+        self.assertIn("dev_code", res)
         self.assertIn("checkout_url", res)
         self.assertIn("prefilled_email=rep-one%40example.com", res["checkout_url"])
         self.assertIn("handl_session=", hdrs.get("Set-Cookie", ""))
 
-        # Trial unlocks Pro actions until trial_expires_at
         cookie = hdrs.get("Set-Cookie", "").split(";")[0]
+        code, vres, _ = self.request("/auth/verify", {"email": "rep-one@example.com", "code": res["dev_code"]})
+        self.assertEqual(code, 200)
+        self.assertTrue(vres["verified"])
+        self.assertTrue(vres.get("trial"))
+        self.assertEqual(vres.get("trial_days_left"), 14)
         code, _, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
 
@@ -2696,16 +2700,27 @@ class TestTrialEndpoints(HttpTestBase):
     def test_signup_starts_14_day_trial(self) -> None:
         code, res, _ = self.request("/auth/signup", {"email": "new-trial@example.com", "password": "supersecret1"})
         self.assertEqual(code, 200)
-        self.assertTrue(res["active"])
-        self.assertEqual(res["plan"], "trial")
-        self.assertTrue(res["trial"])
-        self.assertIsNotNone(res["trial_expires_at"])
-        self.assertEqual(res["trial_days_left"], 14)
-        self.assertEqual(res["role"], "owner")
-        self.assertIn("day Handl Pro preview", res["message"])
+        self.assertTrue(res["verification_required"])
+        self.assertFalse(res.get("trial"))
+        code, vres, _ = self.request("/auth/verify", {"email": "new-trial@example.com", "code": res["dev_code"]})
+        self.assertEqual(code, 200)
+        self.assertTrue(vres["trial"])
+        self.assertIsNotNone(vres["trial_expires_at"])
+        self.assertEqual(vres["trial_days_left"], 14)
+        self.assertIn("day Handl Pro preview", vres["message"])
+
+    def test_trial_requires_email_verify_flag_default_on(self) -> None:
+        import server as server_mod
+        self.assertTrue(server_mod.email_verify_required())
+        os.environ["HANDL_REQUIRE_EMAIL_VERIFY"] = "0"
+        try:
+            self.assertFalse(server_mod.email_verify_required())
+        finally:
+            os.environ.pop("HANDL_REQUIRE_EMAIL_VERIFY", None)
 
     def test_billing_status_surfaces_trial_clock(self) -> None:
         code, res, _ = self.request("/auth/signup", {"email": "trial-billing@example.com", "password": "supersecret1"})
+        self.request("/auth/verify", {"email": "trial-billing@example.com", "code": res["dev_code"]})
         cookie = res and None
         code, login, hdrs = self.request("/auth/login", {"email": "trial-billing@example.com", "password": "supersecret1"})
         cookie = hdrs.get("Set-Cookie", "").split(";")[0]
@@ -2739,6 +2754,7 @@ class TestTrialEndpoints(HttpTestBase):
 
     def test_mission_shows_trial_and_adoption(self) -> None:
         code, res, _ = self.request("/auth/signup", {"email": "trial-mission@example.com", "password": "supersecret1"})
+        self.request("/auth/verify", {"email": "trial-mission@example.com", "code": res["dev_code"]})
         code, login, hdrs = self.request("/auth/login", {"email": "trial-mission@example.com", "password": "supersecret1"})
         cookie = hdrs.get("Set-Cookie", "").split(";")[0]
         code, m, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
