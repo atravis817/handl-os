@@ -553,12 +553,18 @@ class TestAuthFlows(HttpTestBase):
         cookie = self._login_fresh("pubkey@example.com")
         code, res, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertTrue(res.get("public_api_key_masked"))
         self.assertFalse(res.get("public_api_key"))
+        # First fetch creates and shows the raw key once.
         code, revealed, _ = self.request("/billing/api_key", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         key = revealed.get("public_api_key")
         self.assertTrue(key and key.startswith("handl_pub_"))
+        self.assertTrue(res.get("public_api_key_masked") or revealed.get("public_api_key_masked"))
+        # Second fetch does not re-reveal the raw (hash at rest).
+        code, again, _ = self.request("/billing/api_key", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(again.get("public_api_key"))
+        self.assertTrue(again.get("public_api_key_masked", "").startswith("handl_pub_"))
         code, q, _ = self.request("/queue", method="GET", headers={"Authorization": "Bearer " + key})
         self.assertEqual(code, 200)
         code, rotated, _ = self.request("/billing/rotate_key", method="POST", headers={"Cookie": cookie})
@@ -2502,8 +2508,14 @@ class TestIntakeSiteTokenSecurity(HttpTestBase):
         cookie = self._login_fresh("site-mask@example.com")
         code, st, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertTrue(st.get("site_token_masked", "").startswith("handl_site_"))
         self.assertFalse(st.get("site_token"))
+        code, tok, _ = self.request("/billing/site_token", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(tok.get("site_token", "").startswith("handl_site_"))
+        code, st2, _ = self.request("/billing/status", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(st2.get("site_token_masked", "").startswith("handl_site_"))
+        self.assertFalse(st2.get("site_token"))
 
 
 class TestIntakeFreeTierGate(HttpTestBase):
@@ -6951,6 +6963,86 @@ class TestSealedCredentialsAtRest(TempDirMixin, unittest.TestCase):
         raw = keys_path.read_text(encoding="utf-8")
         self.assertNotIn("pat-legacy-plain", raw)
         self.assertIn("seal1:", raw)
+
+
+class TestHashedApiAndSiteTokens(TempDirMixin, unittest.TestCase):
+    """Phase 2 item 2: tenant API/site tokens hashed at rest, raw shown once."""
+
+    def setUp(self) -> None:
+        from entitlement import EntitlementKillSwitch
+        self.ks = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "tokhash.db"))
+
+    def test_api_key_stored_as_sha256_not_raw(self) -> None:
+        import hashlib
+        import sqlite3
+        raw = self.ks.issue_api_key("hash@example.com")
+        self.assertTrue(raw.startswith("handl_pub_"))
+        conn = sqlite3.connect(os.path.join(self._tmp, "tokhash.db"))
+        stored = conn.execute(
+            "SELECT api_key FROM tenant_api_keys WHERE tenant_id = ?", ("hash@example.com",)
+        ).fetchone()[0]
+        conn.close()
+        self.assertNotIn(raw, stored)
+        self.assertEqual(stored, hashlib.sha256(raw.encode("utf-8")).hexdigest())
+        # Lookup works via hmac.compare_digest on the hash.
+        self.assertEqual(self.ks.tenant_for_api_key(raw), "hash@example.com")
+        self.assertEqual(self.ks.tenant_for_api_key("handl_pub_wrong"), "")
+
+    def test_api_key_raw_shown_once_then_only_rotate(self) -> None:
+        raw1 = self.ks.issue_api_key("once@example.com")
+        self.assertTrue(raw1)
+        self.assertEqual(self.ks.issue_api_key("once@example.com"), "")
+        raw2 = self.ks.rotate_api_key("once@example.com")
+        self.assertTrue(raw2.startswith("handl_pub_"))
+        self.assertNotEqual(raw1, raw2)
+        self.assertEqual(self.ks.tenant_for_api_key(raw1), "")
+        self.assertEqual(self.ks.tenant_for_api_key(raw2), "once@example.com")
+
+    def test_site_token_stored_as_sha256_and_lookup(self) -> None:
+        import hashlib
+        import sqlite3
+        raw = self.ks.issue_site_token("sitehash@example.com")
+        self.assertTrue(raw.startswith("handl_site_"))
+        conn = sqlite3.connect(os.path.join(self._tmp, "tokhash.db"))
+        stored = conn.execute(
+            "SELECT site_token FROM tenant_site_tokens WHERE tenant_id = ?", ("sitehash@example.com",)
+        ).fetchone()[0]
+        conn.close()
+        self.assertEqual(stored, hashlib.sha256(raw.encode("utf-8")).hexdigest())
+        self.assertEqual(self.ks.tenant_for_site_token(raw), "sitehash@example.com")
+        self.assertEqual(self.ks.issue_site_token("sitehash@example.com"), "")
+        new_raw = self.ks.rotate_site_token("sitehash@example.com")
+        self.assertEqual(self.ks.tenant_for_site_token(raw), "")
+        self.assertEqual(self.ks.tenant_for_site_token(new_raw), "sitehash@example.com")
+
+    def test_legacy_plaintext_tokens_migrated_to_hash(self) -> None:
+        import sqlite3
+        from entitlement import EntitlementKillSwitch
+        db = os.path.join(self._tmp, "tokmig.db")
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)")
+        conn.execute("CREATE TABLE tenant_site_tokens (tenant_id TEXT PRIMARY KEY, site_token TEXT)")
+        conn.execute(
+            "INSERT INTO tenant_api_keys VALUES (?, ?)", ("mig@example.com", "handl_pub_legacyrawtoken123")
+        )
+        conn.execute(
+            "INSERT INTO tenant_site_tokens VALUES (?, ?)", ("mig@example.com", "handl_site_legacyrawtoken456")
+        )
+        conn.commit()
+        conn.close()
+        ks = EntitlementKillSwitch(db_path=db)
+        ks.migrate_token_tables()
+        conn = sqlite3.connect(db)
+        api_stored = conn.execute("SELECT api_key FROM tenant_api_keys").fetchone()[0]
+        site_stored = conn.execute("SELECT site_token FROM tenant_site_tokens").fetchone()[0]
+        conn.close()
+        self.assertNotIn("handl_pub_legacyrawtoken123", api_stored)
+        self.assertNotIn("handl_site_legacyrawtoken456", site_stored)
+        self.assertEqual(len(api_stored), 64)
+        self.assertEqual(len(site_stored), 64)
+        # Legacy raw still authenticates via hash lookup after migration.
+        self.assertEqual(ks.tenant_for_api_key("handl_pub_legacyrawtoken123"), "mig@example.com")
+        self.assertEqual(ks.tenant_for_site_token("handl_site_legacyrawtoken456"), "mig@example.com")
 
 
 if __name__ == "__main__":

@@ -5326,10 +5326,9 @@ loadTenants();
                 snap = runtime.kill_switch.billing_snapshot(tenant)
                 st = runtime.kill_switch.check(tenant)
                 is_admin = bool(tenant) and ct_eq(tenant, runtime.config.admin_email.lower())
-                full_key = runtime.kill_switch.issue_api_key(tenant) if tenant else ""
-                masked = ("handl_pub_\u2022\u2022\u2022\u2022" + full_key[-4:]) if full_key and len(full_key) > 4 else ("\u2022\u2022\u2022\u2022" if full_key else "")
-                site_token = runtime.kill_switch.issue_site_token(tenant) if tenant else ""
-                site_masked = ("handl_site_\u2022\u2022\u2022\u2022" + site_token[-4:]) if site_token and len(site_token) > 4 else ("\u2022\u2022\u2022\u2022" if site_token else "")
+                # Hashed at rest: only a mask/fingerprint is shown — never the raw token.
+                masked = runtime.kill_switch.api_key_masked(tenant) if tenant else ""
+                site_masked = runtime.kill_switch.site_token_masked(tenant) if tenant else ""
                 self._send_json(200, {
                     "tenant_id": st.tenant_id,
                     "active": st.active,
@@ -5338,9 +5337,9 @@ loadTenants();
                     "is_admin": is_admin,
                     "sandbox": runtime.sandbox_on(tenant) if tenant else False,
                     "public_api_key_masked": masked,
-                    "public_api_key_last4": full_key[-4:] if full_key else "",
+                    "public_api_key_last4": masked[-4:] if masked else "",
                     "site_token_masked": site_masked,
-                    "site_token_last4": site_token[-4:] if site_token else "",
+                    "site_token_last4": site_masked[-4:] if site_masked else "",
                     "checkout_url": checkout_url_for(tenant) if tenant else "",
                     **snap,
                 })
@@ -5350,7 +5349,21 @@ loadTenants();
                 if not (tenant or "").strip():
                     self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
                     return
-                self._send_json(200, {"public_api_key": runtime.kill_switch.issue_api_key(tenant)})
+                # Raw token is shown once at creation; later reads require rotate.
+                raw = runtime.kill_switch.issue_api_key(tenant)
+                if raw:
+                    self._send_json(200, {
+                        "public_api_key": raw,
+                        "public_api_key_masked": runtime.kill_switch.api_key_masked(tenant),
+                        "shown_once": True,
+                    })
+                    return
+                self._send_json(200, {
+                    "public_api_key": "",
+                    "public_api_key_masked": runtime.kill_switch.api_key_masked(tenant),
+                    "shown_once": False,
+                    "message": "API key already issued. Rotate to reveal a new raw key.",
+                })
                 return
             if self.path == "/billing/site_token":
                 tenant = self._tenant()
@@ -5358,11 +5371,15 @@ loadTenants();
                     self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
                     return
                 token = runtime.kill_switch.issue_site_token(tenant)
-                self._send_json(200, {
+                payload = {
                     "site_token": token,
-                    "site_token_masked": ("handl_site_\u2022\u2022\u2022\u2022" + token[-4:]) if len(token) > 4 else "",
+                    "site_token_masked": runtime.kill_switch.site_token_masked(tenant),
+                    "shown_once": bool(token),
                     "embed_hint": "Send this token in the POST body as site_token (never in the URL). It can only create leads via /intake and /intake/agent.",
-                })
+                }
+                if not token:
+                    payload["message"] = "Site token already issued. Rotate to reveal a new raw token."
+                self._send_json(200, payload)
                 return
             if self.path == "/agent/info":
                 if not self._agent_authed():
@@ -6293,7 +6310,6 @@ loadTenants();
                 pre_granted = runtime.kill_switch.check(email)
                 already_pro = bool(pre_granted.active)
                 runtime.auth.create_user(email, password)
-                runtime.kill_switch.issue_api_key(email)
                 if is_override:
                     runtime.kill_switch.set_status(email, True, "pro", "owner_override")
                     runtime.queue._log(email, email, "USER_SIGNUP_OVERRIDE")
@@ -6439,8 +6455,7 @@ loadTenants();
                         "retry_after_seconds": int(lock_remaining) + 1,
                     })
                     return
-                if is_admin_login or runtime.auth.get_user(email) is not None:
-                    runtime.kill_switch.issue_api_key(email)
+                # API keys are hashed at rest and issued on first /billing/api_key fetch.
                 if not is_admin_login and not runtime.auth.verify_login(email, password):
                     runtime.auth.record_login_failure(email)
                     self._send_json(401, {"error": "invalid_credentials", "message": "Email or password is incorrect."})
@@ -6770,7 +6785,7 @@ loadTenants();
                 if data.get("role"):
                     runtime.kill_switch.set_role(tid, data.get("role"))
                     resp["role"] = runtime.kill_switch.get_role(tid)
-                runtime.kill_switch.issue_api_key(tid)
+                # Tenant API key is issued (shown once) on first /billing/api_key fetch.
                 if reason == "owner_override" and data.get("mint_override", True):
                     code = "HNDL-" + secrets.token_urlsafe(8).upper()[:12]
                     runtime.override_codes[code] = {"email": tid.lower(), "expires_at": time.time() + 86400}

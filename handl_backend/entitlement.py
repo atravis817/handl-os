@@ -1,5 +1,6 @@
 """Subscription entitlement, trial clock, free-for-few, feature flags, and backend kill switch."""
 
+import hmac
 import json
 import os
 import sqlite3
@@ -387,21 +388,75 @@ class EntitlementKillSwitch:
         self._conn.commit()
         return bool(existed)
 
-    def issue_api_key(self, tenant_id: str) -> str:
-        tid = (tenant_id or "").strip().lower()
-        if not tid:
-            return ""
+    # ---- hashed API / site tokens (raw shown once at creation) ----
+
+    @staticmethod
+    def _hash_token(token: str) -> str:
+        import hashlib
+        return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _token_fp(token_or_hash: str) -> str:
+        """Stable 4-char fingerprint for masked display (never the raw secret)."""
+        return (token_or_hash or "")[:4]
+
+    def _ensure_api_key_table(self) -> None:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)"
         )
+
+    def _migrate_token_column(self, table: str, column: str, raw_prefix: str) -> int:
+        """Hash any legacy plaintext tokens still stored in `table`.`column`."""
+        migrated = 0
+        rows = self._conn.execute(f"SELECT tenant_id, {column} FROM {table}").fetchall()
+        for tid, stored in rows:
+            if not stored:
+                continue
+            already_hash = (not stored.startswith(raw_prefix)) and len(stored) == 64 and all(
+                c in "0123456789abcdef" for c in stored
+            )
+            if already_hash:
+                continue
+            # Legacy raw token (prefix or otherwise) -> store only its hash.
+            self._conn.execute(
+                f"UPDATE {table} SET {column} = ? WHERE tenant_id = ?",
+                (self._hash_token(stored), tid),
+            )
+            migrated += 1
+        if migrated:
+            self._conn.commit()
+        return migrated
+
+    def migrate_token_tables(self) -> int:
+        """Hash legacy plaintext API/site tokens on boot. Returns count migrated."""
+        try:
+            self._ensure_api_key_table()
+            self._ensure_site_token_table()
+            n = self._migrate_token_column("tenant_api_keys", "api_key", "handl_pub_")
+            n += self._migrate_token_column("tenant_site_tokens", "site_token", "handl_site_")
+            return n
+        except Exception:
+            return 0
+
+    def issue_api_key(self, tenant_id: str) -> str:
+        """Create the tenant public API key if missing.
+
+        Returns the raw token ONLY on first creation (shown once). When a key
+        already exists (hash at rest) the raw is not recoverable — rotate instead.
+        """
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return ""
+        self._ensure_api_key_table()
+        self._migrate_token_column("tenant_api_keys", "api_key", "handl_pub_")
         row = self._conn.execute("SELECT api_key FROM tenant_api_keys WHERE tenant_id = ?", (tid,)).fetchone()
         if row and row[0]:
-            return row[0]
+            return ""
         import secrets
         key = "handl_pub_" + secrets.token_urlsafe(24)
         self._conn.execute(
             "INSERT OR REPLACE INTO tenant_api_keys (tenant_id, api_key) VALUES (?, ?)",
-            (tid, key),
+            (tid, self._hash_token(key)),
         )
         self._conn.commit()
         return key
@@ -410,26 +465,46 @@ class EntitlementKillSwitch:
         tid = (tenant_id or "").strip().lower()
         if not tid:
             return ""
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)"
-        )
+        self._ensure_api_key_table()
+        self._migrate_token_column("tenant_api_keys", "api_key", "handl_pub_")
         import secrets
         key = "handl_pub_" + secrets.token_urlsafe(24)
         self._conn.execute(
             "INSERT OR REPLACE INTO tenant_api_keys (tenant_id, api_key) VALUES (?, ?)",
-            (tid, key),
+            (tid, self._hash_token(key)),
         )
         self._conn.commit()
         return key
 
+    def has_api_key(self, tenant_id: str) -> bool:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return False
+        self._ensure_api_key_table()
+        row = self._conn.execute("SELECT api_key FROM tenant_api_keys WHERE tenant_id = ?", (tid,)).fetchone()
+        return bool(row and row[0])
+
+    def api_key_masked(self, tenant_id: str) -> str:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return ""
+        self._ensure_api_key_table()
+        row = self._conn.execute("SELECT api_key FROM tenant_api_keys WHERE tenant_id = ?", (tid,)).fetchone()
+        if not row or not row[0]:
+            return ""
+        return "handl_pub_\u2022\u2022\u2022\u2022" + self._token_fp(row[0])
+
     def tenant_for_api_key(self, api_key: str) -> str:
         if not api_key:
             return ""
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)"
-        )
-        row = self._conn.execute("SELECT tenant_id FROM tenant_api_keys WHERE api_key = ?", (api_key,)).fetchone()
-        return row[0] if row else ""
+        self._ensure_api_key_table()
+        self._migrate_token_column("tenant_api_keys", "api_key", "handl_pub_")
+        want = self._hash_token(api_key)
+        rows = self._conn.execute("SELECT tenant_id, api_key FROM tenant_api_keys").fetchall()
+        for tid, stored in rows:
+            if stored and hmac.compare_digest(stored, want):
+                return tid
+        return ""
 
     def _ensure_site_token_table(self) -> None:
         self._conn.execute(
@@ -437,7 +512,7 @@ class EntitlementKillSwitch:
         )
 
     def issue_site_token(self, tenant_id: str) -> str:
-        """Issue (or return the existing) intake/site token for a tenant.
+        """Issue the tenant intake/site token if missing (raw shown once).
 
         Non-Bearer credential scoped to create-lead/intake only. Not accepted
         on data-plane routes and never sent as a query parameter.
@@ -446,16 +521,17 @@ class EntitlementKillSwitch:
         if not tid:
             return ""
         self._ensure_site_token_table()
+        self._migrate_token_column("tenant_site_tokens", "site_token", "handl_site_")
         row = self._conn.execute(
             "SELECT site_token FROM tenant_site_tokens WHERE tenant_id = ?", (tid,)
         ).fetchone()
         if row and row[0]:
-            return row[0]
+            return ""
         import secrets
         token = "handl_site_" + secrets.token_urlsafe(24)
         self._conn.execute(
             "INSERT OR REPLACE INTO tenant_site_tokens (tenant_id, site_token) VALUES (?, ?)",
-            (tid, token),
+            (tid, self._hash_token(token)),
         )
         self._conn.commit()
         return token
@@ -466,23 +542,49 @@ class EntitlementKillSwitch:
         if not tid:
             return ""
         self._ensure_site_token_table()
+        self._migrate_token_column("tenant_site_tokens", "site_token", "handl_site_")
         import secrets
         token = "handl_site_" + secrets.token_urlsafe(24)
         self._conn.execute(
             "INSERT OR REPLACE INTO tenant_site_tokens (tenant_id, site_token) VALUES (?, ?)",
-            (tid, token),
+            (tid, self._hash_token(token)),
         )
         self._conn.commit()
         return token
+
+    def has_site_token(self, tenant_id: str) -> bool:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return False
+        self._ensure_site_token_table()
+        row = self._conn.execute(
+            "SELECT site_token FROM tenant_site_tokens WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        return bool(row and row[0])
+
+    def site_token_masked(self, tenant_id: str) -> str:
+        tid = (tenant_id or "").strip().lower()
+        if not tid:
+            return ""
+        self._ensure_site_token_table()
+        row = self._conn.execute(
+            "SELECT site_token FROM tenant_site_tokens WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        if not row or not row[0]:
+            return ""
+        return "handl_site_\u2022\u2022\u2022\u2022" + self._token_fp(row[0])
 
     def tenant_for_site_token(self, site_token: str) -> str:
         if not site_token:
             return ""
         self._ensure_site_token_table()
-        row = self._conn.execute(
-            "SELECT tenant_id FROM tenant_site_tokens WHERE site_token = ?", (site_token,)
-        ).fetchone()
-        return row[0] if row else ""
+        self._migrate_token_column("tenant_site_tokens", "site_token", "handl_site_")
+        want = self._hash_token(site_token)
+        rows = self._conn.execute("SELECT tenant_id, site_token FROM tenant_site_tokens").fetchall()
+        for tid, stored in rows:
+            if stored and hmac.compare_digest(stored, want):
+                return tid
+        return ""
 
     def list_all(self) -> list:
         now = time.time()
