@@ -1,246 +1,216 @@
 {
-  "version": 1,
+  "version": 2,
   "generated": "2026-12-15",
-  "note": "Justified medium findings (B608/B310/B104). See docs/SECURITY.md Bandit triage. New findings outside this baseline fail CI.",
+  "note": "Justified medium findings (B608/B310/B104). Code hashes use line-number-normalized snippets so the baseline survives unrelated edits. See docs/SECURITY.md Bandit triage.",
   "count": 30,
   "findings": [
     {
       "test_id": "B104",
       "filename": "handl_backend/server.py",
-      "line": 9832,
-      "code_sha256_16": "14cc4b04ed2135de",
+      "code_sha256_16": "04c7ff3cd0d1ee55",
       "issue": "Possible binding to all interfaces.",
       "justification": "0.0.0.0 bind only when PORT is set (container requirement)"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/ai_client.py",
-      "line": 112,
-      "code_sha256_16": "d7280c9048fa4796",
+      "code_sha256_16": "033a71337317fc3b",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/ai_client.py",
-      "line": 133,
-      "code_sha256_16": "a8014645a710e562",
+      "code_sha256_16": "033a71337317fc3b",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/ai_client.py",
-      "line": 153,
-      "code_sha256_16": "cfbf328fd9d0a582",
+      "code_sha256_16": "033a71337317fc3b",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/backup.py",
-      "line": 132,
-      "code_sha256_16": "b85effa873eaa3ab",
+      "code_sha256_16": "74db199979c9d6dc",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/crm_sync.py",
-      "line": 128,
-      "code_sha256_16": "8f639a590ff65b71",
+      "code_sha256_16": "2ec1a41499f738f4",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/delivery_providers.py",
-      "line": 210,
-      "code_sha256_16": "e74ab4413eb71b90",
+      "code_sha256_16": "37a1406557e0f85a",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/delivery_providers.py",
-      "line": 296,
-      "code_sha256_16": "61c585c3bd277571",
+      "code_sha256_16": "37a1406557e0f85a",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/local_sync.py",
-      "line": 241,
-      "code_sha256_16": "ac311315fb439813",
+      "code_sha256_16": "37af83342b689d1a",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/local_sync.py",
-      "line": 265,
-      "code_sha256_16": "333c7466838d0b5f",
+      "code_sha256_16": "37af83342b689d1a",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/oauth_client.py",
-      "line": 247,
-      "code_sha256_16": "53614c6fafae65f5",
+      "code_sha256_16": "1918be4df3953a57",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/oauth_client.py",
-      "line": 266,
-      "code_sha256_16": "38ca047781c0b1bd",
+      "code_sha256_16": "b3902f0f3e68150d",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/server.py",
-      "line": 5668,
-      "code_sha256_16": "a044d13389597e9d",
+      "code_sha256_16": "328ceb9bd8247cb4",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/server.py",
-      "line": 6099,
-      "code_sha256_16": "ca54943ebaa5f0a8",
+      "code_sha256_16": "a914f7919f98f815",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B310",
       "filename": "handl_backend/server.py",
-      "line": 7127,
-      "code_sha256_16": "66c5a3db529aae1c",
+      "code_sha256_16": "b0fda077328d72bc",
       "issue": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes i",
       "justification": "env-configured https urlopen to provider endpoints, not request input"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/agents.py",
-      "line": 97,
-      "code_sha256_16": "c839a8f2013594ad",
+      "code_sha256_16": "5ba124ded0517cca",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/approval_queue.py",
-      "line": 93,
-      "code_sha256_16": "991b38fec6806857",
+      "code_sha256_16": "38193ca397c207df",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/approval_queue.py",
-      "line": 175,
-      "code_sha256_16": "bd2605b4e7b811d4",
+      "code_sha256_16": "f06265dd57f51ad7",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/approval_queue.py",
-      "line": 308,
-      "code_sha256_16": "0b7fdf1847c5593e",
+      "code_sha256_16": "f06265dd57f51ad7",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/approval_queue.py",
-      "line": 313,
-      "code_sha256_16": "57343cb26a9b6b59",
+      "code_sha256_16": "fd15cbac097239d7",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/entitlement.py",
-      "line": 433,
-      "code_sha256_16": "b669bf2899039178",
+      "code_sha256_16": "01e6cb98ae19e902",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/entitlement.py",
-      "line": 444,
-      "code_sha256_16": "68a6c42ff5328980",
+      "code_sha256_16": "6c812f9793d6c843",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/orgs.py",
-      "line": 176,
-      "code_sha256_16": "895969145fe877eb",
+      "code_sha256_16": "12eb5dfa9cabdf2b",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/orgs.py",
-      "line": 570,
-      "code_sha256_16": "d0f4a14d99c99b09",
+      "code_sha256_16": "8933a84941bea6d4",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/orgs.py",
-      "line": 606,
-      "code_sha256_16": "0254c4ae8e678bff",
+      "code_sha256_16": "e7d246e1953f29cc",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/proposal_followup.py",
-      "line": 703,
-      "code_sha256_16": "f1cb7c0aa36208d3",
+      "code_sha256_16": "223520471ed25311",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/proposal_followup.py",
-      "line": 712,
-      "code_sha256_16": "5746bee10f82b55a",
+      "code_sha256_16": "9aef4cd229ef1400",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/proposal_followup.py",
-      "line": 837,
-      "code_sha256_16": "d00ae23f9f6b7ad2",
+      "code_sha256_16": "9ccefa1a03d3a7dc",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/server.py",
-      "line": 777,
-      "code_sha256_16": "4b8dd230f08ae6e9",
+      "code_sha256_16": "c29d4baecf198d36",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     },
     {
       "test_id": "B608",
       "filename": "handl_backend/server.py",
-      "line": 782,
-      "code_sha256_16": "4143019a84f3af91",
+      "code_sha256_16": "df952ef8a6b9083c",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
     }

@@ -46,7 +46,7 @@ Command Center (admin only).
 | Style learning | Learns from approved/sent drafts to shape tone and sign-off. |
 | Proposal chain nudges | 3-day follow-up chain after a send (scheduler-driven when enabled). |
 | Org packs UI | Backend packs landed; per-pack UI copy still polishing. |
-| One-push UI provider wiring | Approve+Send (email) and one-push SMS in the **default server wiring** use the mock provider singletons (`mock_email` / `mock_sms`, labeled in audit). The fail-closed resolver (real Resend/Twilio) is live on the queue/policy/`_send_outreach` path; pointing the one-push handlers at that resolver is a small, planned wiring change. |
+| One-push UI provider wiring | Approve+Send (email) and one-push SMS in the **default server wiring** use the mock provider singletons (`mock_email` / `mock_sms`, labeled in audit). **UI honesty is closed:** every send response carries `test_mode` / `delivered`, and the UI shows **"Test mode — not delivered."** on mock sends. The fail-closed resolver (real Resend/Twilio) is live on the queue/policy/`_send_outreach` path; pointing the one-push handlers at that resolver is a small, planned wiring change. |
 
 ## Not included (do not claim)
 
@@ -70,9 +70,15 @@ claim is not enforced there, it is not real.
 
 ## Known honesty gap (tracked)
 
-HTTP one-push handlers pass the mock provider instance explicitly
-(`handl_backend/server.py` around the `_pf_send` / `one_push_approve_send_sms`
-calls). Real delivery for those two buttons requires either (a) passing
-`provider=None` so `resolve_email_provider()` / `resolve_sms_provider()` run, or
-(b) assigning the resolved instance onto `runtime.email_provider` /
-`sms_provider` at boot. The queue/policy path already resolves correctly.
+**UI half closed (2026-12-15).** Send responses include `test_mode` /
+`delivered` / `delivery_label` (see `delivery_providers.test_mode_fields`), and
+the UI toast says **"Test mode — not delivered."** whenever a mock provider
+handled the send. A mock send can no longer read as real delivery.
+
+**Backend half still open.** HTTP one-push handlers pass the mock provider
+instance explicitly (`handl_backend/server.py` around the `_pf_send` /
+`one_push_approve_send_sms` calls). Real delivery for those two buttons requires
+either (a) passing `provider=None` so `resolve_email_provider()` /
+`resolve_sms_provider()` run, or (b) assigning the resolved instance onto
+`runtime.email_provider` / `sms_provider` at boot. The queue/policy path already
+resolves correctly.

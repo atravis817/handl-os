@@ -36,6 +36,7 @@ from delivery_providers import (
     attachment_bytes,
     attachment_is_real,
     resolve_email_provider,
+    test_mode_fields,
 )
 
 from autopilot import assert_guardrails, guardrail_violations
@@ -1237,6 +1238,7 @@ def one_push_approve_send_email(
         "channel": "email",
         "provider": sent.get("provider") or provider.name,
         "provider_id": sent.get("provider_id") or "",
+        **test_mode_fields(sent.get("provider") or provider.name),
         "reversible": False,
         "reversibility": "handed_off",
         "authority_state": "human_approved",

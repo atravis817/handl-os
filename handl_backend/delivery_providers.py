@@ -422,6 +422,25 @@ MOCK_EMAIL = MockEmailProvider()
 MOCK_SMS = MockSmsProvider()
 
 
+def is_mock_provider(name: str) -> bool:
+    """True when a provider name marks a test/mock send, not real delivery."""
+    return (name or "").strip().lower().startswith("mock_")
+
+
+def test_mode_fields(provider_name: str, ok: bool = True) -> Dict[str, Any]:
+    """UI honesty fields: mock sends must never look like real delivery.
+
+    test_mode=True and delivered=False whenever the provider is a mock, so the
+    UI can say "Test mode — not delivered." Gate 7 acceptance wording.
+    """
+    mock = is_mock_provider(provider_name)
+    return {
+        "test_mode": mock,
+        "delivered": bool(ok) and not mock,
+        "delivery_label": "Test mode — not delivered." if mock else ("Delivered" if ok else "Not delivered"),
+    }
+
+
 # ---- Resolution: fail-closed ----
 
 def resolve_email_provider(*, allow_mock: Optional[bool] = None) -> Dict[str, Any]:

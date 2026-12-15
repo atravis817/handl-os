@@ -5610,6 +5610,45 @@ class TestHumanOnePushSms(HttpTestBase):
         self.assertEqual(clean_phone("12"), "")
         self.assertEqual(clean_phone(""), "")
 
+    def test_mock_send_says_test_mode_not_delivered(self) -> None:
+        # Gate 7 acceptance: no keys / mock provider => UI must say "Test mode — not delivered."
+        from outbound import MockSmsProvider, one_push_approve_send_sms
+        from delivery_providers import test_mode_fields, is_mock_provider
+        os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
+        self.assertTrue(is_mock_provider("mock_sms"))
+        self.assertTrue(is_mock_provider("mock_email"))
+        self.assertFalse(is_mock_provider("twilio"))
+        self.assertFalse(is_mock_provider("resend"))
+        fields = test_mode_fields("mock_sms")
+        self.assertTrue(fields["test_mode"])
+        self.assertFalse(fields["delivered"])
+        self.assertEqual(fields["delivery_label"], "Test mode — not delivered.")
+        real = test_mode_fields("resend")
+        self.assertFalse(real["test_mode"])
+        self.assertTrue(real["delivered"])
+
+        tenant = "testmode-one@example.com"
+        provider = MockSmsProvider()
+        draft = "Hi Alex, quick check-in on your solar project. Any questions before the survey? Estimates are preliminary and subject to site survey, utility, and AHJ approval."
+        item = self.runtime.queue.enqueue(tenant, "OPP-TM", "followup_touch", draft, to_email="alex@example.com")
+        result = one_push_approve_send_sms(
+            tenant_id=tenant, queue=self.runtime.queue, authority=self.runtime.authority,
+            item_id=item.id, actor=tenant, to_phone="555-123-4567", provider=provider, chain_next=None,
+        )
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["test_mode"])
+        self.assertFalse(result["delivered"])
+        self.assertEqual(result["delivery_label"], "Test mode — not delivered.")
+
+    def test_ui_labels_mock_sends_test_mode_not_delivered(self) -> None:
+        # The page script must route mock sends through the honest label.
+        import server as server_mod
+        with open(server_mod.__file__, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("Test mode — not delivered.", src)
+        self.assertIn("function sendToast(", src)
+        self.assertIn("data.test_mode", src)
+
 
 class TestAutopilotChain(TempDirMixin, unittest.TestCase):
     def test_chain_next_after_approve(self) -> None:

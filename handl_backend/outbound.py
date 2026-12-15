@@ -27,6 +27,7 @@ from delivery_providers import (
     in_quiet_hours,
     local_hour_for_offset,
     resolve_sms_provider,
+    test_mode_fields,
 )
 
 # Conservative SMS body limits (segments awareness is out of scope).
@@ -276,6 +277,7 @@ def one_push_approve_send_sms(
         "channel": channel,
         "provider": sent.get("provider") or provider.name,
         "provider_id": sent.get("provider_id") or "",
+        **test_mode_fields(sent.get("provider") or provider.name),
         "reversible": False,
         "reversibility": "handed_off",
         "authority_state": "human_approved",

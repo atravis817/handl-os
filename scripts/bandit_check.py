@@ -12,11 +12,17 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE_PATH = os.path.join(ROOT, "scripts", "bandit_baseline.json")
+
+
+def norm_code(code: str) -> str:
+    """Strip bandit's leading line numbers so hashes survive line shifts."""
+    return "\n".join(re.sub(r"^\d+\s?", "", ln) for ln in (code or "").splitlines()).strip()
 
 
 def main() -> int:
@@ -46,8 +52,7 @@ def main() -> int:
     unknown = []
     for r in findings:
         fn = os.path.relpath(r["filename"], ROOT)
-        code = (r.get("code") or "").strip()
-        digest = hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
+        digest = hashlib.sha256(norm_code(r.get("code") or "").encode("utf-8")).hexdigest()[:16]
         key = (r["test_id"], fn, digest)
         if key not in known:
             unknown.append((r["test_id"], fn, r["line_number"], digest, r["issue_text"][:70]))

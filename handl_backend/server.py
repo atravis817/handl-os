@@ -1951,6 +1951,14 @@ function toast(message, isError) {
 function friendlyError(payload, fallback) {
   return (payload && payload.message) || fallback || 'Something went wrong. Try again.';
 }
+function sendToast(data, successMsg) {
+  // Gate 7 honesty: a mock send is never real delivery. Say so in the UI.
+  if (data && data.test_mode) {
+    toast('Test mode — not delivered. ' + (data.provider ? '(provider: ' + data.provider + ')' : ''), false);
+    return;
+  }
+  toast(successMsg, false);
+}
 
 function dispatchHandlAction(el, e) {
   if (!el) return false;
@@ -3549,7 +3557,7 @@ async function pfApproveSend() {
   });
   const data = await readJson(res);
   if (!res.ok) { toast(friendlyError(data, 'Could not approve and send.'), true); return; }
-  toast('Approved and sent. Next recommended draft is queued as a draft.', false);
+  sendToast(data, 'Approved and sent. Next recommended draft is queued as a draft.');
   pfClose();
   loadMovement();
 }
@@ -3675,7 +3683,7 @@ async function sendDraft(id, toEmail) {
   });
   const d = await readJson(res);
   if (!res.ok) { toast(friendlyError(d, 'Send failed.'), true); return; }
-  toast('Sent to ' + maskEmail(d.to_email || to) + '.', false);
+  sendToast(d, 'Sent to ' + maskEmail(d.to_email || to) + '.');
   loadQueue();
 }
 
@@ -3690,7 +3698,7 @@ async function onePushSms(id) {
   });
   const d = await readJson(res);
   if (!res.ok) { toast(friendlyError(d, 'SMS send failed.'), true); return; }
-  toast('SMS handed off (not reversible after provider).', false);
+  sendToast(d, 'SMS handed off (not reversible after provider).');
   loadQueue();
   loadMovement();
 }
@@ -8690,7 +8698,10 @@ loadTenants();
                     provider=sent.get("provider") or "resend", provider_id=sent.get("provider_id") or "", actor=tenant,
                     authority_state=decision.authority_state,
                 )
-                self._send_json(200, {"id": item.id, "status": item.status, "to_email": item.to_email, "authority_state": "auto", "reversible": False})
+                from delivery_providers import test_mode_fields as _tmf
+                self._send_json(200, {"id": item.id, "status": item.status, "to_email": item.to_email, "authority_state": "auto", "reversible": False,
+                                      "provider": sent.get("provider") or "",
+                                      **_tmf(sent.get("provider") or "")})
                 return
 
             if self.path == "/movement/act":
