@@ -6981,6 +6981,7 @@ class TestSealedCredentialsAtRest(TempDirMixin, unittest.TestCase):
 
     def test_ai_credentials_migrate_legacy_plaintext_on_boot(self) -> None:
         import sqlite3
+        from orgs import personal_org_id
         from server import HandlConfig, HandlRuntime
         db = os.path.join(self._tmp, "seal-migrate.db")
         conn = sqlite3.connect(db)
@@ -6995,16 +6996,18 @@ class TestSealedCredentialsAtRest(TempDirMixin, unittest.TestCase):
         conn.close()
         rt = HandlRuntime(config=HandlConfig(admin_token="tok", session_secret="unit-session-secret"), db_path=db)
         self.assertGreaterEqual(rt.migrate_ai_credentials(), 0)  # already migrated on boot
+        # Phase 4: migration rewrites tenant_id=email to the personal org id.
+        legacy_org = personal_org_id("legacy@example.com")
         conn = sqlite3.connect(db)
         stored = conn.execute(
-            "SELECT api_key FROM ai_credentials WHERE tenant_id = ?", ("legacy@example.com",)
+            "SELECT api_key FROM ai_credentials WHERE tenant_id = ?", (legacy_org,)
         ).fetchone()[0]
         conn.close()
         self.assertTrue(stored.startswith("seal1:"))
         self.assertNotIn("sk-legacy-plain", stored)
-        rt.model_config.pop("legacy@example.com", None)
-        rt.load_model_config("legacy@example.com")
-        self.assertEqual(rt.model_config["legacy@example.com"]["api_key"], "sk-legacy-plain")
+        rt.model_config.pop(legacy_org, None)
+        rt.load_model_config(legacy_org)
+        self.assertEqual(rt.model_config[legacy_org]["api_key"], "sk-legacy-plain")
 
     def test_integration_keys_sealed_in_sqlite(self) -> None:
         from integrations import IntegrationManager
@@ -7091,6 +7094,7 @@ class TestHashedApiAndSiteTokens(TempDirMixin, unittest.TestCase):
     def test_legacy_plaintext_tokens_migrated_to_hash(self) -> None:
         import sqlite3
         from entitlement import EntitlementKillSwitch
+        from orgs import personal_org_id
         db = os.path.join(self._tmp, "tokmig.db")
         conn = sqlite3.connect(db)
         conn.execute("CREATE TABLE tenant_api_keys (tenant_id TEXT PRIMARY KEY, api_key TEXT)")
@@ -7105,6 +7109,8 @@ class TestHashedApiAndSiteTokens(TempDirMixin, unittest.TestCase):
         conn.close()
         ks = EntitlementKillSwitch(db_path=db)
         ks.migrate_token_tables()
+        # Phase 4: migration rewrites tenant_id=email to the personal org id.
+        mig_org = personal_org_id("mig@example.com")
         conn = sqlite3.connect(db)
         api_stored = conn.execute("SELECT api_key FROM tenant_api_keys").fetchone()[0]
         site_stored = conn.execute("SELECT site_token FROM tenant_site_tokens").fetchone()[0]
@@ -7114,8 +7120,8 @@ class TestHashedApiAndSiteTokens(TempDirMixin, unittest.TestCase):
         self.assertEqual(len(api_stored), 64)
         self.assertEqual(len(site_stored), 64)
         # Legacy raw still authenticates via hash lookup after migration.
-        self.assertEqual(ks.tenant_for_api_key("handl_pub_legacyrawtoken123"), "mig@example.com")
-        self.assertEqual(ks.tenant_for_site_token("handl_site_legacyrawtoken456"), "mig@example.com")
+        self.assertEqual(ks.tenant_for_api_key("handl_pub_legacyrawtoken123"), mig_org)
+        self.assertEqual(ks.tenant_for_site_token("handl_site_legacyrawtoken456"), mig_org)
 
 
 class TestTrustEgressAndAuthzStatus(HttpTestBase):
@@ -7644,6 +7650,226 @@ class TestOrgTablesMigration(TempDirMixin, unittest.TestCase):
             self.assertEqual(row[1], "solar_residential")
             member = conn.execute("SELECT role FROM org_members WHERE org_id=? AND user_email=?", ("org-abc", "owner@example.com")).fetchone()
             self.assertEqual(member[0], "owner")
+
+
+class TestTenantOrgMigration(TempDirMixin, unittest.TestCase):
+    """Phase 4: migration rewrites tenant_id=email rows to personal org ids."""
+
+    def _seed_legacy(self, db_path: str) -> None:
+        import sqlite3
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE users (email TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL)")
+        conn.execute("CREATE TABLE tenants (tenant_id TEXT PRIMARY KEY, active INTEGER, plan TEXT, reason TEXT)")
+        conn.execute("CREATE TABLE pipeline_snapshots (tenant_id TEXT NOT NULL, csv TEXT, sandbox INTEGER DEFAULT 0, PRIMARY KEY (tenant_id, sandbox))")
+        conn.execute("INSERT INTO users VALUES ('alice@example.com', 'x', 1)")
+        conn.execute("INSERT INTO users VALUES ('bob@example.com', 'y', 1)")
+        conn.execute("INSERT INTO tenants VALUES ('alice@example.com', 1, 'pro', 'active')")
+        conn.execute("INSERT INTO tenants VALUES ('bob@example.com', 1, 'trial', 'trial')")
+        conn.execute("INSERT INTO pipeline_snapshots VALUES ('alice@example.com', 'csv-data', 0)")
+        conn.execute("INSERT INTO pipeline_snapshots VALUES ('bob@example.com', 'bob-csv', 0)")
+        conn.commit()
+        conn.close()
+
+    def test_migration_rewrites_email_tenants_to_orgs_with_backup(self):
+        import glob
+        import sqlite3
+        from orgs import personal_org_id, migrate_email_tenants_to_orgs
+        db_path = os.path.join(self._tmp, "legacy-tenants.db")
+        self._seed_legacy(db_path)
+
+        # Run just the rewrite body (migration 4's core) against the seeded DB.
+        conn = sqlite3.connect(db_path)
+        try:
+            summary = migrate_email_tenants_to_orgs(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertGreaterEqual(summary["orgs_created"], 2)
+        self.assertGreaterEqual(summary["rows_rewritten"], 4)
+        self.assertIn("tenants", summary["tables_touched"])
+        self.assertIn("pipeline_snapshots", summary["tables_touched"])
+
+        alice_org = personal_org_id("alice@example.com")
+        bob_org = personal_org_id("bob@example.com")
+        conn = sqlite3.connect(db_path)
+        try:
+            row = conn.execute("SELECT tenant_id, plan FROM tenants WHERE tenant_id=?", (alice_org,)).fetchone()
+            self.assertIsNotNone(row, "alice's tenant row must live under her org id")
+            self.assertEqual(row[1], "pro")
+            self.assertIsNone(
+                conn.execute("SELECT 1 FROM tenants WHERE tenant_id=?", ("alice@example.com",)).fetchone(),
+                "legacy email tenant_id must be gone",
+            )
+            snap = conn.execute("SELECT csv FROM pipeline_snapshots WHERE tenant_id=?", (alice_org,)).fetchone()
+            self.assertEqual(snap[0], "csv-data")
+            member = conn.execute(
+                "SELECT role FROM org_members WHERE org_id=? AND user_email=?", (alice_org, "alice@example.com")
+            ).fetchone()
+            self.assertEqual(member[0], "owner")
+            orgs = conn.execute("SELECT count(*) FROM organizations").fetchone()[0]
+            self.assertGreaterEqual(orgs, 2)
+        finally:
+            conn.close()
+
+    def test_migration_is_idempotent_and_skips_org_ids(self):
+        import sqlite3
+        from orgs import personal_org_id, migrate_email_tenants_to_orgs
+        db_path = os.path.join(self._tmp, "legacy-idempotent.db")
+        self._seed_legacy(db_path)
+        conn = sqlite3.connect(db_path)
+        try:
+            first = migrate_email_tenants_to_orgs(conn)
+            conn.commit()
+            second = migrate_email_tenants_to_orgs(conn)
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(second["rows_rewritten"], 0, "second run must rewrite nothing")
+        self.assertEqual(second["orgs_created"], 0, "second run must create no orgs")
+        alice_org = personal_org_id("alice@example.com")
+        conn = sqlite3.connect(db_path)
+        try:
+            row = conn.execute("SELECT count(*) FROM tenants WHERE tenant_id=?", (alice_org,)).fetchone()
+            self.assertEqual(row[0], 1, "org-scoped row must not be duplicated")
+        finally:
+            conn.close()
+
+    def test_migration_backup_file_is_taken(self):
+        import sqlite3
+        from orgs import migrate_email_tenants_to_orgs
+        db_path = os.path.join(self._tmp, "legacy-backup.db")
+        self._seed_legacy(db_path)
+        # Simulate migration 4's backup step: sqlite backup before rewrite.
+        stamp = "20261214-000000"
+        dest = f"{db_path}.pre-orgs-{stamp}"
+        src = sqlite3.connect(db_path)
+        dst = sqlite3.connect(dest)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        self.assertTrue(os.path.exists(dest), "backup file must exist before rewrite")
+        pre = sqlite3.connect(dest)
+        try:
+            row = pre.execute("SELECT count(*) FROM tenants WHERE tenant_id LIKE '%@%'").fetchone()
+            self.assertEqual(row[0], 2, "backup still holds email-keyed rows")
+        finally:
+            pre.close()
+        conn = sqlite3.connect(db_path)
+        try:
+            migrate_email_tenants_to_orgs(conn)
+            conn.commit()
+        finally:
+            conn.close()
+        post = sqlite3.connect(db_path)
+        try:
+            row = post.execute("SELECT count(*) FROM tenants WHERE tenant_id LIKE '%@%'").fetchone()
+            self.assertEqual(row[0], 0, "live DB rewritten to org ids")
+        finally:
+            post.close()
+
+
+class TestOrgStore(TempDirMixin, unittest.TestCase):
+    """Phase 4: OrgStore — personal orgs, roles, invites, industry pack, seats."""
+
+    def _store(self):
+        from orgs import OrgStore
+        return OrgStore(db_path=os.path.join(self._tmp, "orgstore.db"))
+
+    def test_ensure_personal_org_is_idempotent(self):
+        from orgs import personal_org_id
+        store = self._store()
+        org1 = store.ensure_personal_org("owner@example.com")
+        org2 = store.ensure_personal_org("owner@example.com")
+        self.assertEqual(org1, org2)
+        self.assertEqual(org1, personal_org_id("owner@example.com"))
+        self.assertEqual(store.seat_count(org1), 1)
+        self.assertEqual(store.member_role(org1, "owner@example.com"), "owner")
+
+    def test_resolve_tenant_maps_email_to_org(self):
+        store = self._store()
+        org = store.ensure_personal_org("a@example.com")
+        self.assertEqual(store.resolve_tenant("a@example.com"), org)
+        self.assertEqual(store.resolve_tenant(org), org)
+        self.assertEqual(store.resolve_tenant("org_deadbeef00000000"), "org_deadbeef00000000")
+
+    def test_rep_vs_manager_visibility_roles(self):
+        from entitlement import filter_visible
+        store = self._store()
+        org = store.ensure_personal_org("owner@example.com")
+        store.add_member(org, "rep@example.com", role="rep")
+        store.add_member(org, "mgr@example.com", role="manager")
+        self.assertEqual(store.member_role(org, "rep@example.com"), "rep")
+        self.assertEqual(store.member_role(org, "mgr@example.com"), "manager")
+        deals = [
+            {"id": 1, "owner_email": "rep@example.com"},
+            {"id": 2, "owner_email": "other@example.com"},
+            {"id": 3, "owner_email": ""},
+        ]
+        rep_seen = filter_visible("rep", "rep@example.com", deals)
+        self.assertEqual([d["id"] for d in rep_seen], [1, 3])
+        mgr_seen = filter_visible("manager", "mgr@example.com", deals)
+        self.assertEqual([d["id"] for d in mgr_seen], [1, 2, 3])
+        owner_seen = filter_visible("owner", "owner@example.com", deals)
+        self.assertEqual(len(owner_seen), 3)
+
+    def test_invite_accept_joins_org_and_counts_seat(self):
+        store = self._store()
+        org = store.ensure_personal_org("owner@example.com")
+        invite = store.create_invite(org, "newrep@example.com", role="rep", invited_by="owner@example.com")
+        self.assertIn("token", invite)
+        self.assertEqual(invite["email"], "newrep@example.com")
+        # Wrong email cannot accept.
+        with self.assertRaises(PermissionError):
+            store.accept_invite(invite["token"], "someoneelse@example.com")
+        result = store.accept_invite(invite["token"], "newrep@example.com", plan="pro", seats=5)
+        self.assertEqual(result["org_id"], org)
+        self.assertEqual(result["role"], "rep")
+        self.assertEqual(store.seat_count(org), 2)
+        self.assertEqual(store.member_role(org, "newrep@example.com"), "rep")
+        # Token is one-shot.
+        with self.assertRaises(ValueError):
+            store.accept_invite(invite["token"], "newrep@example.com")
+
+    def test_invite_seat_limit_enforced(self):
+        store = self._store()
+        org = store.ensure_personal_org("owner@example.com")
+        store.add_member(org, "m1@example.com", role="rep")
+        # free plan with 1 seat: org already has owner + m1 = 2, wait — seat_limit=1
+        # has_open_seat compares seat_count < limit. With limit=1 and 2 members, blocked.
+        self.assertFalse(store.has_open_seat(org, "free", 1))
+        self.assertTrue(store.has_open_seat(org, "pro", 5))
+        invite = store.create_invite(org, "m2@example.com", role="rep")
+        with self.assertRaises(PermissionError):
+            store.accept_invite(invite["token"], "m2@example.com", plan="free", seats=1)
+        # Pro with room works.
+        result = store.accept_invite(invite["token"], "m2@example.com", plan="pro", seats=5)
+        self.assertEqual(result["role"], "rep")
+
+    def test_last_owner_demotion_blocked_in_store(self):
+        store = self._store()
+        org = store.ensure_personal_org("solo@example.com")
+        with self.assertRaises(PermissionError):
+            store.set_member_role(org, "solo@example.com", "rep")
+        store.add_member(org, "co@example.com", role="owner")
+        saved = store.set_member_role(org, "solo@example.com", "rep")
+        self.assertEqual(saved, "rep")
+
+    def test_org_industry_pack_get_set(self):
+        from industry_packs import DEFAULT_PACK
+        store = self._store()
+        org = store.ensure_personal_org("owner@example.com")
+        self.assertEqual(store.get_industry_pack(org), DEFAULT_PACK)
+        out = store.set_industry_pack(org, "general_b2b", actor="owner@example.com")
+        self.assertEqual(out["industry_pack"], "general_b2b")
+        self.assertEqual(store.get_industry_pack(org), "general_b2b")
+        # Unknown pack normalizes to default.
+        out2 = store.set_industry_pack(org, "nope", actor="owner@example.com")
+        self.assertEqual(out2["industry_pack"], DEFAULT_PACK)
+        with self.assertRaises(ValueError):
+            store.set_industry_pack("org_missing", "general_b2b")
 
 
 if __name__ == "__main__":

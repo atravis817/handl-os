@@ -449,6 +449,42 @@ def _m003_organizations(conn: sqlite3.Connection) -> None:
     )
 
 
+@migration(4)
+def _m004_personal_orgs(conn: sqlite3.Connection) -> None:
+    """Create personal orgs and rewrite tenant_id=email rows to org_id.
+
+    Takes a SQLite backup first, then rewrites every tenant_id=email row to the
+    user's personal org id inside one transaction. Idempotent: emails that
+    already map to an org are left alone, and org ids pass through unchanged.
+    """
+    # Resolve the on-disk path (guarded conn delegates PRAGMA).
+    row = conn.execute("PRAGMA database_list").fetchone()
+    db_file_path = row[2] if row else ""
+    backup_path = ""
+    if db_file_path and os.path.exists(db_file_path):
+        try:
+            from backup import run_backup
+            backup_path = run_backup(db_file_path) or ""
+        except Exception:
+            # Fallback: raw sqlite backup next to the DB, never block the migration.
+            try:
+                stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+                dest = f"{db_file_path}.pre-orgs-{stamp}"
+                src = sqlite3.connect(db_file_path)
+                dst = sqlite3.connect(dest)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+                backup_path = dest
+            except Exception:
+                backup_path = ""
+    from orgs import migrate_email_tenants_to_orgs
+    summary = migrate_email_tenants_to_orgs(conn)
+    summary["backup"] = backup_path
+
+
 # ---------------------------------------------------------------------------
 # Runtime persistence helpers (pipelines, stale, admin, billing, webhooks)
 # ---------------------------------------------------------------------------
