@@ -3,19 +3,37 @@
 import json
 import os
 import urllib.request
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from urllib.error import HTTPError, URLError
 
 from model_adapter import DefaultTemplateAdapter
 
 USER_AGENT = "HandlOS/1.0"
 
-PROVIDER_MODELS = {
-    "openai": "gpt-4o-mini",
-    "anthropic": "claude-3-5-haiku-latest",
-    "gemini": "gemini-2.0-flash",
-    "grok": "grok-2-latest",
+# Current model versions, overridable per provider via env (never a secret).
+PROVIDER_MODEL_ENV = {
+    "openai": "HANDL_MODEL_OPENAI",
+    "anthropic": "HANDL_MODEL_ANTHROPIC",
+    "gemini": "HANDL_MODEL_GEMINI",
+    "grok": "HANDL_MODEL_GROK",
 }
+DEFAULT_PROVIDER_MODELS = {
+    "openai": "gpt-4.1-mini",
+    "anthropic": "claude-haiku-4-5",
+    "gemini": "gemini-2.5-flash",
+    "grok": "grok-3",
+}
+# Membership set + fallback defaults. Prefer default_model() so env wins.
+PROVIDER_MODELS = DEFAULT_PROVIDER_MODELS
+
+
+def default_model(provider: str) -> str:
+    """Resolved model id for a provider: env override, else the current default."""
+    p = (provider or "").lower()
+    if p not in DEFAULT_PROVIDER_MODELS:
+        return ""
+    env_name = PROVIDER_MODEL_ENV[p]
+    return (os.environ.get(env_name) or "").strip() or DEFAULT_PROVIDER_MODELS[p]
 
 
 class HttpModelAdapter:
@@ -24,7 +42,7 @@ class HttpModelAdapter:
     def __init__(self, provider: str, api_key: str, model_id: str = "") -> None:
         self.provider = (provider or "").lower()
         self.api_key = api_key or ""
-        self.model_id = model_id or PROVIDER_MODELS.get(self.provider, "")
+        self.model_id = model_id or default_model(self.provider)
         self._fallback = DefaultTemplateAdapter()
 
     @property
@@ -122,19 +140,57 @@ class HttpModelAdapter:
             parts.append({"text": system})
         parts.append({"text": prompt})
         payload = {"contents": [{"parts": parts}]}
+        # Key travels in the x-goog-api-key header — never in the URL query string.
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_id}:generateContent"
-            f"?key={self.api_key}"
         )
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers=self._headers({}),
+            headers=self._headers({"x-goog-api-key": self.api_key}),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=25) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data["candidates"][0]["content"]["parts"][0]["text"]
+
+
+class CreditBoundedAdapter:
+    """Wraps a platform-key LLM adapter: one credit per call, blocked at zero.
+
+    The charge callback raises when the pool is exhausted. `complete` surfaces
+    that as a hard block; `generate_draft` falls back to the templates instead
+    of inventing text or spending a credit it cannot charge.
+    """
+
+    def __init__(self, inner: HttpModelAdapter, charge: Callable[[], Any]) -> None:
+        self.inner = inner
+        self.charge = charge
+
+    @property
+    def ready(self) -> bool:
+        return self.inner.ready
+
+    @property
+    def model_id(self) -> str:
+        return self.inner.model_id
+
+    @property
+    def provider(self) -> str:
+        return self.inner.provider
+
+    def complete(self, prompt: str, system: str = "") -> str:
+        self.charge()
+        return self.inner.complete(prompt, system)
+
+    def generate_draft(self, task_type: str, context: Dict[str, Any], language: str = "en") -> str:
+        if not self.inner.ready:
+            return self.inner.generate_draft(task_type, context, language)
+        try:
+            self.charge()
+        except Exception:
+            return self.inner._fallback.generate_draft(task_type, context, language)
+        return self.inner.generate_draft(task_type, context, language)
 
 
 def adapter_for(provider: str, api_key: str, model_id: str = "") -> HttpModelAdapter:

@@ -17,6 +17,20 @@ VALID_AGENT_SCOPES = ("read-only", "draft", "write-with-approve", "write-live")
 DEFAULT_AGENT_SCOPE = "write-with-approve"
 DEFAULT_AI_CREDITS = 1000
 
+
+class CreditExhaustedError(PermissionError):
+    """A platform-key LLM call was blocked at zero AI credits."""
+
+
+def platform_ai_key() -> str:
+    """The platform's own OpenAI key. Empty means bring-your-own AI."""
+    return (os.environ.get("HANDL_PLATFORM_OPENAI_KEY") or "").strip()
+
+
+def platform_ai_enabled() -> bool:
+    """True when the platform pays for LLM calls and enforces the credit meter."""
+    return bool(platform_ai_key())
+
 # Roles (Phase B2). Rank is used for "at least" checks on sensitive routes.
 VALID_ROLES = ("owner", "manager", "rep", "field-tech")
 ROLE_RANK = {"field-tech": 1, "rep": 2, "manager": 3, "owner": 4}
@@ -690,16 +704,19 @@ class EntitlementKillSwitch:
         total = int(row[0]) if row and row[0] is not None else DEFAULT_AI_CREDITS
         used = int(row[1]) if row and row[1] is not None else 0
         plan = row[2] if row else "none"
+        enforced = platform_ai_enabled()
         return {
             "total": total,
             "used": used,
             "remaining": max(0, total - used),
             "plan": plan,
-            "stub": True,
+            "stub": False,
+            "enforced": enforced,
+            "mode": "enforced" if enforced else "byok",
         }
 
     def consume_credits(self, tenant_id: str, amount: int = 1) -> dict:
-        """Credit meter stub: decrement the visible pool. Never hard-blocks Phase A."""
+        """Decrement the visible AI credit pool (capped at total, never negative)."""
         tid = self._ensure_tenant_row(tenant_id)
         amount = max(0, int(amount or 0))
         if not tid:
@@ -709,6 +726,28 @@ class EntitlementKillSwitch:
         self._conn.execute("UPDATE tenants SET ai_credits_used = ? WHERE tenant_id = ?", (used, tid))
         self._conn.commit()
         return self.credit_summary(tid)
+
+    def try_spend_ai_credit(self, tenant_id: str, amount: int = 1) -> dict:
+        """Charge one platform-key LLM call. Blocks at zero when enforcement is on.
+
+        BYO mode (no HANDL_PLATFORM_OPENAI_KEY): the user's own key pays the
+        provider directly, so nothing is drawn from the visible pool.
+        """
+        if not platform_ai_enabled():
+            summary = self.credit_summary(tenant_id)
+            summary["charged"] = False
+            return summary
+        tid = self._ensure_tenant_row(tenant_id)
+        summary = self.credit_summary(tid)
+        want = max(1, int(amount or 1))
+        if summary["remaining"] < want:
+            raise CreditExhaustedError(
+                "AI credits exhausted. Add credits or bring your own AI key."
+            )
+        self.consume_credits(tid, want)
+        out = self.credit_summary(tid)
+        out["charged"] = True
+        return out
 
     # ---- roles ----
 

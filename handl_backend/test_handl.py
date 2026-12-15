@@ -1799,15 +1799,52 @@ class TestScopesAndCredits(TempDirMixin, unittest.TestCase):
             kill.set_agent_scope("rep-a", "admin")
         self.assertEqual(kill.set_agent_scope("rep-a", "write-live"), "write-live")
 
-    def test_credit_meter_stub(self) -> None:
+    def test_credit_meter_is_honest_not_a_stub(self) -> None:
         kill = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "credits.db"))
         s = kill.credit_summary("rep-a")
         self.assertEqual(s["total"], 1000)
         self.assertEqual(s["used"], 0)
-        self.assertTrue(s.get("stub"))
+        self.assertFalse(s.get("stub"))
+        self.assertEqual(s.get("mode"), "byok")
+        self.assertFalse(s.get("enforced"))
         s2 = kill.consume_credits("rep-a", 5)
         self.assertEqual(s2["used"], 5)
         self.assertEqual(s2["remaining"], 995)
+
+    def test_credit_decrement_and_block_when_platform_key_set(self) -> None:
+        from entitlement import CreditExhaustedError, platform_ai_enabled
+
+        os.environ["HANDL_PLATFORM_OPENAI_KEY"] = "sk-platform-test-key"
+        try:
+            self.assertTrue(platform_ai_enabled())
+            kill = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "credits-enf.db"))
+            s = kill.credit_summary("rep-a")
+            self.assertEqual(s["mode"], "enforced")
+            self.assertTrue(s["enforced"])
+            self.assertFalse(s["stub"])
+            # Each platform-key LLM call decrements the pool.
+            s1 = kill.try_spend_ai_credit("rep-a")
+            self.assertTrue(s1["charged"])
+            self.assertEqual(s1["used"], 1)
+            s2 = kill.try_spend_ai_credit("rep-a", 4)
+            self.assertEqual(s2["used"], 5)
+            self.assertEqual(s2["remaining"], 995)
+            # Block at zero: exhaust the pool, the next call is refused.
+            kill.consume_credits("rep-a", 995)
+            self.assertEqual(kill.credit_summary("rep-a")["remaining"], 0)
+            with self.assertRaises(CreditExhaustedError):
+                kill.try_spend_ai_credit("rep-a")
+            self.assertEqual(kill.credit_summary("rep-a")["used"], 1000)
+        finally:
+            os.environ.pop("HANDL_PLATFORM_OPENAI_KEY", None)
+
+    def test_credit_byok_does_not_draw_platform_pool(self) -> None:
+        os.environ.pop("HANDL_PLATFORM_OPENAI_KEY", None)
+        kill = EntitlementKillSwitch(db_path=os.path.join(self._tmp, "credits-byok.db"))
+        s = kill.try_spend_ai_credit("rep-a")
+        self.assertFalse(s["charged"])
+        self.assertEqual(s["used"], 0)
+        self.assertEqual(s["mode"], "byok")
 
 
 class TestPhaseAEndpoints(HttpTestBase):
@@ -1935,7 +1972,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.2.1", html)
+        self.assertIn("v2.2.2", html)
 
 
 
@@ -2693,10 +2730,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.2.1")
+        self.assertEqual(res["version"], "2.2.2")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.2.1", html)
+        self.assertIn("v2.2.2", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2819,7 +2856,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.2.1")
+        self.assertEqual(m["whats_new"]["version"], "2.2.2")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2963,7 +3000,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.2.1")
+        self.assertEqual(wn["version"], "2.2.2")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -5594,7 +5631,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.2.1",
+            "v2.2.2",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -6943,7 +6980,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.2.1",
+            "v2.2.2",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
@@ -8498,6 +8535,138 @@ class TestScheduler(TempDirMixin, unittest.TestCase):
             self.assertIsNone(sched.start())
         finally:
             os.environ.pop("HANDL_SCHEDULER", None)
+
+
+# Phase 5 — AI honesty: Gemini header, env-configurable models, credit-bounded calls.
+class TestAiClientHonesty(TempDirMixin, unittest.TestCase):
+    def test_gemini_key_in_header_not_query_string(self) -> None:
+        from ai_client import HttpModelAdapter
+        import urllib.request as urlrequest
+
+        captured = {}
+        real_urlopen = urlrequest.urlopen
+
+        def fake_urlopen(req, timeout=0):
+            captured["url"] = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+            captured["headers"] = dict(req.header_items()) if hasattr(req, "header_items") else dict(req.headers)
+            raise OSError("stop-before-network")
+
+        urlrequest.urlopen = fake_urlopen
+        try:
+            adapter = HttpModelAdapter("gemini", "AIza-test-key-not-real", "gemini-2.5-flash")
+            try:
+                adapter.complete("hello")
+            except OSError:
+                pass
+        finally:
+            urlrequest.urlopen = real_urlopen
+        url = captured.get("url", "")
+        self.assertNotIn("key=", url)
+        self.assertNotIn("AIza-test-key-not-real", url)
+        headers = {k.lower(): v for k, v in (captured.get("headers") or {}).items()}
+        self.assertEqual(headers.get("x-goog-api-key"), "AIza-test-key-not-real")
+
+    def test_model_names_are_current_and_env_configurable(self) -> None:
+        from ai_client import DEFAULT_PROVIDER_MODELS, default_model, HttpModelAdapter
+
+        for env_name, provider in (
+            ("HANDL_MODEL_OPENAI", "openai"),
+            ("HANDL_MODEL_ANTHROPIC", "anthropic"),
+            ("HANDL_MODEL_GEMINI", "gemini"),
+            ("HANDL_MODEL_GROK", "grok"),
+        ):
+            os.environ.pop(env_name, None)
+        try:
+            # Defaults are current versions, not the old pinned ones.
+            self.assertNotEqual(DEFAULT_PROVIDER_MODELS["openai"], "gpt-4o-mini")
+            self.assertNotEqual(DEFAULT_PROVIDER_MODELS["anthropic"], "claude-3-5-haiku-latest")
+            self.assertNotEqual(DEFAULT_PROVIDER_MODELS["gemini"], "gemini-2.0-flash")
+            self.assertNotEqual(DEFAULT_PROVIDER_MODELS["grok"], "grok-2-latest")
+            self.assertEqual(default_model("openai"), DEFAULT_PROVIDER_MODELS["openai"])
+            # Env vars override.
+            os.environ["HANDL_MODEL_OPENAI"] = "my-pinned-model"
+            self.assertEqual(default_model("openai"), "my-pinned-model")
+            adapter = HttpModelAdapter("openai", "sk-x")
+            self.assertEqual(adapter.model_id, "my-pinned-model")
+        finally:
+            os.environ.pop("HANDL_MODEL_OPENAI", None)
+
+    def test_credit_bounded_adapter_decrements_and_blocks(self) -> None:
+        from ai_client import CreditBoundedAdapter, HttpModelAdapter
+        from entitlement import CreditExhaustedError
+
+        charges = {"n": 0, "fail_at": None}
+        calls = {"inner": 0}
+
+        class FakeInner(HttpModelAdapter):
+            def __init__(self) -> None:
+                super().__init__("openai", "sk-fake")
+                self._fallback = DefaultTemplateAdapter()
+
+            def complete(self, prompt: str, system: str = "") -> str:
+                calls["inner"] += 1
+                return "live answer"
+
+            def generate_draft(self, task_type, context, language="en"):
+                calls["inner"] += 1
+                return "live draft"
+
+        def charge() -> None:
+            charges["n"] += 1
+            if charges["fail_at"] is not None and charges["n"] >= charges["fail_at"]:
+                raise CreditExhaustedError("AI credits exhausted. Add credits or bring your own AI key.")
+
+        wrapped = CreditBoundedAdapter(FakeInner(), charge)
+        out = wrapped.complete("hi")
+        self.assertEqual(out, "live answer")
+        self.assertEqual(charges["n"], 1)
+        self.assertEqual(calls["inner"], 1)
+        # At zero credits: blocked before the inner call.
+        charges["fail_at"] = 2
+        with self.assertRaises(CreditExhaustedError):
+            wrapped.complete("hi again")
+        self.assertEqual(calls["inner"], 1)
+        # generate_draft blocks to the templates instead of raising.
+        draft = wrapped.generate_draft("track_c_bill", {"customer_name": "Sam"}, "en")
+        self.assertIn("subject to site survey", draft.lower())
+        self.assertEqual(calls["inner"], 1)
+
+
+class TestAiCreditsUiHonesty(HttpTestBase):
+    def test_index_says_bring_your_own_key_without_platform_key(self) -> None:
+        os.environ.pop("HANDL_PLATFORM_OPENAI_KEY", None)
+        code, raw, _ = self._raw_get("/")
+        html = raw.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn("Bring your own AI key", html)
+        self.assertNotIn("stub meter", html)
+        self.assertNotIn("Visible pool · stub meter", html)
+
+    def test_index_labels_enforced_when_platform_key_set(self) -> None:
+        os.environ["HANDL_PLATFORM_OPENAI_KEY"] = "sk-platform-ui-test"
+        try:
+            code, raw, _ = self._raw_get("/")
+            html = raw.decode("utf-8")
+            self.assertEqual(code, 200)
+            self.assertIn("Platform AI · credits enforced", html)
+        finally:
+            os.environ.pop("HANDL_PLATFORM_OPENAI_KEY", None)
+
+    def test_credits_endpoint_reports_mode_not_stub(self) -> None:
+        os.environ.pop("HANDL_PLATFORM_OPENAI_KEY", None)
+        cookie = self._login_fresh("credits-ui@example.com")
+        code, credits, _ = self.request("/account/credits", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertFalse(credits.get("stub"))
+        self.assertEqual(credits.get("mode"), "byok")
+
+    def test_index_embeds_current_model_ids(self) -> None:
+        code, raw, _ = self._raw_get("/")
+        html = raw.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertNotIn("gpt-4o-mini", html)
+        self.assertNotIn("gemini-2.0-flash", html)
+        self.assertIn("const AI_MODELS = {", html)
 
 
 if __name__ == "__main__":

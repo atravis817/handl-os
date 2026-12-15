@@ -52,6 +52,7 @@ from entitlement import (
     TRIAL_DAYS,
     FREE_MAX_SEATS,
     FREE_TRIAGE_DAILY_LIMIT,
+    platform_ai_enabled,
 )
 from integrations import IntegrationManager
 from intake_agent import VirtualIntakeAgent
@@ -139,9 +140,19 @@ from digest import (
     build_digest,
 )
 
-HANDL_VERSION = "2.2.1"
+HANDL_VERSION = "2.2.2"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
+
+
+def _ai_models_json() -> str:
+    """Current model ids (env-overridable) for the AI settings picker."""
+    from ai_client import default_model
+
+    return json.dumps({
+        provider: default_model(provider)
+        for provider in ("openai", "anthropic", "gemini", "grok")
+    })
 
 
 def ct_eq(a: str, b: str) -> bool:
@@ -496,6 +507,16 @@ class HandlRuntime:
         cfg = self.model_config.get(tenant) or {}
         if cfg.get("api_key") and cfg.get("provider"):
             return adapter_for(cfg.get("provider", ""), cfg.get("api_key", ""), cfg.get("model_id", ""))
+        from ai_client import CreditBoundedAdapter
+        from entitlement import platform_ai_key
+
+        key = platform_ai_key()
+        if key:
+            # Platform-key LLM calls: one credit each, hard-blocked at zero.
+            inner = adapter_for("openai", key, cfg.get("model_id") or "")
+            return CreditBoundedAdapter(
+                inner, charge=lambda: self.kill_switch.try_spend_ai_credit(tenant)
+            )
         return self.model
 
     def generate_draft(self, tenant: str, task_type: str, context: Dict[str, Any], language: str = "en") -> str:
@@ -1605,8 +1626,8 @@ def create_handler(runtime: HandlRuntime):
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
-      <div class="card-head"><h2>AI credits</h2><span style="font-size:11px;color:var(--muted);">Visible pool · stub meter</span></div>
-      <div style="font-size:12px;color:var(--muted);">Drafts and agent runs draw from this workspace pool.</div>
+      <div class="card-head"><h2>AI credits</h2><span style="font-size:11px;color:var(--muted);" id="aiCreditsLabel">__AI_CREDITS_LABEL__</span></div>
+      <div style="font-size:12px;color:var(--muted);" id="aiCreditsBlurb">Drafts and agent runs draw from this workspace pool.</div>
       <div class="credit-meter"><span id="creditMeterBar" style="width:100%"></span></div>
       <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);">
         <span id="creditMeterText">Sign in to see credits</span>
@@ -2382,13 +2403,26 @@ async function loadCredits() {
   const d = await readJson(res);
   const bar = document.getElementById('creditMeterBar');
   const txt = document.getElementById('creditMeterText');
+  const label = document.getElementById('aiCreditsLabel');
+  const blurb = document.getElementById('aiCreditsBlurb');
   if (!res.ok) {
     if (txt) txt.textContent = 'Sign in to see credits';
+    return;
+  }
+  const byok = (d.mode === 'byok') || (d.enforced === false) || (d.stub === true);
+  if (byok) {
+    if (label) label.textContent = 'Bring your own AI key';
+    if (blurb) blurb.textContent = 'No platform AI pool here — connect your own model key in AI settings.';
+    if (bar) bar.style.width = '100%';
+    if (txt) txt.textContent = 'Bring your own AI key';
+    window.__credits = d;
     return;
   }
   const total = d.total || 0, used = d.used || 0, remaining = d.remaining || 0;
   const pct = total ? Math.max(0, Math.min(100, Math.round((remaining / total) * 100))) : 0;
   if (bar) bar.style.width = pct + '%';
+  if (label) label.textContent = 'Platform AI · credits enforced';
+  if (blurb) blurb.textContent = 'Platform-key drafts and agent runs draw from this workspace pool.';
   if (txt) txt.textContent = remaining + ' / ' + total + ' credits remaining · ' + used + ' used';
   window.__credits = d;
 }
@@ -3956,12 +3990,7 @@ function renderPlugins() {
       </td>
     </tr>`).join('') : '<tr><td colspan="7" class="empty-state">No matching apps found.</td></tr>';
 }
-const AI_MODELS = {
-  openai: 'gpt-4o-mini',
-  anthropic: 'claude-3-5-haiku-latest',
-  gemini: 'gemini-2.0-flash',
-  grok: 'grok-2-latest',
-};
+const AI_MODELS = __AI_MODELS_JSON__;
 const AI_KEY_URLS = {
   openai: 'https://platform.openai.com/api-keys',
   anthropic: 'https://console.anthropic.com/settings/keys',
@@ -5490,7 +5519,12 @@ refreshSessionState().then(() => {
                         "Send authority ON · templates-only auto-send"
                         if SEND_AUTHORITY_ENABLED
                         else "Send authority OFF · one-push send",
-                    )
+                    ).replace(
+                        "__AI_CREDITS_LABEL__",
+                        "Platform AI · credits enforced"
+                        if platform_ai_enabled()
+                        else "Bring your own AI key",
+                    ).replace("__AI_MODELS_JSON__", _ai_models_json())
                 )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -7725,7 +7759,8 @@ loadTenants();
             if self.path == "/model/config":
                 data = self._read_json()
                 provider = (data.get("provider") or "auto-router").lower()
-                model_id = data.get("model_id") or provider
+                from ai_client import default_model as _default_model
+                model_id = data.get("model_id") or _default_model(provider) or provider
                 api_key = data.get("api_key") or ""
                 if api_key:
                     runtime.queue._log(tenant, "ai", f"AI_KEY_SAVED:{provider}")
