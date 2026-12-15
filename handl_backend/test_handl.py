@@ -44,10 +44,13 @@ class TempDirMixin:
         cls._tmp = tempfile.mkdtemp(prefix="handl-test-")
         os.environ["HANDL_DATA_DIR"] = cls._tmp
         os.environ.setdefault("HANDL_CHECKOUT_URL", "https://buy.stripe.com/test_handl_unit")
+        # SMS quiet hours: pin to noon so existing send tests are deterministic.
+        os.environ["HANDL_SMS_FORCE_LOCAL_HOUR"] = "12"
 
     @classmethod
     def tearDownClass(cls) -> None:
         os.environ.pop("HANDL_DATA_DIR", None)
+        os.environ.pop("HANDL_SMS_FORCE_LOCAL_HOUR", None)
         try:
             from autopilot import set_tenant_blocked_provider
             set_tenant_blocked_provider(None)

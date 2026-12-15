@@ -394,6 +394,35 @@ class AuthorityStore:
             })
         return out
 
+    def find_send_by_provider_id(self, provider_id: str) -> Optional[Dict[str, Any]]:
+        """Look up a send_handed_off row by provider_id (webhook tenant attribution).
+
+        HSEC binding: webhook tenant attribution comes ONLY from our own
+        send_handed_off rows via provider_id lookup — never from the webhook body.
+        """
+        pid = (provider_id or "").strip()
+        if not pid:
+            return None
+        rows = self._conn.execute(
+            """SELECT audit_id, tenant_id, agent_id, action, authority_state, policy_clause,
+                      before_json, after_json, reversibility, reversible, actor, detail, ts, ts_epoch
+               FROM authority_audit
+               WHERE action = 'send_handed_off' AND after_json LIKE ?
+               ORDER BY seq DESC LIMIT 5""",
+            (f'%"{pid}"%',),
+        ).fetchall()
+        for r in rows:
+            after = json.loads(r[7] or "{}")
+            if (after.get("provider_id") or "").strip() == pid:
+                return {
+                    "audit_id": r[0], "tenant_id": r[1], "agent_id": r[2], "action": r[3],
+                    "authority_state": r[4], "policy_clause": r[5],
+                    "before": json.loads(r[6] or "{}"), "after": after,
+                    "reversibility": r[8], "reversible": bool(r[9]), "actor": r[10], "detail": r[11],
+                    "ts": r[12], "ts_epoch": r[13],
+                }
+        return None
+
     def verify_audit_chain(self, tenant_id: str) -> Dict[str, Any]:
         """Verify hash chain integrity for a tenant. Returns {ok, count, broken_at}."""
         tid = (tenant_id or "").strip().lower()

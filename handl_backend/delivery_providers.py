@@ -581,3 +581,102 @@ def verify_svix_signature(
         if hmac.compare_digest(expected, part.strip().lstrip("v1,").strip()):
             return True
     return False
+
+
+# ---- SMS opt-outs (TCPA) + quiet hours ----
+
+STOP_WORDS = {"STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"}
+START_WORDS = {"START", "YES", "UNSTOP", "SUBSCRIBE"}
+
+
+class SmsOptoutStore:
+    """Per-tenant SMS opt-out registry. Checked before every send (TCPA)."""
+
+    def __init__(self, db_path: str = "") -> None:
+        import sqlite3 as _sqlite3
+        from pathlib import Path as _Path
+        self.db_path = str(db_path) if db_path else ""
+        if not self.db_path:
+            try:
+                from auth_store import data_dir
+                self.db_path = str(data_dir() / "handl.db")
+            except Exception:
+                self.db_path = "handl.db"
+        _Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = _sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS sms_optouts (
+                tenant_id TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                opted_out INTEGER NOT NULL DEFAULT 1,
+                reason TEXT DEFAULT '',
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (tenant_id, phone)
+            )"""
+        )
+        self._conn.commit()
+
+    def opt_out(self, tenant_id: str, phone: str, reason: str = "STOP") -> None:
+        tid = (tenant_id or "").strip().lower()
+        ph = (phone or "").strip()
+        if not tid or not ph:
+            return
+        self._conn.execute(
+            "INSERT OR REPLACE INTO sms_optouts (tenant_id, phone, opted_out, reason, updated_at) VALUES (?, ?, 1, ?, ?)",
+            (tid, ph, reason or "STOP", time.time()),
+        )
+        self._conn.commit()
+
+    def opt_in(self, tenant_id: str, phone: str) -> None:
+        tid = (tenant_id or "").strip().lower()
+        ph = (phone or "").strip()
+        if not tid or not ph:
+            return
+        self._conn.execute(
+            "INSERT OR REPLACE INTO sms_optouts (tenant_id, phone, opted_out, reason, updated_at) VALUES (?, ?, 0, 'START', ?)",
+            (tid, ph, time.time()),
+        )
+        self._conn.commit()
+
+    def is_opted_out(self, tenant_id: str, phone: str) -> bool:
+        tid = (tenant_id or "").strip().lower()
+        ph = (phone or "").strip()
+        if not tid or not ph:
+            return False
+        row = self._conn.execute(
+            "SELECT opted_out FROM sms_optouts WHERE tenant_id = ? AND phone = ?",
+            (tid, ph),
+        ).fetchone()
+        return bool(row and int(row[0] or 0) == 1)
+
+
+def classify_sms_reply(body: str) -> str:
+    """Return 'stop', 'start', or '' for an inbound SMS body."""
+    text = (body or "").strip().upper().rstrip("!.")
+    if text in STOP_WORDS:
+        return "stop"
+    if text in START_WORDS:
+        return "start"
+    return ""
+
+
+# Quiet hours: 8am-9pm recipient local time. Org default timezone is fine.
+QUIET_START_HOUR = 21   # 9pm exclusive start of quiet
+QUIET_END_HOUR = 8      # 8am exclusive end of quiet
+
+
+def in_quiet_hours(local_hour: int) -> bool:
+    """True when the recipient's local hour is inside the quiet window (21:00-07:59)."""
+    try:
+        h = int(local_hour) % 24
+    except (TypeError, ValueError):
+        return True  # unknown hour => fail closed to quiet
+    return h >= QUIET_START_HOUR or h < QUIET_END_HOUR
+
+
+def local_hour_for_offset(utc_offset_minutes: int, now: Optional[float] = None) -> int:
+    """Compute the recipient-local hour from a UTC offset in minutes."""
+    import datetime as _dt
+    moment = _dt.datetime.utcfromtimestamp(now if now is not None else time.time())
+    shifted = moment + _dt.timedelta(minutes=int(utc_offset_minutes or 0))
+    return shifted.hour

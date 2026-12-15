@@ -7011,6 +7011,142 @@ loadTenants();
                 self._send_json(200, {"received": True, "active": st.active, "reason": st.reason})
                 return
 
+            # ---- Twilio inbound SMS webhook (STOP/START, signature-verified) ----
+            if self.path == "/webhooks/twilio":
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except ValueError:
+                    self._send_json(400, {"error": "bad_content_length"})
+                    return
+                if length < 0 or length > self.MAX_BODY_BYTES:
+                    self._send_json(413, {"error": "body_too_large"})
+                    return
+                raw_bytes = self.rfile.read(length) if length > 0 else b""
+                from delivery_providers import (
+                    SmsOptoutStore,
+                    classify_sms_reply,
+                    verify_twilio_signature,
+                )
+                auth_token = os.environ.get("HANDL_TWILIO_TOKEN", "")
+                sig = self.headers.get("X-Twilio-Signature", "")
+                # Reconstruct the full URL Twilio signed (scheme + host + path).
+                host = self.headers.get("Host", "") or "localhost"
+                url = f"https://{host}{self.path}"
+                form: Dict[str, str] = {}
+                try:
+                    from urllib.parse import parse_qs
+                    for k, vs in parse_qs(raw_bytes.decode("utf-8", errors="replace")).items():
+                        form[k] = vs[0] if vs else ""
+                except Exception:
+                    form = {}
+                if not auth_token or not verify_twilio_signature(auth_token, url, form, sig):
+                    self._send_json(401, {"error": "invalid_twilio_signature"})
+                    return
+                msg_sid = (form.get("MessageSid") or form.get("SmsSid") or "").strip()
+                from_phone = (form.get("From") or "").strip()
+                body = (form.get("Body") or "").strip()
+                # Replay protection: event-ID dedup on MessageSid.
+                if msg_sid:
+                    first_time = dbmod.remember_webhook_event(runtime.db_path, f"twilio:{msg_sid}")
+                    if not first_time:
+                        self._send_json(200, {"received": True, "duplicate": True})
+                        return
+                # Tenant attribution ONLY from our own send_handed_off rows (provider_id).
+                row = runtime.authority.find_send_by_provider_id(msg_sid) if msg_sid else None
+                tenant = (row or {}).get("tenant_id", "") if row else ""
+                kind = classify_sms_reply(body)
+                optouts = SmsOptoutStore(db_path=runtime.db_path)
+                if kind == "stop":
+                    # STOP/UNSUBSCRIBE: record opt-out for the tenant that sent.
+                    if tenant:
+                        optouts.opt_out(tenant, from_phone, reason=body[:40] or "STOP")
+                        runtime.queue._log(tenant, from_phone, f"SMS_OPTOUT:{msg_sid}")
+                    self._send_json(200, {"received": True, "action": "opt_out", "tenant": tenant})
+                    return
+                if kind == "start":
+                    if tenant:
+                        optouts.opt_in(tenant, from_phone)
+                        runtime.queue._log(tenant, from_phone, f"SMS_OPTIN:{msg_sid}")
+                    self._send_json(200, {"received": True, "action": "opt_in", "tenant": tenant})
+                    return
+                # Unknown inbound: 200 + log (no tenant => nothing to attribute).
+                if tenant:
+                    runtime.queue._log(tenant, from_phone, f"SMS_INBOUND:{(body or '')[:60]}")
+                self._send_json(200, {"received": True, "action": "ignored"})
+                return
+
+            # ---- Resend email events (Svix/HMAC, complaint signals) ----
+            if self.path == "/webhooks/resend":
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except ValueError:
+                    self._send_json(400, {"error": "bad_content_length"})
+                    return
+                if length < 0 or length > self.MAX_BODY_BYTES:
+                    self._send_json(413, {"error": "body_too_large"})
+                    return
+                raw_bytes = self.rfile.read(length) if length > 0 else b""
+                from delivery_providers import verify_svix_signature
+                secret = os.environ.get("HANDL_RESEND_WEBHOOK_SECRET", "")
+                msg_id = self.headers.get("svix-id", "") or self.headers.get("Svix-Id", "")
+                msg_ts = self.headers.get("svix-timestamp", "") or self.headers.get("Svix-Timestamp", "")
+                msg_sig = self.headers.get("svix-signature", "") or self.headers.get("Svix-Signature", "")
+                if not secret or not verify_svix_signature(secret, msg_id, msg_ts, raw_bytes, msg_sig):
+                    self._send_json(401, {"error": "invalid_svix_signature"})
+                    return
+                event_id = msg_id or ""
+                if not event_id:
+                    try:
+                        event_id = str((json.loads(raw_bytes) or {}).get("id") or "")
+                    except Exception:
+                        event_id = ""
+                if event_id:
+                    first_time = dbmod.remember_webhook_event(runtime.db_path, f"resend:{event_id}")
+                    if not first_time:
+                        self._send_json(200, {"received": True, "duplicate": True})
+                        return
+                try:
+                    payload = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                event_type = str(payload.get("type") or "").strip()
+                data_obj = payload.get("data") or {}
+                provider_id = str(data_obj.get("email_id") or data_obj.get("id") or "").strip()
+                # Tenant attribution ONLY from our own send_handed_off rows (provider_id).
+                row = runtime.authority.find_send_by_provider_id(provider_id) if provider_id else None
+                tenant = (row or {}).get("tenant_id", "") if row else ""
+                agent_id = (row or {}).get("agent_id", "closer") if row else "closer"
+                if event_type in ("email.bounced", "email.hard_bounce", "bounced"):
+                    signal = "hard_bounce"
+                elif event_type in ("email.complained", "email.spam_complaint", "complained"):
+                    signal = "spam_complaint"
+                else:
+                    # Unknown events: 200 + log, never error the provider.
+                    if tenant:
+                        runtime.queue._log(tenant, provider_id, f"RESEND_EVENT:{event_type or 'unknown'}")
+                    self._send_json(200, {"received": True, "event": event_type, "handled": False})
+                    return
+                if not tenant:
+                    # No send_handed_off row => cannot attribute. Log and ack.
+                    self._send_json(200, {"received": True, "event": event_type, "handled": False, "reason": "tenant_unresolved"})
+                    return
+                try:
+                    runtime.authority.record_complaint_signal(
+                        tenant_id=tenant,
+                        agent_id=agent_id,
+                        signal=signal,
+                        actor="webhook",
+                        item_id=provider_id,
+                        detail=f"Resend webhook {event_type} for provider_id={provider_id}",
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                runtime.queue._log(tenant, provider_id, f"COMPLAINT_SIGNAL:{signal}")
+                self._send_json(200, {"received": True, "event": event_type, "handled": True, "signal": signal})
+                return
+
             if self.path == "/admin/login":
                 if not runtime.rate.allow(f"admin_login:{self._client_key()}", 5, 300) or not runtime.rate.allow(
                     "admin_login:global", 30, 300

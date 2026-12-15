@@ -22,7 +22,10 @@ from delivery_providers import (
     MOCK_SMS,
     PROVIDER_NOT_CONFIGURED,
     MockSmsProvider,
+    SmsOptoutStore,
     SmsProvider,
+    in_quiet_hours,
+    local_hour_for_offset,
     resolve_sms_provider,
 )
 
@@ -163,6 +166,37 @@ def one_push_approve_send_sms(
     if not phone:
         # Fall back to a clearly-invalid placeholder is NOT allowed — require a phone.
         raise HumanSendError("invalid_phone", "A destination phone number is required for SMS.")
+
+    # TCPA: opt-out registry checked before every send.
+    try:
+        optouts = SmsOptoutStore(db_path=getattr(queue, "db_path", "") or "")
+        if optouts.is_opted_out(tid, phone):
+            raise HumanSendError(
+                "opted_out",
+                "Recipient has opted out of SMS (TCPA). Nothing was sent.",
+                phone=phone,
+            )
+    except HumanSendError:
+        raise
+    except Exception:
+        pass  # registry unavailable => do not block human one-push on infra error
+
+    # Quiet hours 8am-9pm recipient local time (org default UTC offset ok).
+    # HANDL_SMS_FORCE_LOCAL_HOUR (tests) pins the hour; otherwise computed from offset.
+    force_hour = os.environ.get("HANDL_SMS_FORCE_LOCAL_HOUR", "")
+    if force_hour != "":
+        try:
+            local_hour = int(force_hour)
+        except ValueError:
+            local_hour = local_hour_for_offset(int(os.environ.get("HANDL_SMS_UTC_OFFSET_MINUTES", "0") or 0))
+    else:
+        local_hour = local_hour_for_offset(int(os.environ.get("HANDL_SMS_UTC_OFFSET_MINUTES", "0") or 0))
+    if in_quiet_hours(local_hour):
+        raise HumanSendError(
+            "quiet_hours",
+            "Outside SMS quiet hours (8am-9pm recipient local). Nothing was sent.",
+            authority_state="needs-you",
+        )
 
     if rate_allow is not None:
         if not rate_allow(sms_rate_limit_key(tid)):
