@@ -2,10 +2,10 @@
 
 ## Demo access (self-serve)
 - **URL:** https://handl-os-production.up.railway.app
-- **Email:** demo@handl-os.test
-- **Password:** HandlDemo2026!
-- Sign in → Movement tab → Mission → Pipeline. 14-day Pro trial included. Seeded with synthetic demo data (stale report, proposal follow-ups, audit trail).
-- Note: email verification is disabled on this demo instance so buyers can sign in immediately.
+- **Owner login:** demo.owner@handl-os.test / DemoPassw0rd!23
+- **Rep login:** demo.rep@handl-os.test / DemoPassw0rd!23
+- Both are active Handl Pro with a 60-opportunity synthetic pipeline (17 stale / 5 blank / 4 reps).
+- Sign in → Movement tab → Mission → Pipeline → Stale pipeline report → Proposal follow-up → Audit.
 
 
 ## Title
