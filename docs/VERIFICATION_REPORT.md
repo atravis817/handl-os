@@ -79,7 +79,29 @@ receipts, real `provider_id` in audit rows (Head of Security design, approved).
 PENDING (product docs phase): README, ARCHITECTURE, DEPLOY, SECURITY, FEATURES,
 THIRD_PARTY, HANDOFF_FOR_ACQUIRER, CHANGELOG, .env.example, LICENSE.
 
-## Gate 13 — Legal / IP — OWNER, cannot be delegated
+## Gate 13 — Legal / IP — OWNER attestations recorded
+
+- **Client IP position: CONFIRMED UNNECESSARY for a release.** Owner written
+  declarations (2026-12-14): "I am the sole owner of this development";
+  "it does not [have an IP-assignment clause], this is all on my own volition."
+  No consulting agreement grants a client ownership/work-for-hire/IP-assignment
+  rights. Recorded on item 35 and in docs/legal/AUTHORSHIP_STATEMENT.md (pending
+  signature).
+- **Name/domain check (2026-12-14):** handl.com, handlos.com, handl.ai,
+  gethandl.com, handlapp.com all show ACTIVE registrations (owners not
+  determined from whois output here). USPTO TESS search remains a manual step —
+  run queries for "HANDL", "HANDL OS" in the relevant classes (009, 042).
+  Trademark distinctiveness of "Handl" is weak (dictionary-adjacent); expect
+  limited protection regardless.
+- **Drafts prepared (counsel review required before use):**
+  docs/legal/AUTHORSHIP_STATEMENT.md (signature block),
+  docs/legal/PRIVACY_POLICY.md (dealer=controller, HANDL=data processor,
+  no-sale/no-training commitments), docs/legal/TERMS_OF_SERVICE.md,
+  docs/legal/MUTUAL_NDA.md, docs/legal/ASSET_PURCHASE_AGREEMENT.md (skeleton).
+- Remaining owner actions on this gate: sign the authorship statement; run or
+  delegate the USPTO TESS search; confirm which domain(s) are held; have
+  counsel review the privacy/ToS/APA/NDA drafts; third-party terms review
+  (Salesforce/HubSpot app terms, Twilio/Resend acceptable use).
 
 **Highest-risk gate.** Consulting agreement / SOW review: confirm the client has
 no ownership claim on code, workflows or derived IP; obtain written release if
@@ -103,5 +125,5 @@ confirm, deploy approvals, license choice.
 | 4 | Send path without approval/pinned template | CLEAR (policy fence + hold fix verified v2.1.6–2.2.0) |
 | 5 | Data loss on restart | PENDING Gate 5 |
 | 6 | Cross-org data visibility | PENDING Gate 6 |
-| 7 | Unresolved client IP claim | **OWNER — start now** |
+| 7 | Unresolved client IP claim | CLEAR on owner attestations (2026-12-14); signature + TESS check remain |
 | 8 | Backup never restored | PENDING Gate 5 restore drill |
