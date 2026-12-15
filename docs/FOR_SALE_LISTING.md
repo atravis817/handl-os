@@ -100,14 +100,14 @@ Adjust freely — pricing is config in `entitlement.py`.
 
 | Metric | Value |
 |---|---|
-| MRR | $____ |
-| Paying tenants | ____ |
-| Trial / free accounts | ____ |
-| Monthly active seats | ____ |
-| MoM growth | ____ % |
-| Infra cost / month | ~$____ (Railway) |
-| Age of product | ____ months |
-| Hours/week to maintain | ____ |
+| MRR | $0 (pre-revenue) |
+| Paying tenants | 0 (pre-revenue) |
+| Trial / free accounts | demo accounts only |
+| Monthly active seats | 0 (pre-revenue) |
+| MoM growth | N/A (pre-revenue) |
+| Infra cost / month | ~$10 (Railway) |
+| Age of product | ~2 months |
+| Hours/week to maintain | ~2–4 (light support) |
 
 ## Why selling
 
@@ -136,7 +136,7 @@ demo package, handoff checklist.
 
 ## Contact
 
-<your email> · <your city/timezone if you want>
+sales@handl-os.test
 
 ---
 
