@@ -1,4 +1,4 @@
-# HANDL OS — Feature matrix
+# handl-os — Feature matrix
 
 Status per acceptance Gate 8: every row matches the code, flags, and tests.
 No overclaims. "Operational" = works and is tested; "Beta" = shipped, still
@@ -30,6 +30,7 @@ Command Center (admin only).
 | CAN-SPAM (commercial email) | Sequence/nurture outreach carries sender identity, physical postal address field, and a working unsubscribe (`GET/POST /unsubscribe` HMAC token → `EmailOptoutStore`; commercial sends refuse opted-out recipients; `List-Unsubscribe` header on Resend sends). **One-to-one proposal follow-up and nudge emails are transactional** (they answer a specific customer interaction) and do not carry the commercial footer. |
 | Webhooks | `/webhooks/twilio`, `/webhooks/resend` — HMAC-verified bounce/complaint/STOP ingestion into existing complaint signals. Bad signatures rejected **403**. Inbound Twilio STOP/START attribute the tenant by outbound provider_id, with fallback to the phone we last messaged. |
 | Auth | Email/password signup, 6-digit verification before trial, sessions (HttpOnly/SameSite/Secure), lockout, role gates (owner/manager/rep/field-tech), reserved admin email. |
+| OAuth login (Sign in with Google/Microsoft) | **Operational (v2.2.6)** when client ids are configured: PKCE S256, single-use state, link/create by provider-verified email. Buttons honestly show **"Coming soon"** until ids are set. Data-connection OAuth (Salesforce/HubSpot) is separate. |
 | Stale re-engagement auto-enroll | Feeds sequences; first touch holds honestly at `needs-you` unless policy allows. |
 | Intake | Voice/photo/template deal context, sealed at rest (`token_seal`), retention purge, `read_pii` gate. |
 | Multi-seat orgs + packs | Org tables, invites (+ accept link), last-owner lockout guard, industry packs (`solar_residential`, `roofing_hvac`, `general_b2b`). |
@@ -54,7 +55,6 @@ Command Center (admin only).
 | Feature | Reality |
 |---|---|
 | Guaranteed real email/SMS delivery end-to-end | Without Resend/Twilio keys + a verified sending domain, sends are mock (labeled) or fail closed. Nothing claims delivery without a real `provider_id`. See Beta row for one-push wiring. |
-| OAuth login (Sign in with Google/Microsoft) | Not implemented. The configured connectors are **data-connection** OAuth only. Login is email+password. |
 | Voice Coaching | Hidden behind the `voice_coach` flag (D6). `/voice/analyze` is not a real scorer. |
 | Live CRM write-back / two-way sync | Sync is read-only. Opportunity intake for the stale report is Salesforce-style CSV (or the read-only connector sync). |
 | Gmail/Graph reply detection | Not included. |

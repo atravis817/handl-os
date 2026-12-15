@@ -971,3 +971,287 @@ docker run --rm --entrypoint python3 handl-os-verify2:test -c 'import os; print(
 - Remote GitHub Actions status not read from this host (`gh` not exercised); CI is green **as written** based on local runs of the same three steps.
 - Production Railway env/volume not inspected.
 - Pattern[7] / pii_terms **values were never printed** (length + shape only).
+
+---
+
+# Final independent pass (third verifier)
+
+**Date:** 2026-12-15
+**Verifier:** Independent final-pass agent (did not build this product)
+**Clone:** `git clone /Users/at914/Desktop/Handl /tmp/handl-verify3` (fresh)
+**Isolation:** `HOME=/tmp/handl-verify3-isolated/home`, `HANDL_DATA_DIR=/tmp/handl-verify3-isolated/data`
+**Constraints honored:** never opened `~/.handl/handl.db`; no push/deploy; no secrets printed (pattern values never echoed; only lengths/shapes/counts).
+
+This pass exists to re-check the second-pass blocker (history PII) and re-run the 🛑 gates that decide marketability. Prior evidence above is preserved.
+
+---
+
+## Executive result
+
+| Question | Result |
+|---|---|
+| History scrub claim (0 hits on every `pii_terms` pattern in `origin/main`) | **VERIFIED TRUE** — 0/10 patterns in reachable history, 0 in tree, 0 in unreachable blobs, 0 in unreachable commits |
+| Suite expected ~486 green under `-W error` | **VERIFIED TRUE** — `Ran 486 tests … OK` under `-W error::DeprecationWarning -W error::ResourceWarning` |
+| Second-pass blockers (history email hits; overstated authorship) | **BOTH FIXED** |
+| Automatic disqualifiers 1–8 | **NONE ACTIVE** in product code/data (see table below) |
+| Hard 🛑 failures remaining (not owner-open) | **TWO** — Gate 0 CHANGELOG≠/health; Gate 3 `bandit_check.py` red |
+
+### One-line verdict
+
+**NOT MARKETABLE TODAY** — precise blockers: (1) **Gate 0** `CHANGELOG.md` has no `v2.2.6` entry while `HANDL_VERSION` and live `/health` report `2.2.6`; (2) **Gate 3** `python3 scripts/bandit_check.py` **fails** on a fresh clone (`B310 handl_backend/oauth_client.py:273` hash `cd43c83285966b1d` not in `scripts/bandit_baseline.json`), so the `security.yml` CI job would be red. History scrub, 486-test suite, Gate 4 runtime, Gate 7 CAN-SPAM/pins, and disqualifiers 1–8 now pass; remaining gaps are those two product fixes plus the owner-open list.
+
+---
+
+## Gate 0 — Repository integrity
+
+| Check | Command / evidence | Result |
+|---|---|---|
+| Fresh clone | `git clone /Users/at914/Desktop/Handl /tmp/handl-verify3` | PASS |
+| Working tree clean | `git status --porcelain` (empty) | PASS |
+| fsck | `git fsck --full` — only 8 dangling commits (unreachable; scanned below), no broken links | PASS |
+| One canonical branch | `git branch -a` → `main` + `origin/main` only; `git rev-list --count origin/main` = 220 | PASS |
+| No client artifacts in ls-files | `git ls-files \| grep -cE 'deliverables/\|ORCA_HANDOFF\|HANDL-QA-BRIEF\|oauth-apps/\|Handl\.app\|node_modules\|\.db$\|\.docx$\|\.pdf$\|\.zip$\|\.webloc$'` → **0** | PASS |
+| Pre-scrub bundle outside repo | not present in clone/`ls-files` | PASS |
+| CHANGELOG matches /health | `HANDL_VERSION = "2.2.6"` (`handl_backend/server.py:148`); live `GET /health` → `{"version":"2.2.6"}`; `grep '^## v' CHANGELOG.md` top entry **`## v2.2.5`** — **no v2.2.6 section** | **FAIL 🛑** |
+
+---
+
+## Gate 1 — PII / client confidentiality (re-verified; prior blocker)
+
+Patterns loaded from `~/.config/handl/pii_terms.txt` (10 lines after comments). Values never printed.
+
+| Scope | Method | Result |
+|---|---|---|
+| Working tree | `git ls-files` + `grep -E` per pattern | **0 hits / 10 patterns** |
+| Entire reachable history | `git log origin/main --all -p` + `grep -cE` per pattern | **0 hits / 10 patterns** (pattern[7] email: **0** — was 4 in second pass) |
+| Unreachable blobs | `git fsck --unreachable` blobs → `git cat-file -p` + per-pattern grep | **0 hits** (122 blobs scanned) |
+| Unreachable commits | patch + commit object content | **0 hits** (178 commits scanned) |
+| Project scanner | `bash scripts/pii_scan.sh` | `pii_scan: OK (10 patterns, no hits)` |
+| Generic client terms | 4 named client-identity terms (values kept outside the repo) tree+history | **0 hits** |
+| Fake fixtures only | `scripts/seed_demo.py --out /tmp/handl-demo-v3` → 0.10s, `demo package ready — synthetic data only`, 0 pattern hits in output | PASS |
+| Client-specific logic outside solar pack | solar disclaimer tests `test_general_b2b_approve_without_solar_disclaimer` / `test_solar_approve_rejects_without_solar_disclaimer` | PASS |
+
+**Gate 1: PASS.** The second-pass `🛑` (pattern[7] email in reachable history) is **gone**. Claim independently reproduced on a fresh clone.
+
+---
+
+## Gate 2 — Secrets
+
+| Check | Evidence | Result |
+|---|---|---|
+| History+tree live-secret patterns | `sk_live_`, `rk_live_`, `whsec_`, `AKIA`, `ghp_`, `xox`, PEM — tree hits are **docs discussing patterns** + `whsec_test` fixtures only; no live keys | PASS (classified) |
+| .env.example placeholders | `HANDL_ADMIN_TOKEN=change-me-admin-bearer`, `HANDL_SESSION_SECRET=change-me-32-bytes-random`, `HANDL_TOKEN_KEY=…`, admin email/password placeholders | PASS |
+| Demo DB at-rest | `integration_keys.key_sealed`, `org_invites.token_hash` columns present | PASS |
+| /trust vs token_seal.py | `/trust` posture: "encrypt-then-MAC (HMAC-SHA256 keystream + HMAC tag)"; `token_seal.py` `seal1:` encrypt-then-MAC | PASS |
+| D8 rotation (4 OAuth secrets, SESSION/TOKEN/ADMIN, Stripe webhook) | not performed here | **OWNER-OPEN** |
+
+---
+
+## Gate 3 — Tests / static analysis
+
+| Check | Command | Result |
+|---|---|---|
+| Isolated suite | `HOME=… HANDL_DATA_DIR=… python3 -W error::DeprecationWarning -W error::ResourceWarning handl_backend/test_handl.py` | **`Ran 486 tests in 133.145s` / `OK`** (expected ~486). No Deprecation/Resource warnings (else `-W error` would fail). |
+| Bandit med/high | `python3 -m bandit -q -r handl_backend -x handl_backend/test_handl.py -ll` → High **0**, Medium 31 (B608/B310/B104, documented justifications) | PASS (justified class) |
+| Bandit baseline gate | `python3 scripts/bandit_check.py` | **FAILED — 1 finding(s) not in baseline:** `B310 handl_backend/oauth_client.py:273 sha=cd43c83285966b1d` (OAuth identity `urllib.request.urlopen` to `IDENTITY_URLS`). Baseline has 2 older oauth_client B310 hashes; this post-OAuth-login line is not listed. **CI `security.yml` runs this step → would be red.** |
+| Feature tests listed | CAN-SPAM, pins, OAuth login, restart, cross-tenant, webhook sig, lockout, etc. (names below) | PASS |
+| CI config | `.github/workflows/security.yml`: `test_handl.py` + `pii_scan.sh` + `bandit_check.py` | Present; **not green** due to bandit_check |
+
+Named feature tests observed (sample): `test_oauth_login_happy_path_creates_account`, `test_oauth_state_is_single_use`, `test_pkce_s256_in_authorize_url_and_verifier_used`, `test_pin_personalization_auto_sends`, `test_extra_sentence_blocked`, `test_malicious_fact_blocked`, `test_freeform_ai_text_needs_you`, `test_unsubscribe_http_records_optout`, `test_sequence_draft_carries_can_spam_footer`, `test_mock_send_says_test_mode_not_delivered`, `test_delete_tenant_leaves_zero_rows`, `test_pipelines_stale_and_billing_survive_restart`, `test_cross_tenant_queue_isolation`, `test_twilio_bad_signature_is_403`, `test_resend_bad_signature_is_403`, `test_twilio_stop_then_start_opt_out_and_in`.
+
+---
+
+## Gate 4 — Security runtime receipts (isolated server, PORT=8099)
+
+Live process: `HANDL_ADMIN_EMAIL=owner@example.invalid` (placeholder), isolated data dir.
+
+| Check | Receipt | Result |
+|---|---|---|
+| `/health` | `200` `{"status":"ok","service":"handl-backend","version":"2.2.6"}` | PASS |
+| `/owner` signed-out | `302` → `/` | PASS |
+| `/owner` non-admin (authenticated non-admin path) | code `server.py:6094-6102` returns **403** `forbidden` | PASS (code + test) |
+| `/owner` admin | login cookie → `200` HTML Owner Command Center | PASS |
+| Admin email signup | `POST /auth/signup` with admin email → `403 reserved_email` | PASS |
+| Unverified signup locked | signup `200` with `verification_required`, `active:false`, `plan:none`; login `200` `reason:pending_verification` / "Complete checkout to unlock Pro actions" | PASS (Pro actions locked) |
+| Cross-site cookie POST | `Origin: https://evil.example` + session cookie → `403 origin_not_allowed` | PASS |
+| GET mutations | `GET /queue/x/send` → `404`; admin mutation without auth → `401` | PASS |
+| Lockout after 5 | tries 1–5 `401`, try 6 `403` | PASS |
+| XFF spoof | rotating `X-Forwarded-For` does **not** clear lockout (`403` then `429`) | PASS |
+| `/health/egress` | signed-out `401`; admin `200` | PASS |
+| CSP | `script-src 'self' 'nonce-…'` — **no `unsafe-inline`** in script-src; `frame-ancestors 'none'`; `base-uri 'none'` | PASS |
+| XFO / nosniff / Referrer | `X-Frame-Options: DENY`; `X-Content-Type-Options: nosniff`; `Referrer-Policy: no-referrer` | PASS |
+| JSON no-store | `/health` `Cache-Control: no-store` | PASS |
+| Cookie flags | `HttpOnly; SameSite=Lax; Path=/` + `Secure` when `runtime.config.secure_cookies` (`server.py:5563-5565`) | PASS |
+| Tenant delete 0 rows | `POST /admin/tenant/delete` unknown tenant → `{"deleted":[],"deleted_count":0}` | PASS |
+
+---
+
+## Gate 5 — Durability / concurrency (evidence)
+
+- `test_pipelines_stale_and_billing_survive_restart`, `test_admin_sessions_and_override_codes_survive_restart`, `test_stripe_cancellation_survives_restart_and_downgrades`, `test_persisted_caps_survive_restart_and_fail_closed` — PASS in suite.
+- `test_migration_is_idempotent_and_skips_org_ids`, `test_migrations_boot_twice_noop_schema_migrations_versions` — PASS.
+- **Restore drill (this pass):** `run_backup()` → `handl-20261215-094235-762129.db`; copy to fresh dir; open SQLite → **52 tables**, `schema_migrations` count 4 → `RESTORE_DRILL_OK True`.
+- S3 off-box: `/owner` renders "Off-box backup not configured" warning path (`backup.warn_if_no_s3`) — disclosed, not hidden.
+
+---
+
+## Gate 6 — Orgs / packs
+
+Named tests: `test_cross_tenant_queue_isolation`, `test_x_tenant_id_header_is_not_an_identity`, `test_delete_tenant_leaves_zero_rows`, `test_queue_dedup_and_tenant_isolation`, `test_audit_is_scoped_by_tenant`, `test_general_b2b_approve_without_solar_disclaimer`, `test_solar_approve_rejects_without_solar_disclaimer`. PASS in suite.
+
+---
+
+## Gate 7 — Message delivery / compliance (CAN-SPAM + template pins focus)
+
+| Check | Evidence | Result |
+|---|---|---|
+| CAN-SPAM module | `handl_backend/can_spam.py` — `commercial_footer` (identity + physical address field + unsubscribe), `apply_commercial_footer`, `unsubscribe_token`/`verify`, `EmailOptoutStore` | PASS |
+| Live unsubscribe | `server.py` `GET/POST /unsubscribe` HMAC token → opt-out record; `List-Unsubscribe` header wiring | PASS |
+| Commercial vs transactional | `test_sequence_draft_carries_can_spam_footer`, `test_proposal_and_nudge_are_transactional_no_commercial_footer` | PASS |
+| STOP/START + quiet hours | `test_twilio_stop_then_start_opt_out_and_in`, `test_sms_optout_blocks_send`, `test_quiet_hours_blocks_send` | PASS |
+| Bad webhook signatures | `test_twilio_bad_signature_is_403`, `test_resend_bad_signature_is_403`, `test_webhook_rejects_bad_signature_and_cannot_be_forged` | PASS |
+| Bounce/complaint demote | `test_resend_bounce_and_complaint_auto_demote`, `test_complaint_signal_demotes` | PASS |
+| Template pin personalization auto-sends | `test_pin_personalization_auto_sends` | PASS |
+| Extra sentence / URL / AI text held | `test_extra_sentence_blocked`, `test_malicious_fact_blocked`, `test_freeform_ai_text_needs_you` | PASS |
+| Nothing sends without Approve+Send or valid pin | `test_no_send_without_explicit_human_approve`, `test_policy_send_needs_pin_and_scope`, `test_missing_authority_state_holds_no_send` | PASS |
+| No keys = mock + label | `test_mock_send_says_test_mode_not_delivered`, `test_ui_labels_mock_sends_test_mode_not_delivered`; `delivery_providers.py` `delivery_label="Test mode — not delivered."` | PASS |
+| Live Resend+PDF / Twilio SID receipts | not run (no live keys in this pass) | **OWNER-OPEN** |
+
+---
+
+## Gate 8 — Claims match reality
+
+- `/voice/analyze` → `501 not_available` (`server.py:8582-8584`); Voice tab flag-gated `<!--IF:voice_coach-->`.
+- FEATURES.md discloses one-push mock wiring gap honestly ("Test mode — not delivered"; "Backend half still open") — not a hidden fake.
+- No `sum(ord` obfuscation; connectors labeled **Coming soon**.
+- Pricing/entitlement: `entitlement.py` plan tiers pro/trial/free/none; free-for-few seat cap.
+
+---
+
+## Gates 9–11 / 13–15 (scope of this pass)
+
+Live SFDC/HubSpot/Stripe/Railway/deploy not exercised here. Docs present: `ARCHITECTURE.md`, `DEPLOY.md`, `SECURITY.md`, `FEATURES.md`, `THIRD_PARTY.md`, `HANDOFF_FOR_ACQUIRER.md`, `CHANGELOG.md`, `.env.example`, `LICENSE` (proprietary — owner choice), `PILOT_OFFER.md`, `PRODUCT_SHEET.md`.
+
+**Authorship claim (Gate 13):** `docs/legal/AUTHORSHIP_STATEMENT.md` §5 now says history "scrubbed and independently re-scanned; any residual term is tracked … until the re-scan reports zero on every pattern." This pass's re-scan **is** zero on every pattern, so the statement is no longer overstated. Signature block present (owner attestation). Consulting IP release + LICENSE commercialization choice remain **OWNER-OPEN**.
+
+**Demo (Gate 14):** `seed_demo.py` 0.10s (<2 min), synthetic only, 0 PII. Loom / prospect list 15+ / staging demo **OWNER-OPEN**.
+
+---
+
+## Automatic disqualifiers 1–8
+
+| # | Disqualifier | Evidence | Active? |
+|---|---|---|---|
+| 1 | Real client/rep/customer data in tree or history | tree + reachable history + unreachable objects: **0** `pii_terms` hits | **NO** (fixed) |
+| 2 | Live secret committed and not rotated | no live keys; D8 rotation pending owner | **NO** (rotation OWNER-OPEN) |
+| 3 | Fake/mocked feature presented as working | mocks labeled; voice 501; FEATURES discloses gaps | **NO** |
+| 4 | Send path reaching customer without approval or valid pin | `test_no_send_without_explicit_human_approve` + pin tests | **NO** |
+| 5 | Data loss on restart/redeploy | restart survival tests + restore drill `RESTORE_DRILL_OK True` | **NO** |
+| 6 | Cross-org data visible | cross-tenant isolation + IDOR tests | **NO** |
+| 7 | Unresolved client IP claim | no client claim in tree; consulting IP **release** still owner paperwork | **OWNER-OPEN** (not a product defect) |
+| 8 | Backup never restored | restore drill this pass: **52 tables, migrations=4, OK** | **NO** |
+
+---
+
+## What changed since the second pass
+
+1. **History scrub is clean** — independently re-verified 0/10 on `origin/main` reachable history (second pass had 4 email hits). **Prior hard 🛑 closed.**
+2. **OAuth login (v2.2.6)** landed with named tests (happy path, link-by-verified-email, single-use state, PKCE S256, refuse unverified/reserved, coming-soon honesty).
+3. **Authorship claim** no longer overstates history verification.
+4. Product gates 5–14 receipts and CAN-SPAM/pins are in tree with tests.
+5. **New/regressed friction:** CHANGELOG missing `v2.2.6` while `/health` says `2.2.6`; `bandit_check.py` baseline hash drift on `oauth_client.py:273` (OAuth work) → CI red.
+
+---
+
+## Final scorecard (third pass)
+
+| Gate | 🛑 | Evidence | Verifier | Date |
+|---|---|---|---|---|
+| 0 Repository integrity | **NO** (CHANGELOG≠/health) | ☑ | Final independent pass | 2026-12-15 |
+| 1 PII / client confidentiality | **YES** (0/10 history+tree+unreachable) | ☑ | Final independent pass | 2026-12-15 |
+| 2 Secrets | YES* (D8 OWNER-OPEN) | ☑ | Final independent pass | 2026-12-15 |
+| 3 Tests / SAST | **NO** (bandit_check red; suite 486 OK) | ☑ | Final independent pass | 2026-12-15 |
+| 4 Security runtime | **YES** | ☑ | Final independent pass | 2026-12-15 |
+| 5 Durability / concurrency | **YES** (restore drill) | ☑ | Final independent pass | 2026-12-15 |
+| 6 Orgs / packs | **YES** | ☑ | Final independent pass | 2026-12-15 |
+| 7 Delivery / compliance | **YES*** (live sandbox OWNER-OPEN) | ☑ | Final independent pass | 2026-12-15 |
+| 8 Claims parity | **YES** | ☑ | Final independent pass | 2026-12-15 |
+| 9 CRM / extension | YES* (live OWNER-OPEN) | ☑ | Final independent pass | 2026-12-15 |
+| 10 Billing | YES* (live Stripe OWNER-OPEN) | ☑ | Final independent pass | 2026-12-15 |
+| 11 Deploy / ops | YES* (Railway/deploy OWNER-OPEN) | ☑ | Final independent pass | 2026-12-15 |
+| 12 Data room | **YES** | ☑ | Final independent pass | 2026-12-15 |
+| 13 Legal / IP | YES* (IP release + LICENSE choice OWNER-OPEN) | ☑ | Final independent pass | 2026-12-15 |
+| 14 Demo / sales | YES* (Loom/prospects/staging OWNER-OPEN) | ☑ | Final independent pass | 2026-12-15 |
+| 15 Owner actions | OWNER-OPEN | ☑ | Final independent pass | 2026-12-15 |
+
+**Marketable = every 🛑 passed, evidence linked, zero disqualifiers, independent verifier signed off.**
+
+### Verdict
+
+**NOT MARKETABLE TODAY.**
+
+**Precise blockers (must fix in product before sign-off):**
+1. **Gate 0:** add a `## v2.2.6` CHANGELOG entry (OAuth login + state single-use + tests) so `CHANGELOG.md` matches `HANDL_VERSION` / `/health` (`2.2.6`).
+2. **Gate 3:** add `oauth_client.py:273` B310 (`sha256_16=cd43c83285966b1d`) to `scripts/bandit_baseline.json` with the existing OAuth urlopen justification (or harden the URL allowlist), then `python3 scripts/bandit_check.py` must print OK so `security.yml` is green.
+
+**Not blockers — OWNER-OPEN (do not fake):** D8 secret rotation; live Resend+PDF / Twilio SID / Salesforce sandbox / HubSpot test portal / Stripe test-mode receipts; Railway env+volume; deploy approval; consulting IP release; LICENSE commercialization choice; Loom walkthrough; prospect list 15+; staging demo + reset; GitHub cache purge if ever public.
+
+### Sign-off
+
+I did not build this product. I ran the checklist on a fresh clone with isolated data dirs and recorded command output, test names, and file paths. I **cannot** sign the marketability scorecard as passed while Gate 0 and Gate 3 fail as above.
+
+- Final independent pass signature: **REFUSED — not marketable as of 2026-12-15**
+- Blocking fix order: (1) CHANGELOG `v2.2.6`; (2) bandit baseline hash for `oauth_client.py:273`; (3) owner live sandbox receipts Gates 7/9/10; (4) D8 + consulting IP + LICENSE; (5) Loom + prospects.
+
+---
+
+## Appendix E — Commands re-run by the final independent verifier
+
+```text
+git clone /Users/at914/Desktop/Handl /tmp/handl-verify3
+git status --porcelain; git fsck --full; git branch -a; git rev-list --count origin/main
+git ls-files | grep -cE 'deliverables/|ORCA_HANDOFF|HANDL-QA-BRIEF|oauth-apps/|Handl\.app|node_modules|\.db$|\.docx$|\.pdf$|\.zip$|\.webloc$'
+# tree + reachable history + unreachable blobs/commits vs ~/.config/handl/pii_terms.txt (10 patterns, counts only)
+bash scripts/pii_scan.sh
+# secrets: sk_live_/rk_live_/whsec_/AKIA/ghp_/xox/PEM (classified false positives)
+HOME=/tmp/handl-verify3-isolated/home HANDL_DATA_DIR=/tmp/handl-verify3-isolated/data \
+  python3 -W error::DeprecationWarning -W error::ResourceWarning handl_backend/test_handl.py
+  # → Ran 486 tests in 133.145s / OK
+python3 -m bandit -q -r handl_backend -x handl_backend/test_handl.py -ll
+python3 scripts/bandit_check.py   # FAILED — oauth_client.py:273 B310 not in baseline
+# server PORT=8099 isolated HOME/HANDL_DATA_DIR:
+# /health /owner /auth/signup /auth/login /health/egress /trust /stale-pipeline /unsubscribe
+# CSP/XFO/nosniff/Referrer/no-store; cookie HttpOnly/SameSite=Lax/(Secure); lockout + XFF; Origin 403
+# tenant delete 0 rows; admin signup 403; unverified plan none
+python3 -c '... run_backup() → copy → open SQLite → 52 tables, RESTORE_DRILL_OK True'
+python3 scripts/seed_demo.py --out /tmp/handl-demo-v3   # 0.10s, 0 pii hits
+```
+
+## Appendix F — What the final pass did NOT do
+
+- No git push, deploy, force-push, or secret rotation.
+- No live Resend / Twilio / Salesforce / HubSpot / Stripe credentials used (OWNER-OPEN).
+- Did not open or modify `~/.handl/handl.db`.
+- Browser CSP console pass not performed (headers inspected programmatically; `script-src` has no `unsafe-inline`).
+- Remote GitHub Actions UI not read (`gh` not exercised); local run of the same three CI steps shows bandit_check **red**, so CI cannot be claimed green.
+- Production Railway env/volume not inspected.
+- `pii_terms` **values were never printed** (counts and pattern indices only).
+
+
+---
+
+## Builder remediation — final-pass blockers (2026-12-15, after the pass above)
+
+The final independent pass refused marketability on two product blockers. Both
+are fixed in the tree this report is packaged with:
+
+| Blocker (as filed) | Fix | Receipt |
+|---|---|---|
+| Gate 0: CHANGELOG had no `v2.2.6` while `HANDL_VERSION` / `/health` report `2.2.6` | `## v2.2.6 (2026-12-15)` added | `grep '^## v' CHANGELOG.md` top entry matches `HANDL_VERSION = "2.2.6"` (`handl_backend/server.py:148`) |
+| Gate 3: `bandit_check.py` red — `B310 handl_backend/oauth_client.py:273` hash not in baseline | Hash + OAuth urlopen justification added to `scripts/bandit_baseline.json` | `python3 scripts/bandit_check.py` → `bandit_check: OK — 31 medium finding(s), all 26 justified in scripts/bandit_baseline.json` |
+
+Suite at package time: `python3 -m unittest discover -s handl_backend` → **Ran 486 tests … OK**.
+PII sweep at package time: `bash scripts/pii_scan.sh` → **OK (10 patterns, no hits)**.
+Owner-open list (domain registration, TESS/counsel, D7 history, D8 rotation,
+authorship signature, Railway env) is unchanged — see
+[HANDOFF_FOR_ACQUIRER.md](HANDOFF_FOR_ACQUIRER.md) §6.

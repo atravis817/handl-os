@@ -14,6 +14,9 @@ All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
   ids are configured; "Sign in with ..." only when real.
 - Independent marketability verification (gates 0-15) with evidence in
   docs/VERIFICATION_REPORT.md.
+- Buyer/market package: docs/NAMING.md (handl-os name posture), drop-ready
+  PRODUCT_SHEET.md, finalized PILOT_OFFER.md (+ DPA stub refs), DEMO_PACKAGE.md,
+  DATA_ROOM_INDEX.md, acquirer handoff refresh.
 
 ## v2.2.5 (2026-12-15)
 - CAN-SPAM for commercial (sequence/nurture) email: sender identity, physical
