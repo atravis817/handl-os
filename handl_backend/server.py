@@ -11,13 +11,14 @@ import ssl
 import sys
 import time
 from email.message import EmailMessage
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, quote, urlparse
 from urllib import request as urlrequest
 from urllib.error import URLError
 
 from approval_queue import ApprovalQueue
+import db as dbmod
 from authority import (
     AUTH_AUTO,
     AUTH_GATED,
@@ -387,6 +388,15 @@ class HandlRuntime:
     def stale_answer(self, tenant: str, data: Optional[Dict[str, Any]] = None) -> str:
         """Relay's "what is stuck/stale" answer, optionally driving a report from CSV."""
         data = data or {}
+        if not self.stale_csvs.get(tenant):
+            self.stale_csvs[tenant] = dbmod.load_stale_payload(self.db_path, tenant, "csv")
+        if not self.stale_reports.get(tenant):
+            raw = dbmod.load_stale_payload(self.db_path, tenant, "report")
+            if raw:
+                try:
+                    self.stale_reports[tenant] = json.loads(raw)
+                except (ValueError, TypeError):
+                    pass
         csv_str = (data.get("csv") or self.stale_csvs.get(tenant, "") or "").strip()
         if csv_str and (data.get("csv") or not self.stale_reports.get(tenant)):
             try:
@@ -398,6 +408,11 @@ class HandlRuntime:
                 )
                 self.stale_reports[tenant] = report
                 self.stale_csvs[tenant] = csv_str
+                try:
+                    dbmod.save_stale_payload(self.db_path, tenant, "report", json.dumps(report))
+                    dbmod.save_stale_payload(self.db_path, tenant, "csv", csv_str)
+                except Exception:
+                    pass
             except Exception:
                 pass
         return relay_stale_answer(self.stale_reports.get(tenant))
@@ -497,30 +512,61 @@ class HandlRuntime:
         brief_summary: Dict[str, int],
     ) -> None:
         """Persist a triage result into the live or sandbox bucket — never both."""
-        if self.sandbox_on(tenant):
+        sandbox = self.sandbox_on(tenant)
+        if sandbox:
             self.pipelines_sbx[tenant] = csv_str
             self.synced_opps_sbx[tenant] = do_first
             self.last_brief_sbx[tenant] = brief_summary
-            return
-        self.pipelines[tenant] = csv_str
-        self.synced_opps[tenant] = do_first
-        self.last_brief[tenant] = brief_summary
-        hist = self.brief_history.setdefault(tenant, [])
-        hist.append(dict(brief_summary))
-        del hist[:-14]
+        else:
+            self.pipelines[tenant] = csv_str
+            self.synced_opps[tenant] = do_first
+            self.last_brief[tenant] = brief_summary
+            hist = self.brief_history.setdefault(tenant, [])
+            hist.append(dict(brief_summary))
+            del hist[:-14]
+        try:
+            dbmod.save_pipeline_snapshot(
+                self.db_path,
+                tenant,
+                csv_str,
+                do_first,
+                brief_summary,
+                self.brief_history.get(tenant, []),
+                sandbox=sandbox,
+            )
+        except Exception:
+            pass
 
     def pipeline_state(self, tenant: str) -> Dict[str, Any]:
         """Current-mode pipeline view: sandbox bucket when sandbox is on, else live."""
-        if self.sandbox_on(tenant):
-            return {
-                "csv": self.pipelines_sbx.get(tenant, ""),
-                "synced_opps": self.synced_opps_sbx.get(tenant, []),
-                "last_brief": self.last_brief_sbx.get(tenant, {}),
-            }
+        sandbox = self.sandbox_on(tenant)
+        if sandbox:
+            csv = self.pipelines_sbx.get(tenant, "")
+            opps = self.synced_opps_sbx.get(tenant, [])
+            brief = self.last_brief_sbx.get(tenant, {})
+        else:
+            csv = self.pipelines.get(tenant, "")
+            opps = self.synced_opps.get(tenant, [])
+            brief = self.last_brief.get(tenant, {})
+        if not csv and not opps:
+            snap = dbmod.load_pipeline_snapshot(self.db_path, tenant, sandbox=sandbox)
+            csv = snap.get("csv") or ""
+            opps = snap.get("synced_opps") or []
+            brief = snap.get("last_brief") or {}
+            hist = snap.get("brief_history") or []
+            if sandbox:
+                self.pipelines_sbx[tenant] = csv
+                self.synced_opps_sbx[tenant] = opps
+                self.last_brief_sbx[tenant] = brief
+            else:
+                self.pipelines[tenant] = csv
+                self.synced_opps[tenant] = opps
+                self.last_brief[tenant] = brief
+                self.brief_history[tenant] = hist
         return {
-            "csv": self.pipelines.get(tenant, ""),
-            "synced_opps": self.synced_opps.get(tenant, []),
-            "last_brief": self.last_brief.get(tenant, {}),
+            "csv": csv,
+            "synced_opps": opps,
+            "last_brief": brief,
         }
 
     def add_lead(self, tenant: str, name: str, email: str, phone: str = "", notes: str = "", source: str = "intake") -> Dict[str, Any]:
@@ -5134,6 +5180,10 @@ refreshSessionState().then(() => {
             expiry = runtime.admin_sessions.get(token)
             if expiry and expiry > time.time():
                 return True
+            # Read-through: sessions survive restart via SQLite.
+            if dbmod.pop_expired_admin_session(runtime.db_path, token):
+                runtime.admin_sessions[token] = time.time() + 3600
+                return True
             return False
 
         def _user_role(self) -> str:
@@ -6478,7 +6528,7 @@ loadTenants();
                 if runtime.auth.get_user(email) is not None:
                     self._send_json(409, {"error": "email_already_registered", "message": "That email already has an account. Sign in instead."})
                     return
-                entry = runtime.override_codes.get(override_code)
+                entry = runtime.override_codes.get(override_code) or dbmod.peek_override_code(runtime.db_path, override_code)
                 bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == email
                 is_override = bool(override_code and runtime.config.override_code and ct_eq(override_code, runtime.config.override_code)) or bound_ok
                 if override_code and not is_override:
@@ -6623,7 +6673,7 @@ loadTenants();
                 if not code:
                     self._send_json(400, {"error": "invalid_request", "message": "override_code is required."})
                     return
-                entry = runtime.override_codes.get(code)
+                entry = runtime.override_codes.get(code) or dbmod.peek_override_code(runtime.db_path, code)
                 bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == tenant.lower()
                 is_override = bool(runtime.config.override_code and ct_eq(code, runtime.config.override_code)) or bound_ok
                 if not is_override:
@@ -6701,6 +6751,7 @@ loadTenants();
                 if is_admin_login:
                     admin_token = secrets.token_urlsafe(32)
                     runtime.admin_sessions[admin_token] = time.time() + 3600
+                    dbmod.save_admin_session(runtime.db_path, admin_token, runtime.admin_sessions[admin_token])
                     payload["is_admin"] = True
                     payload["admin_token"] = admin_token
                 if st.plan == "trial" and st.active:
@@ -6801,14 +6852,10 @@ loadTenants();
                     return
                 event_id = str(data.get("id") or "")
                 if event_id:
-                    seen = runtime.__dict__.setdefault("_seen_webhook_events", {})
-                    now_ts = time.time()
-                    for k in [k for k, t in seen.items() if now_ts - t > 86400]:
-                        del seen[k]
-                    if event_id in seen:
+                    first_time = dbmod.remember_webhook_event(runtime.db_path, event_id)
+                    if not first_time:
                         self._send_json(200, {"received": True, "duplicate": True})
                         return
-                    seen[event_id] = now_ts
                 event_type = data.get("type", "")
                 if event_type.startswith("v1."):
                     event_type = event_type[3:]
@@ -6834,7 +6881,9 @@ loadTenants();
                     or event_obj.get("client_reference_id")
                     or ""
                 ).strip().lower()
-                bound = runtime.stripe_customer_tenants.get(customer_id, "") if customer_id else ""
+                bound = (runtime.stripe_customer_tenants.get(customer_id, "") or (dbmod.load_billing_customer(runtime.db_path, customer_id) if customer_id else ""))
+                if customer_id and bound:
+                    runtime.stripe_customer_tenants[customer_id] = bound
                 grant = event_type in (
                     "invoice.paid",
                     "customer.subscription.active",
@@ -6854,6 +6903,7 @@ loadTenants();
                 if customer_id and target_tenant and trusted:
                     if runtime.stripe_customer_tenants.get(customer_id, "") != target_tenant:
                         runtime.stripe_customer_tenants[customer_id] = target_tenant
+                        dbmod.save_billing_customer(runtime.db_path, customer_id, target_tenant)
                 if not target_tenant:
                     self._send_json(400, {"error": "tenant_unresolved", "message": "Billing event did not identify a tenant."})
                     return
@@ -6891,6 +6941,7 @@ loadTenants();
                 if email_ok and pass_ok:
                     admin_token = secrets.token_urlsafe(32)
                     runtime.admin_sessions[admin_token] = time.time() + 3600
+                    dbmod.save_admin_session(runtime.db_path, admin_token, runtime.admin_sessions[admin_token])
                     self._send_json(200, {"authenticated": True, "token": admin_token, "expires_in": 3600})
                 else:
                     self._send_json(401, {"error": "invalid_admin_credentials", "message": "Invalid admin credentials."})
@@ -7008,6 +7059,7 @@ loadTenants();
                 if reason == "owner_override" and data.get("mint_override", True):
                     code = "HNDL-" + secrets.token_urlsafe(8).upper()[:12]
                     runtime.override_codes[code] = {"email": tid.lower(), "expires_at": time.time() + 86400}
+                    dbmod.save_override_code(runtime.db_path, code, tid.lower(), time.time() + 86400)
                     resp["override_code"] = code
                 runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}:{('days=' + str(data.get('grant_days'))) if data.get('grant_days') else 'open'}")
                 runtime.queue._log(tid, "entitlement", f"ADMIN_ENTITLEMENT_SET:{reason}")
@@ -9173,18 +9225,37 @@ def harden_data_dir() -> None:
         pass
 
 
+def require_writable_data_dir() -> None:
+    """Refuse to boot when HANDL_DATA_DIR / the data dir is not writable (volume mis-mount)."""
+    d = data_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise SystemExit(f"Refusing to start: data dir {d} is not usable: {exc}")
+    probe = d / ".handl-write-probe"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+    except OSError as exc:
+        raise SystemExit(
+            f"Refusing to start: data dir {d} is not writable ({exc}). "
+            "Mount a Railway volume at this path and set HANDL_DATA_DIR to it."
+        )
+
+
 def run_server(host: str = "", port: int = 0) -> None:
     bind_host = host or os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
     bind_port = port or int(os.environ.get("PORT", "8080"))
     config = HandlConfig.from_env()
     config.validate()
-    data_dir().mkdir(parents=True, exist_ok=True)
+    require_writable_data_dir()
     harden_data_dir()
     runtime = HandlRuntime(config=config)
     schedule_daily_backup()
     # Startup + periodic retention sweep: deletes expired media/PII and audits.
     schedule_media_purge(runtime.media_intake)
-    server = HTTPServer((bind_host, bind_port), create_handler(runtime))
+    server = ThreadingHTTPServer((bind_host, bind_port), create_handler(runtime))
+    server.daemon_threads = True
     print(f"Handl headless backend listening on http://{bind_host}:{bind_port}")
     server.serve_forever()
 

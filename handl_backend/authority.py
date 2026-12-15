@@ -22,6 +22,8 @@ Design (Step 1, send authority OFF):
 
 from __future__ import annotations
 
+import db as dbmod
+
 import hashlib
 import json
 import sqlite3
@@ -161,10 +163,9 @@ class AuthorityStore:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._init_schema()
+        dbmod.ensure_schema(str(self.db_path))
         # Boot-time hygiene: reconcile any 'handoff' rows left by a crash after provider
         # success but before the audit flip. Conservative: only mark handed_off when a
         # matching SENT queue row exists for the same item.

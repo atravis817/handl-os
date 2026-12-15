@@ -5,6 +5,7 @@ Steps land in the ApprovalQueue as follow-up_touch-style items via the queue;
 this module owns scheduling and cancellation only.
 """
 
+import db as dbmod
 import json
 import sqlite3
 import uuid
@@ -86,9 +87,7 @@ class SequenceEngine:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS sequences (
                 id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, stop_on_reply INTEGER DEFAULT 1,
@@ -109,6 +108,7 @@ class SequenceEngine:
                 detail TEXT DEFAULT '', created_at TEXT)"""
         )
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
 
     # ---- sequences ----
 

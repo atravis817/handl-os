@@ -16,6 +16,8 @@ explicit human one-push of one approved email.
 
 from __future__ import annotations
 
+import db as dbmod
+
 import base64
 import hashlib
 import json
@@ -565,9 +567,7 @@ class ProposalFollowupStore:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._audit = audit
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS proposal_followups (
                 id TEXT PRIMARY KEY,
@@ -605,6 +605,7 @@ class ProposalFollowupStore:
             )"""
         )
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
 
     # ---- audit ----
     def _log(self, tenant_id: str, item_id: str, action: str) -> None:

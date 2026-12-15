@@ -1,5 +1,6 @@
 """Password, session, and email-verification storage (stdlib only)."""
 
+import db as dbmod
 import hashlib
 import hmac
 import os
@@ -63,9 +64,7 @@ class AuthStore:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS users (email TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL)"
         )
@@ -81,6 +80,7 @@ class AuthStore:
         if not self._has_col("users", "role"):
             self._conn.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'owner'")
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
 
     def _has_col(self, table: str, col: str) -> bool:
         rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()

@@ -5,6 +5,7 @@ opportunity. Steps toggle to done; progress surfaces as "Delivery: n/m complete"
 on the deal card and Mission. Sandbox rows never mix with live.
 """
 
+import db as dbmod
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -40,9 +41,7 @@ class DeliveryChecklist:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS delivery_checklists (
                 id TEXT PRIMARY KEY, tenant_id TEXT, opportunity_id TEXT,
@@ -58,6 +57,7 @@ class DeliveryChecklist:
             )"""
         )
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
 
     def create_for_won(
         self,

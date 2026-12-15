@@ -6,6 +6,8 @@ overrides facts. Facts come from deal data + intake.
 
 from __future__ import annotations
 
+import db as dbmod
+
 import json
 import re
 import sqlite3
@@ -42,10 +44,9 @@ class StyleProfileStore:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._init_schema()
+        dbmod.ensure_schema(str(self.db_path))
 
     def _init_schema(self) -> None:
         self._conn.execute(

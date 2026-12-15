@@ -11,6 +11,7 @@ access.  Every rule below is deterministic so the same CSV + filters produce
 the same report.
 """
 
+import db as dbmod
 import csv
 import io
 import json
@@ -1426,14 +1427,13 @@ class StalePipelineStore:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS stale_pipeline_presets (
                 id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, filters TEXT, created_at TEXT)"""
         )
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
 
     def list_presets(self, tenant_id: str) -> List[Dict[str, Any]]:
         tid = (tenant_id or "").strip().lower()

@@ -1,5 +1,6 @@
 """Human-in-the-loop approval queue with SQLite persistence and compliance guardrails."""
 
+import db as dbmod
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
@@ -54,9 +55,7 @@ class ApprovalQueue:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS queue (id TEXT PRIMARY KEY, tenant_id TEXT, opportunity_id TEXT, task_type TEXT, draft_text TEXT, status TEXT, created_at TEXT)"
         )
@@ -76,6 +75,7 @@ class ApprovalQueue:
             "ALTER TABLE queue ADD COLUMN touch INTEGER DEFAULT 1"
         ) if not self._has_column("queue", "touch") else None
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
         self._items: Dict[str, QueueItem] = {}
         self.audit_log: List[Dict[str, str]] = []
         self._load()
@@ -128,6 +128,8 @@ class ApprovalQueue:
 
     def list_items(self, tenant_id: str, mode: str = "live") -> List[Dict[str, str]]:
         """mode=live excludes sandbox rows; mode=sandbox returns only them; mode=all returns both."""
+        self._reload_items()
+
         def _keep(i: "QueueItem") -> bool:
             if i.tenant_id != tenant_id:
                 return False
@@ -152,6 +154,23 @@ class ApprovalQueue:
             for i in self._items.values()
             if _keep(i)
         ]
+
+    def _reload_items(self) -> None:
+        """Read-through: replace the item cache from SQLite so it cannot go stale."""
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(queue)")]
+        email_sel = "to_email" if "to_email" in cols else "''"
+        sbx_sel = "sandbox" if "sandbox" in cols else "0"
+        owner_sel = "owner_email" if "owner_email" in cols else "''"
+        fresh: Dict[str, QueueItem] = {}
+        for row in self._conn.execute(
+            f"SELECT id, tenant_id, opportunity_id, task_type, draft_text, status, created_at, {email_sel}, {sbx_sel}, {owner_sel} FROM queue"
+        ):
+            item = QueueItem(
+                row[0], row[1], row[2], row[3], row[4], row[5], row[6],
+                row[7] or "", bool(row[8]) if row[8] is not None else False, row[9] or "",
+            )
+            fresh[item.id] = item
+        self._items = fresh
 
     def list_audit(self, tenant_id: str, limit: int = 100) -> List[Dict[str, str]]:
         return [

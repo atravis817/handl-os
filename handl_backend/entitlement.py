@@ -1,5 +1,6 @@
 """Subscription entitlement, trial clock, free-for-few, feature flags, and backend kill switch."""
 
+import db as dbmod
 import hmac
 import json
 import os
@@ -125,14 +126,13 @@ class EntitlementKillSwitch:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(self.db_path)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS tenants (tenant_id TEXT PRIMARY KEY, active INTEGER, plan TEXT, reason TEXT, created_at REAL DEFAULT 0, expires_at REAL, role TEXT DEFAULT 'owner')"
         )
         self._ensure_cols()
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
         self._tenants: Dict[str, SubscriptionStatus] = {}
         for row in self._conn.execute(
             "SELECT tenant_id, active, plan, reason, created_at, expires_at, role, trial_expires_at, seats, flags, sso_required, two_factor_required FROM tenants"
@@ -289,6 +289,12 @@ class EntitlementKillSwitch:
     def check(self, tenant_id: str) -> SubscriptionStatus:
         tid = (tenant_id or "").strip().lower()
         status = self._tenants.get(tid) or self._tenants.get(tenant_id)
+        if not status:
+            # Read-through: never trust the cache alone (another writer / restart).
+            row = self._row(tid)
+            if row:
+                status = self._cache_from_row(row)
+                self._tenants[tid] = status
         if not status:
             return SubscriptionStatus(tenant_id, False, "none", "subscription_not_found")
         now = time.time()

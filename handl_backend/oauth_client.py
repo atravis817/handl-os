@@ -6,11 +6,14 @@ import json
 import os
 import secrets
 import sqlite3
+
+import db as dbmod
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from auth_store import data_dir
@@ -90,8 +93,8 @@ class OAuthStore:
 
     def __init__(self, db_path: str = "") -> None:
         path = db_path or str(data_dir() / "handl.db")
-        self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(path)
+        self.db_path = Path(path)
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS oauth_tokens (
                 provider TEXT, tenant_id TEXT, access_token TEXT, refresh_token TEXT,
@@ -103,6 +106,7 @@ class OAuthStore:
                 provider TEXT PRIMARY KEY, client_id TEXT, client_secret TEXT)"""
         )
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
         self._pending: Dict[str, Dict[str, str]] = {}
 
     def set_app_credentials(self, provider: str, client_id: str, client_secret: str = "") -> None:
@@ -133,9 +137,19 @@ class OAuthStore:
 
     def save_pending(self, state: str, payload: Dict[str, str]) -> None:
         self._pending[state] = payload
+        try:
+            dbmod.save_oauth_pending(str(self.db_path), state, payload)
+        except Exception:
+            pass
 
     def pop_pending(self, state: str) -> Optional[Dict[str, str]]:
-        return self._pending.pop(state, None)
+        got = self._pending.pop(state, None)
+        if got is not None:
+            return got
+        try:
+            return dbmod.pop_oauth_pending(str(self.db_path), state)
+        except Exception:
+            return None
 
     def upsert_token(self, tok: OAuthToken) -> None:
         self._conn.execute(

@@ -11,6 +11,8 @@ queue row, and streams stay put and remain reachable.
 
 from __future__ import annotations
 
+import db as dbmod
+
 import json
 import sqlite3
 import time
@@ -251,9 +253,8 @@ class DigestVetoStore:
     def __init__(self, db_path: str = "") -> None:
         self.db_path = Path(db_path) if db_path else data_dir() / "handl.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn = dbmod.connection(self.db_path)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -274,6 +275,7 @@ class DigestVetoStore:
             "CREATE INDEX IF NOT EXISTS idx_digest_vetoes_tenant ON digest_vetoes(tenant_id, item_id)"
         )
         self._conn.commit()
+        dbmod.ensure_schema(str(self.db_path))
 
     def veto(
         self,

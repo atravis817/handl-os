@@ -7313,5 +7313,138 @@ class TestPhase2CspDelegatedHandlers(HttpTestBase):
         self.assertIn("OWNER_ACTIONS", block)
 
 
+class TestRestartPersistence(TempDirMixin, unittest.TestCase):
+    """Durable RAM-state: pipelines, stale reports, and Stripe mapping survive restart."""
+
+    def _runtime(self, name: str):
+        from server import HandlConfig, HandlRuntime
+        cfg = HandlConfig(
+            admin_token=ADMIN_TOKEN,
+            admin_password="admin-pass-123456",
+            session_secret=SESSION_SECRET,
+            stripe_webhook_secret=STRIPE_SECRET,
+        )
+        return HandlRuntime(config=cfg, db_path=os.path.join(self._tmp, name))
+
+    def test_pipelines_stale_and_billing_survive_restart(self):
+        rt1 = self._runtime("restart.db")
+        tenant = "restart-tenant@handl.test"
+        rt1.store_pipeline(
+            tenant,
+            "Opportunity ID,Name,Stage\nOPP-1,Acme,Stage 2",
+            [{"opportunity_id": "OPP-1", "name": "Acme", "stage": "Stage 2"}],
+            {"total_opportunities": 1, "do_first_count": 1},
+        )
+        stale_csv = "Opportunity ID,Opportunity Name,Stage,Days in Stage,Last Activity,Owner,Track C,Open Cases\nOPP-1,Acme Solar,Stage 4,18,2026-11-01,rep1,,0"
+        rt1.stale_csvs[tenant] = stale_csv
+        rt1.stale_reports[tenant] = {"rows": [{"opportunity_id": "OPP-1", "name": "Acme Solar"}], "total": 1}
+        import db as dbmod
+        dbmod.save_stale_payload(rt1.db_path, tenant, "report", json.dumps(rt1.stale_reports[tenant]))
+        dbmod.save_stale_payload(rt1.db_path, tenant, "csv", stale_csv)
+        dbmod.save_billing_customer(rt1.db_path, "cus_restart_1", tenant)
+
+        # New runtime over the same DB = process restart.
+        rt2 = self._runtime("restart.db")
+        state = rt2.pipeline_state(tenant)
+        self.assertIn("OPP-1", state.get("csv", ""))
+        self.assertEqual(len(state.get("synced_opps") or []), 1)
+        self.assertIn("OPP-1", dbmod.load_stale_payload(rt2.db_path, tenant, "csv"))
+        self.assertIn("Acme Solar", dbmod.load_stale_payload(rt2.db_path, tenant, "report"))
+        # stale_answer must read the persisted CSV back (cache empty after restart).
+        self.assertFalse(rt2.stale_csvs.get(tenant))
+        answer = rt2.stale_answer(tenant)
+        self.assertIn("Stale pipeline", answer)
+        self.assertEqual(rt2.stale_csvs.get(tenant), stale_csv)
+        self.assertEqual(dbmod.load_billing_customer(rt2.db_path, "cus_restart_1"), tenant)
+
+    def test_admin_sessions_and_override_codes_survive_restart(self):
+        import db as dbmod
+        rt1 = self._runtime("restart-admin.db")
+        dbmod.save_admin_session(rt1.db_path, "adm-token-1", time.time() + 3600)
+        dbmod.save_override_code(rt1.db_path, "CODE-77", "newbie@handl.test", time.time() + 3600)
+        rt2 = self._runtime("restart-admin.db")
+        self.assertTrue(dbmod.pop_expired_admin_session(rt2.db_path, "adm-token-1"))
+        entry = dbmod.pop_override_code(rt2.db_path, "CODE-77")
+        self.assertEqual((entry or {}).get("email"), "newbie@handl.test")
+
+
+class TestConcurrencySmoke(TempDirMixin, unittest.TestCase):
+    """20 concurrent logins + /health: health p95 < 1s, no sqlite errors."""
+
+    def test_twenty_concurrent_requests_health_fast(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from server import HandlConfig, HandlRuntime, create_handler
+
+        cfg = HandlConfig(
+            admin_token=ADMIN_TOKEN,
+            admin_password="admin-pass-123456",
+            session_secret=SESSION_SECRET,
+            dev_mode=True,
+        )
+        rt = HandlRuntime(config=cfg, db_path=os.path.join(self._tmp, "conc.db"))
+        # Seed a user so logins exercise the auth store.
+        rt.auth.create_user("conc-user@handl.test", "conc-password-123")
+        rt.kill_switch.set_status("conc-user@handl.test", True, "pro", "active")
+        class _Srv(ThreadingHTTPServer):
+            request_queue_size = 128
+            daemon_threads = True
+        srv = _Srv(("127.0.0.1", 0), create_handler(rt))
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        health_latencies = []
+        errors = []
+        lock = threading.Lock()
+
+        def hit(path, payload=None):
+            data = json.dumps(payload).encode() if payload is not None else None
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=data,
+                headers={"Content-Type": "application/json"} if data else {},
+                method="POST" if data is not None else "GET",
+            )
+            start = time.time()
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    resp.read()
+                    code = resp.status
+            except urllib.error.HTTPError as e:
+                code = e.code
+            except Exception as e:
+                with lock:
+                    errors.append(repr(e))
+                return
+            elapsed = time.time() - start
+            with lock:
+                if path == "/health":
+                    health_latencies.append(elapsed)
+                if code >= 500:
+                    errors.append(f"{path} -> {code}")
+
+        workers = []
+        for i in range(10):
+            workers.append(threading.Thread(target=hit, args=("/health",)))
+            workers.append(threading.Thread(
+                target=hit,
+                args=("/auth/login", {"email": "conc-user@handl.test", "password": "conc-password-123"}),
+            ))
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join(timeout=30)
+        srv.shutdown()
+        srv.server_close()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(health_latencies), 10)
+        health_latencies.sort()
+        p95 = health_latencies[max(0, int(len(health_latencies) * 0.95) - 1)]
+        self.assertLess(p95, 1.0, f"/health p95 too slow: {p95:.3f}s")
+
+
+
 if __name__ == "__main__":
     unittest.main()
