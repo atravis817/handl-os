@@ -107,15 +107,22 @@ class OrgStore:
         return org_id
 
     def org_for_user(self, email: str) -> str:
-        """First org membership for this user (lowest joined_at, then org_id). '' when none."""
+        """Primary org for this user: prefers a multi-member (team) org over a personal one."""
         email = (email or "").strip().lower()
         if not email:
             return ""
-        row = self._conn.execute(
-            "SELECT org_id FROM org_members WHERE user_email=? ORDER BY joined_at ASC, org_id ASC LIMIT 1",
+        rows = self._conn.execute(
+            "SELECT org_id FROM org_members WHERE user_email=? ORDER BY joined_at ASC, org_id ASC",
             (email,),
-        ).fetchone()
-        return (row[0] if row else "") or ""
+        ).fetchall()
+        orgs = [r[0] for r in rows if r and r[0]]
+        if not orgs:
+            return ""
+        # Team workspace wins: an org with other members is the active workspace.
+        for org_id in orgs:
+            if self.seat_count(org_id) > 1:
+                return org_id
+        return orgs[0]
 
     def orgs_for_user(self, email: str) -> List[str]:
         email = (email or "").strip().lower()
@@ -125,8 +132,12 @@ class OrgStore:
         ).fetchall()
         return [r[0] for r in rows]
 
-    def resolve_tenant(self, key: str) -> str:
-        """Map an email-like tenant key to its org_id; pass org_ids through unchanged."""
+    def resolve_tenant(self, key: str, ensure: bool = False) -> str:
+        """Map an email-like tenant key to its org_id; pass org_ids through unchanged.
+
+        With ensure=True, create the personal org and promote any leftover
+        email-keyed tenant rows so admin APIs that still pass emails work.
+        """
         tid = (key or "").strip().lower()
         if not tid:
             return ""
@@ -135,11 +146,37 @@ class OrgStore:
         org = self.org_for_user(tid)
         if org:
             return org
-        # Entitlement rows may exist for an email that never signed up yet.
-        row = self._conn.execute(
-            "SELECT org_id FROM org_members WHERE user_email=? LIMIT 1", (tid,)
-        ).fetchone()
-        return (row[0] if row else tid)
+        if ensure:
+            org = self.ensure_personal_org(tid)
+            self.promote_email_tenant(tid, org)
+            return org
+        return tid
+
+    def promote_email_tenant(self, email: str, org_id: str = "") -> int:
+        """Rewrite leftover tenant_id=email rows to org_id. Returns rows rewritten."""
+        email = (email or "").strip().lower()
+        if not looks_like_email(email):
+            return 0
+        org_id = (org_id or "").strip() or self.ensure_personal_org(email)
+        if not org_id:
+            return 0
+        rewritten = 0
+        tables = []
+        for row in self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall():
+            table = row[0]
+            cols = [c[1] for c in self._conn.execute(f"PRAGMA table_info({table})").fetchall()]
+            if "tenant_id" in cols:
+                tables.append(table)
+        for table in tables:
+            cur = self._conn.execute(
+                f"UPDATE {table} SET tenant_id = ? WHERE lower(trim(tenant_id)) = ?",
+                (org_id, email),
+            )
+            rewritten += int(cur.rowcount or 0)
+        self._conn.commit()
+        return rewritten
 
     def email_for_org(self, org_id: str) -> str:
         """Primary owner email for an org (display / checkout identity)."""

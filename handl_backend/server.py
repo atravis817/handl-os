@@ -67,6 +67,7 @@ from oauth_client import (
     new_pkce,
 )
 from model_adapter import DefaultTemplateAdapter
+from orgs import OrgStore, looks_like_email, personal_org_id
 from sequences import SequenceEngine
 from stale_pipeline import (
     DEFAULT_STALE_DAYS,
@@ -303,6 +304,8 @@ class HandlRuntime:
         self.kill_switch = EntitlementKillSwitch(db_path=db_path)
         set_tenant_blocked_provider(self.kill_switch.tenant_blocked_domains)
         self.auth = AuthStore(db_path=db_path)
+        # Phase 4: multi-seat orgs — session resolves to (user_email, org_id, role).
+        self.orgs = OrgStore(db_path=db_path)
         # HSEC-01: the admin identity is config-only; remove any self-registered account squatting on it.
         _adm = (self.config.admin_email or "").strip().lower()
         if _adm and self.auth.get_user(_adm) is not None:
@@ -5126,11 +5129,38 @@ refreshSessionState().then(() => {
                 return "agent@handl"
             return runtime.kill_switch.tenant_for_api_key(token)
 
+        def _session_context(self) -> Dict[str, str]:
+            """Phase 4: session resolves to (user_email, org_id, role)."""
+            user = self._session_user()
+            if not user:
+                bearer = self._bearer_tenant()
+                role = runtime.kill_switch.get_role(bearer) if bearer else ""
+                return {"user_email": "", "org_id": bearer, "role": normalize_role(role) if role else ""}
+            org_id = runtime.orgs.org_for_user(user)
+            if not org_id:
+                org_id = runtime.orgs.ensure_personal_org(user)
+            role = runtime.orgs.member_role(org_id, user) or runtime.kill_switch.get_role(org_id) or "owner"
+            return {"user_email": user, "org_id": org_id, "role": normalize_role(role)}
+
         def _tenant(self) -> str:
+            """Data-plane tenant key: org_id for signed-in users, else bearer tenant."""
             user = self._session_user()
             if user:
-                return user
+                ctx = self._session_context()
+                return ctx.get("org_id") or user
             return self._bearer_tenant()
+
+        def _tenant_email(self) -> str:
+            """Human identity for checkout links / display."""
+            ctx = self._session_context()
+            if ctx.get("user_email"):
+                return ctx["user_email"]
+            org = ctx.get("org_id") or ""
+            return runtime.orgs.email_for_org(org) if org else ""
+
+        def _admin_tenant(self, raw: str) -> str:
+            """Admin APIs may pass email or org_id; normalize to the org tenant key."""
+            return runtime.orgs.resolve_tenant(raw, ensure=True)
 
         def _intake_url_credentials(self) -> str:
             """Non-empty query key name when credentials appear in the URL, else ''."""
@@ -5149,7 +5179,7 @@ refreshSessionState().then(() => {
             site_token = (data.get("site_token") or "").strip()
             if site_token:
                 return runtime.kill_switch.tenant_for_site_token(site_token)
-            return self._session_user()
+            return self._tenant()
 
         def _set_session_cookie(self, session_id: str) -> str:
             cookie = f"handl_session={session_id}.{self._sign(session_id)}; HttpOnly; SameSite=Lax; Path=/"
@@ -5182,7 +5212,11 @@ refreshSessionState().then(() => {
             return False
 
         def _user_role(self) -> str:
-            """Role of the signed-in user (entitlement role, normalized)."""
+            """Role of the signed-in user in their org (owner|manager|rep|field-tech)."""
+            ctx = self._session_context()
+            role = ctx.get("role") or ""
+            if role:
+                return role
             return runtime.kill_switch.get_role(self._tenant())
 
         def _require_role(self, *allowed: str) -> bool:
@@ -5191,6 +5225,21 @@ refreshSessionState().then(() => {
             if not (tenant or "").strip():
                 self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
                 return False
+            ctx = self._session_context()
+            role = self._user_role()
+            if allowed:
+                min_rank = min(ROLE_RANK.get(a, 99) for a in allowed)
+                if ROLE_RANK.get(normalize_role(role), 0) >= min_rank:
+                    return True
+                # Org member: org role is authoritative (no kill_switch fallback).
+                if ctx.get("user_email"):
+                    self._send_json(403, {
+                        "error": "role_denied",
+                        "message": f"Role '{role}' cannot perform this action. Requires: {', '.join(allowed)}.",
+                        "role": role,
+                        "required_roles": list(allowed),
+                    })
+                    return False
             try:
                 runtime.kill_switch.require_role(tenant, *allowed)
             except PermissionError as exc:
@@ -5246,13 +5295,15 @@ refreshSessionState().then(() => {
             return False
 
         def _visible_deals(self, deals: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-            """Visibility groups: rep/field-tech see own; manager/owner see all."""
-            tenant = self._tenant()
-            return filter_visible(self._user_role(), tenant, deals or [], owner_key="owner_email")
+            """Org-scoped visibility: rep/field-tech see own (or unassigned); manager/owner see all."""
+            ctx = self._session_context()
+            user = ctx.get("user_email") or self._tenant()
+            return filter_visible(self._user_role(), user, deals or [], owner_key="owner_email")
 
         def _visible_queue(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-            tenant = self._tenant()
-            return filter_visible(self._user_role(), tenant, items or [], owner_key="owner_email")
+            ctx = self._session_context()
+            user = ctx.get("user_email") or self._tenant()
+            return filter_visible(self._user_role(), user, items or [], owner_key="owner_email")
 
         def _adoption_payload(self, tenant: str) -> Dict[str, Any]:
             signals = signals_from_runtime(runtime, tenant, tenant)
@@ -5669,7 +5720,9 @@ loadTenants();
                     return
                 tenants = runtime.kill_switch.list_all()
                 for t in tenants:
-                    t["has_login"] = runtime.auth.get_user(t.get("tenant_id", "")) is not None
+                    owner_email = runtime.orgs.email_for_org(t.get("tenant_id", ""))
+                    t["email"] = owner_email
+                    t["has_login"] = runtime.auth.get_user(owner_email or t.get("tenant_id", "")) is not None
                 self._send_json(200, {"tenants": tenants})
                 return
             if self.path == "/admin/pending_signups":
@@ -5690,16 +5743,59 @@ loadTenants();
                     status = (parse_qs(urlparse(self.path).query).get("status") or [""])[0]
                 self._send_json(200, {"tickets": runtime.queue.list_feedback_tickets(status)})
                 return
+            if self.path == "/org":
+                # Org info for the signed-in member: id, name, pack, members, role.
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                ctx = self._session_context()
+                org = runtime.orgs.get_org(tenant) or {"id": tenant, "name": "", "industry_pack": runtime.orgs.get_industry_pack(tenant), "member_count": 0}
+                st = runtime.kill_switch.check(tenant)
+                self._send_json(200, {
+                    "org_id": tenant,
+                    "org": org,
+                    "members": runtime.orgs.members(tenant),
+                    "role": ctx.get("role") or self._user_role(),
+                    "user_email": ctx.get("user_email", ""),
+                    "industry_pack": runtime.orgs.get_industry_pack(tenant),
+                    "seats": st.seats,
+                    "seat_limit": runtime.orgs.seat_limit(st.plan, st.seats),
+                    "plan_tier": st.plan_tier(),
+                    "invites": runtime.orgs.invites_for_org(tenant) if self._user_role() in ("owner", "manager") else [],
+                })
+                return
+            if self.path == "/org/pack":
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                self._send_json(200, {
+                    "org_id": tenant,
+                    "industry_pack": runtime.orgs.get_industry_pack(tenant),
+                })
+                return
+            if self.path == "/org/invites":
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                self._send_json(200, {"invites": runtime.orgs.invites_for_org(tenant)})
+                return
             if self.path == "/billing/status":
                 tenant = self._tenant()
                 snap = runtime.kill_switch.billing_snapshot(tenant)
                 st = runtime.kill_switch.check(tenant)
-                is_admin = bool(tenant) and ct_eq(tenant, runtime.config.admin_email.lower())
+                owner_email = self._tenant_email() or runtime.orgs.email_for_org(tenant or "")
+                is_admin = bool(owner_email) and ct_eq(owner_email, runtime.config.admin_email.lower())
                 # Hashed at rest: only a mask/fingerprint is shown — never the raw token.
                 masked = runtime.kill_switch.api_key_masked(tenant) if tenant else ""
                 site_masked = runtime.kill_switch.site_token_masked(tenant) if tenant else ""
                 self._send_json(200, {
                     "tenant_id": st.tenant_id,
+                    "email": owner_email,
+                    "org_id": tenant,
+                    "role": self._user_role(),
                     "active": st.active,
                     "plan": st.plan,
                     "reason": st.reason,
@@ -5709,7 +5805,7 @@ loadTenants();
                     "public_api_key_last4": masked[-4:] if masked else "",
                     "site_token_masked": site_masked,
                     "site_token_last4": site_masked[-4:] if site_masked else "",
-                    "checkout_url": checkout_url_for(tenant) if tenant else "",
+                    "checkout_url": checkout_url_for(owner_email or tenant) if tenant else "",
                     **snap,
                 })
                 return
@@ -6535,21 +6631,25 @@ loadTenants();
                     return
                 if bound_ok:
                     del runtime.override_codes[override_code]
-                pre_granted = runtime.kill_switch.check(email)
+                # Phase 4: personal org is the tenant key; promote any pre-granted email rows.
+                org_id = runtime.orgs.ensure_personal_org(email)
+                runtime.orgs.promote_email_tenant(email, org_id)
+                pre_granted = runtime.kill_switch.check(org_id)
                 already_pro = bool(pre_granted.active)
                 runtime.auth.create_user(email, password)
                 if is_override:
-                    runtime.kill_switch.set_status(email, True, "pro", "owner_override")
-                    runtime.queue._log(email, email, "USER_SIGNUP_OVERRIDE")
+                    runtime.kill_switch.set_status(org_id, True, "pro", "owner_override")
+                    runtime.queue._log(org_id, org_id, "USER_SIGNUP_OVERRIDE")
                     session_id = runtime.auth.create_session(email)
-                    self._send_json(200, {"authenticated": True, "email": email, "override": True, "active": True}, {"Set-Cookie": self._set_session_cookie(session_id)})
+                    self._send_json(200, {"authenticated": True, "email": email, "org_id": org_id, "override": True, "active": True}, {"Set-Cookie": self._set_session_cookie(session_id)})
                     return
                 session_id = runtime.auth.create_session(email)
                 if already_pro:
-                    runtime.queue._log(email, email, "USER_SIGNUP_PREGRANTED")
+                    runtime.queue._log(org_id, org_id, "USER_SIGNUP_PREGRANTED")
                     self._send_json(200, {
                         "authenticated": True,
                         "email": email,
+                        "org_id": org_id,
                         "override": False,
                         "active": True,
                         "verification_required": False,
@@ -6557,15 +6657,17 @@ loadTenants();
                     }, {"Set-Cookie": self._set_session_cookie(session_id)})
                     return
                 # Phase B2 trial starts only after email verification (HANDL_REQUIRE_EMAIL_VERIFY).
-                runtime.kill_switch.set_role(email, "owner")
+                runtime.kill_switch.set_role(org_id, "owner")
+                runtime.auth.set_user_role(email, "owner")
                 code6 = runtime.auth.issue_verify_code(email)
                 delivered = self._deliver_verify_code(email, code6)
-                runtime.queue._log(email, email, "USER_SIGNUP")
+                runtime.queue._log(org_id, org_id, "USER_SIGNUP")
                 if email_verify_required():
-                    runtime.kill_switch.set_status(email, False, "none", "pending_verification")
+                    runtime.kill_switch.set_status(org_id, False, "none", "pending_verification")
                     resp = {
                         "authenticated": True,
                         "email": email,
+                        "org_id": org_id,
                         "override": False,
                         "active": False,
                         "plan": "none",
@@ -6584,11 +6686,12 @@ loadTenants();
                     }
                 else:
                     # Local dev shortcut (HANDL_REQUIRE_EMAIL_VERIFY=0): trial immediately.
-                    trial_st = runtime.kill_switch.start_trial(email, TRIAL_DAYS)
-                    runtime.queue._log(email, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
+                    trial_st = runtime.kill_switch.start_trial(org_id, TRIAL_DAYS)
+                    runtime.queue._log(org_id, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
                     resp = {
                         "authenticated": True,
                         "email": email,
+                        "org_id": org_id,
                         "override": False,
                         "active": True,
                         "plan": "trial",
@@ -6627,19 +6730,21 @@ loadTenants();
                 if not runtime.auth.check_verify_code(email, code):
                     self._send_json(401, {"error": "invalid_verification_code", "message": "That code is not valid or has expired. You can skip the code and complete checkout instead."})
                     return
-                st = runtime.kill_switch.check(email)
-                runtime.queue._log(email, email, "USER_VERIFIED")
+                org_id = runtime.orgs.resolve_tenant(email, ensure=True)
+                st = runtime.kill_switch.check(org_id)
+                runtime.queue._log(org_id, org_id, "USER_VERIFIED")
                 trial_st = None
                 if email_verify_required() and not st.active:
                     # Trial starts only after the 6-digit code is verified.
-                    runtime.kill_switch.set_role(email, "owner")
-                    trial_st = runtime.kill_switch.start_trial(email, TRIAL_DAYS)
-                    runtime.queue._log(email, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
+                    runtime.kill_switch.set_role(org_id, "owner")
+                    trial_st = runtime.kill_switch.start_trial(org_id, TRIAL_DAYS)
+                    runtime.queue._log(org_id, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
                 elif st.reason in ("pending_verification", "subscription_not_found"):
-                    runtime.kill_switch.set_status(email, False, "pro", "pending_payment")
+                    runtime.kill_switch.set_status(org_id, False, "pro", "pending_payment")
                 resp = {
                     "verified": True,
                     "email": email,
+                    "org_id": org_id,
                     "checkout_url": checkout_url_for(email),
                     "message": (
                         f"Email verified. Your {TRIAL_DAYS}-day Handl Pro preview has started."
@@ -6673,7 +6778,8 @@ loadTenants();
                     self._send_json(400, {"error": "invalid_request", "message": "override_code is required."})
                     return
                 entry = runtime.override_codes.get(code) or dbmod.peek_override_code(runtime.db_path, code)
-                bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == tenant.lower()
+                user_email = self._session_context().get("user_email") or tenant
+                bound_ok = bool(entry) and entry.get("expires_at", 0) > time.time() and entry.get("email") == user_email.lower()
                 is_override = bool(runtime.config.override_code and ct_eq(code, runtime.config.override_code)) or bound_ok
                 if not is_override:
                     self._send_json(403, {"error": "invalid_override_code", "message": "That override code is not valid."})
@@ -6733,17 +6839,20 @@ loadTenants();
                 runtime.auth.clear_login_failures(email)
                 if is_admin_login:
                     runtime.kill_switch.set_status(email, True, plan="pro", reason="admin")
-                st = runtime.kill_switch.check(email)
-                runtime.queue._log(email, email, "USER_LOGIN")
+                login_org = runtime.orgs.resolve_tenant(email, ensure=True)
+                st = runtime.kill_switch.check(login_org if login_org else email)
+                runtime.queue._log(login_org or email, login_org or email, "USER_LOGIN")
                 session_id = runtime.auth.rotate_session(email)
+                login_role = runtime.orgs.member_role(login_org, email) if login_org else ""
                 payload = {
                     "authenticated": True,
                     "email": email,
+                    "org_id": login_org or email,
                     "active": bool(st.active),
                     "reason": st.reason,
                     "plan": st.plan,
                     "plan_tier": st.plan_tier(),
-                    "role": st.effective_role,
+                    "role": login_role or st.effective_role,
                     "trial_expires_at": st.trial_expires_at,
                     "trial_days_left": st.trial_days_left(),
                 }
@@ -6957,6 +7066,7 @@ loadTenants();
                     tid = (raw or "").strip().lower()
                     if not tid:
                         continue
+                    tid = self._admin_tenant(tid)
                     purge_tenant_everywhere(runtime, tid)
                     deleted.append(tid)
                     runtime.queue._log("admin", tid, "TENANT_DELETED")
@@ -6972,6 +7082,7 @@ loadTenants();
                 if not tid:
                     self._send_json(400, {"error": "invalid_request", "message": "tenant_id is required."})
                     return
+                tid = self._admin_tenant(tid)
                 reason = data.get("reason", "updated")
                 plan = (data.get("plan") or "pro").strip()
                 resp: Dict[str, Any] = {}
@@ -7053,12 +7164,20 @@ loadTenants();
                     runtime.kill_switch.set_flags(tid, data.get("flags"))
                 if data.get("role"):
                     runtime.kill_switch.set_role(tid, data.get("role"))
+                    target_member = (data.get("tenant_id") or "").strip().lower()
+                    if not looks_like_email(target_member):
+                        target_member = runtime.orgs.email_for_org(tid)
+                    try:
+                        runtime.orgs.set_member_role(tid, target_member, data.get("role"))
+                    except Exception:
+                        pass
                     resp["role"] = runtime.kill_switch.get_role(tid)
                 # Tenant API key is issued (shown once) on first /billing/api_key fetch.
                 if reason == "owner_override" and data.get("mint_override", True):
                     code = "HNDL-" + secrets.token_urlsafe(8).upper()[:12]
-                    runtime.override_codes[code] = {"email": tid.lower(), "expires_at": time.time() + 86400}
-                    dbmod.save_override_code(runtime.db_path, code, tid.lower(), time.time() + 86400)
+                    bind_email = (data.get("tenant_id") or "").strip().lower() if looks_like_email(data.get("tenant_id") or "") else (runtime.orgs.email_for_org(tid) or tid)
+                    runtime.override_codes[code] = {"email": bind_email, "expires_at": time.time() + 86400}
+                    dbmod.save_override_code(runtime.db_path, code, bind_email, time.time() + 86400)
                     resp["override_code"] = code
                 runtime.queue._log("admin", tid, f"ENTITLEMENT_SET:{reason}:{('days=' + str(data.get('grant_days'))) if data.get('grant_days') else 'open'}")
                 runtime.queue._log(tid, "entitlement", f"ADMIN_ENTITLEMENT_SET:{reason}")
@@ -7074,6 +7193,7 @@ loadTenants();
                 if not tid:
                     self._send_json(400, {"error": "tenant_required"})
                     return
+                tid = self._admin_tenant(tid)
                 enabled = bool(data.get("sandbox"))
                 runtime.kill_switch.set_sandbox(tid, enabled)
                 runtime.queue._log(tid, "sandbox", "ADMIN_SANDBOX_ON" if enabled else "ADMIN_SANDBOX_OFF")
@@ -8862,6 +8982,85 @@ loadTenants();
                 })
                 return
 
+            if self.path == "/org/pack":
+                # Owner-gated industry pack setting (audited).
+                if not self._require_role("owner"):
+                    return
+                data = self._read_json()
+                pack = (data.get("pack") or data.get("industry_pack") or "").strip()
+                try:
+                    out = runtime.orgs.set_industry_pack(tenant, pack, actor=self._session_context().get("user_email", ""))
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                runtime.queue._log(tenant, "org", f"ORG_PACK_SET:{out['industry_pack']}")
+                self._send_json(200, out)
+                return
+
+            if self.path == "/org/invites":
+                # Owner/manager invites by email (verification-code style token).
+                if not self._require_role("owner", "manager"):
+                    return
+                data = self._read_json()
+                email = (data.get("email") or "").strip().lower()
+                role = (data.get("role") or "rep").strip()
+                st = runtime.kill_switch.check(tenant)
+                try:
+                    invite = runtime.orgs.create_invite(
+                        tenant, email, role=role,
+                        invited_by=self._session_context().get("user_email", ""),
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc), "message": str(exc)})
+                    return
+                if not runtime.orgs.has_open_seat(tenant, st.plan, st.seats):
+                    self._send_json(409, {
+                        "error": "seat_limit_reached",
+                        "message": "No open seats left on this plan. Upgrade or remove a member first.",
+                        "seat_limit": runtime.orgs.seat_limit(st.plan, st.seats),
+                    })
+                    return
+                runtime.queue._log(tenant, "org", f"ORG_INVITE:{email}:{role}")
+                delivered = self._deliver_verify_code(email, f"join:{invite['token']}")
+                self._send_json(200, {
+                    "invite": {
+                        "email": invite["email"],
+                        "role": invite["role"],
+                        "expires_at": invite["expires_at"],
+                        "org_id": invite["org_id"],
+                    },
+                    "token": invite["token"],
+                    "join_link": f"/join?token={invite['token']}",
+                    "delivery": delivered,
+                })
+                return
+
+            if self.path == "/org/invites/accept":
+                # Invitee signs up/in first, then accepts with the one-shot token.
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in, then accept the invite."})
+                    return
+                data = self._read_json()
+                token = (data.get("token") or "").strip()
+                if not token:
+                    self._send_json(400, {"error": "token_required"})
+                    return
+                ctx = self._session_context()
+                user_email = ctx.get("user_email", "")
+                st = runtime.kill_switch.check(tenant)
+                try:
+                    result = runtime.orgs.accept_invite(token, user_email, plan=st.plan, seats=st.seats)
+                except PermissionError as exc:
+                    code = "invite_email_mismatch" if "mismatch" in str(exc) else "seat_limit_reached"
+                    self._send_json(403, {"error": code, "message": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc), "message": str(exc)})
+                    return
+                runtime.queue._log(result["org_id"], "org", f"ORG_INVITE_ACCEPTED:{user_email}")
+                self._send_json(200, result)
+                return
+
             if self.path == "/account/role":
                 # Owner can set the workspace role: owner|manager|rep|field-tech.
                 if not self._require_role("owner"):
@@ -8874,37 +9073,23 @@ loadTenants();
                         "message": f"role must be one of: {', '.join(VALID_ROLES)}",
                     })
                     return
+                ctx = self._session_context()
+                target_email = (data.get("email") or ctx.get("user_email") or "").strip().lower()
                 # Self-lockout guard: last owner cannot demote themselves.
-                if role != "owner":
-                    current_role = runtime.kill_switch.get_role(tenant)
-                    if current_role == "owner":
-                        owner_count = 0
-                        try:
-                            import db as _dbmod
-                            with _dbmod.read(runtime.db_path) as _c:
-                                rows = _c.execute("SELECT user_email FROM org_members WHERE role='owner'").fetchall()
-                                owner_count = len(rows)
-                        except Exception:
-                            owner_count = 0
-                        # Block only when this user is the sole owner in org_members.
-                        if owner_count == 1:
-                            sole = False
-                            try:
-                                with _dbmod.read(runtime.db_path) as _c:
-                                    row = _c.execute(
-                                        "SELECT user_email FROM org_members WHERE role='owner' LIMIT 1"
-                                    ).fetchone()
-                                    sole = bool(row and row[0].strip().lower() == tenant.strip().lower())
-                            except Exception:
-                                sole = False
-                            if sole:
-                                self._send_json(409, {
-                                    "error": "last_owner_cannot_demote",
-                                    "message": "You are the last owner. Promote another member to owner before changing your role.",
-                                })
-                                return
-                saved = runtime.kill_switch.set_role(tenant, role)
-                runtime.auth.set_user_role(tenant, saved)
+                try:
+                    saved = runtime.orgs.set_member_role(tenant, target_email, role, actor=ctx.get("user_email", ""))
+                except PermissionError:
+                    self._send_json(409, {
+                        "error": "last_owner_cannot_demote",
+                        "message": "You are the last owner. Promote another member to owner before changing your role.",
+                    })
+                    return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                runtime.kill_switch.set_role(tenant, saved)
+                if target_email:
+                    runtime.auth.set_user_role(target_email, saved)
                 runtime.queue._log(tenant, "role", f"ROLE_SET:{saved}")
                 self._send_json(200, {"role": saved, "valid_roles": list(VALID_ROLES)})
                 return

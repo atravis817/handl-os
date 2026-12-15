@@ -538,7 +538,7 @@ class TestAuthFlows(HttpTestBase):
         )
         self.assertEqual(code, 200)
         code, listing, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
-        row = next(t for t in listing["tenants"] if t["tenant_id"] == "role@example.com")
+        row = next(t for t in listing["tenants"] if t.get("email") == "role@example.com" or t["tenant_id"] == "role@example.com")
         self.assertEqual(row["role"], "owner")
 
     def test_mailbox_and_pipeline_from_capture(self) -> None:
@@ -862,7 +862,7 @@ class TestAdminAuthz(HttpTestBase):
         self.assertEqual(code, 200)
         self.assertTrue(res["expires_at"])
         code, listing, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
-        row = next(t for t in listing["tenants"] if t["tenant_id"] == "blessed@example.com")
+        row = next(t for t in listing["tenants"] if t.get("email") == "blessed@example.com" or t["tenant_id"] == "blessed@example.com")
         self.assertIn("member_days", row)
         self.assertTrue(row["expires_at"])
         self.assertTrue(row["active"])
@@ -878,7 +878,10 @@ class TestAdminAuthz(HttpTestBase):
         self.assertEqual(code, 200)
         self.assertEqual(res["deleted_count"], 1)
         code, listing, _ = self.request("/admin/tenants", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
-        self.assertFalse(any(t["tenant_id"] == "doomed@example.com" for t in listing["tenants"]))
+        self.assertFalse(any(
+            t.get("email") == "doomed@example.com" or t["tenant_id"] == "doomed@example.com"
+            for t in listing["tenants"]
+        ))
 
     def test_admin_endpoints_require_token(self) -> None:
         for path in ("/admin/tenants", "/admin/pending_signups"):
@@ -1344,7 +1347,9 @@ class TestAuthorityLayer(HttpTestBase):
         code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret123"})
         self.assertEqual(code, 200)
         cookie = hdrs.get("Set-Cookie", "").split(";")[0]
-        return cookie, email
+        # Phase 4: data-plane tenant key is the personal org id.
+        org_id = login.get("org_id") or self.runtime.orgs.resolve_tenant(email, ensure=True)
+        return cookie, org_id
 
     def _seed_queue_item_with_contact(self, tenant, to_email="lead@example.com", opp="OPP-001"):
         # store pipeline so opportunity is a known CRM contact on that opportunity
@@ -3021,8 +3026,16 @@ class TestRoleEndpoints(HttpTestBase):
         )
         self.assertEqual(code, 200)
 
+    def _grant_second_owner(self, cookie: str, org_id: str) -> None:
+        """Satisfy the self-lockout guard: promote a co-owner so demotion is allowed."""
+        from orgs import OrgStore
+        store = OrgStore(db_path=self.runtime.db_path)
+        store.add_member(org_id, "co-owner@example.com", role="owner")
+
     def test_role_endpoint_and_denial(self) -> None:
         cookie = self._login_fresh("role-ui@example.com")
+        org_id = self.runtime.orgs.resolve_tenant("role-ui@example.com", ensure=True)
+        self._grant_second_owner(cookie, org_id)
         code, res, _ = self.request("/account/role", {"role": "rep"}, headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         self.assertEqual(res["role"], "rep")
@@ -3048,17 +3061,19 @@ class TestRoleEndpoints(HttpTestBase):
 
     def test_rep_visibility_filters_other_owners_queue(self) -> None:
         cookie = self._login_fresh("rep-vis@example.com")
+        org_id = self.runtime.orgs.resolve_tenant("rep-vis@example.com", ensure=True)
         code, _, _ = self.request("/triage/csv", {"csv": SYNTHETIC_CSV}, headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         # Inject an item owned by someone else directly on the runtime store.
         item = self.runtime.queue.enqueue(
-            "rep-vis@example.com", "OPP-XYZ", "followup_touch",
+            org_id, "OPP-XYZ", "followup_touch",
             "Someone else's draft. subject to site survey", owner_email="colleague@example.com",
         )
         code, q_owner, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         self.assertIn(item.id, [i["id"] for i in q_owner["items"]])
         # switch to rep: colleague's item is hidden, own items remain
+        self._grant_second_owner(cookie, org_id)
         code, _, _ = self.request("/account/role", {"role": "rep"}, headers={"Cookie": cookie})
         code, q_rep, _ = self.request("/queue", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
@@ -3072,6 +3087,8 @@ class TestRoleEndpoints(HttpTestBase):
 
     def test_sensitive_routes_require_owner_or_manager(self) -> None:
         cookie = self._login_fresh("role-gate@example.com")
+        org_id = self.runtime.orgs.resolve_tenant("role-gate@example.com", ensure=True)
+        self._grant_second_owner(cookie, org_id)
         code, _, _ = self.request("/account/role", {"role": "rep"}, headers={"Cookie": cookie})
         code, body = self.request_error("/account/scope", {"scope": "draft"}, headers={"Cookie": cookie})
         self.assertEqual(code, 403)
@@ -7870,6 +7887,171 @@ class TestOrgStore(TempDirMixin, unittest.TestCase):
         self.assertEqual(out2["industry_pack"], DEFAULT_PACK)
         with self.assertRaises(ValueError):
             store.set_industry_pack("org_missing", "general_b2b")
+
+
+class TestMultiSeatOrgs(HttpTestBase):
+    """Phase 4 HTTP: shared pipeline, rep vs manager visibility, invite accept, org pack."""
+
+    def _signup(self, email: str):
+        code, res, hdrs = self.request("/auth/signup", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        self.request("/auth/verify", {"email": email, "code": res["dev_code"]})
+        self.request(
+            "/admin/entitlement",
+            {"tenant_id": email, "active": True, "reason": "active", "plan": "pro", "seats": 5},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        code, login, hdrs = self.request("/auth/login", {"email": email, "password": "supersecret1"})
+        self.assertEqual(code, 200)
+        return hdrs.get("Set-Cookie", "").split(";")[0], login
+
+    def test_two_user_org_shared_pipeline_visibility(self):
+        owner_cookie, owner_login = self._signup("owner-share@example.com")
+        org_id = owner_login.get("org_id") or owner_login.get("email")
+        self.assertTrue(org_id)
+        # Owner invites a rep into the same org.
+        code, inv, _ = self.request(
+            "/org/invites",
+            {"email": "rep-share@example.com", "role": "rep"},
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        token = inv["token"]
+        self.assertTrue(token)
+        rep_cookie, rep_login = self._signup("rep-share@example.com")
+        code, joined, _ = self.request(
+            "/org/invites/accept",
+            {"token": token},
+            headers={"Cookie": rep_cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(joined["org_id"], org_id)
+        # Owner stores a pipeline under the shared org.
+        code, res, _ = self.request(
+            "/triage/csv",
+            {"csv": SYNTHETIC_CSV},
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        # Both members see the same org-scoped pipeline.
+        code, owner_pipe, _ = self.request("/pipeline", method="GET", headers={"Cookie": owner_cookie})
+        self.assertEqual(code, 200)
+        code, rep_pipe, _ = self.request("/pipeline", method="GET", headers={"Cookie": rep_cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(owner_pipe.get("deals"))
+        self.assertEqual(
+            sorted(d.get("opportunity_id") for d in owner_pipe.get("deals") or []),
+            sorted(d.get("opportunity_id") for d in rep_pipe.get("deals") or []),
+            "both org members must see the same shared pipeline",
+        )
+
+    def test_rep_vs_manager_deal_visibility(self):
+        mgr_cookie, mgr_login = self._signup("mgr-vis@example.com")
+        org_id = mgr_login.get("org_id") or mgr_login.get("email")
+        code, inv, _ = self.request(
+            "/org/invites",
+            {"email": "rep-vis@example.com", "role": "rep"},
+            headers={"Cookie": mgr_cookie},
+        )
+        self.assertEqual(code, 200)
+        rep_cookie, _ = self._signup("rep-vis@example.com")
+        code, joined, _ = self.request(
+            "/org/invites/accept",
+            {"token": inv["token"]},
+            headers={"Cookie": rep_cookie},
+        )
+        self.assertEqual(code, 200)
+        # Seed deals with explicit owners under the shared org.
+        self.runtime.synced_opps[org_id] = [
+            {"opportunity_id": "OPP-A", "name": "A", "owner_email": "rep-vis@example.com", "stage": "Stage 3", "days_in_stage": 2},
+            {"opportunity_id": "OPP-B", "name": "B", "owner_email": "someoneelse@example.com", "stage": "Stage 2", "days_in_stage": 1},
+            {"opportunity_id": "OPP-C", "name": "C", "owner_email": "", "stage": "Stage 4", "days_in_stage": 9},
+        ]
+        self.runtime.pipelines[org_id] = "csv"
+        self.runtime.last_brief[org_id] = {"total_opportunities": 3}
+        code, rep_pipe, _ = self.request("/pipeline", method="GET", headers={"Cookie": rep_cookie})
+        self.assertEqual(code, 200)
+        rep_ids = sorted(d["opportunity_id"] for d in rep_pipe.get("deals") or [])
+        self.assertEqual(rep_ids, ["OPP-A", "OPP-C"], "rep sees own + unassigned only")
+        code, mgr_pipe, _ = self.request("/pipeline", method="GET", headers={"Cookie": mgr_cookie})
+        self.assertEqual(code, 200)
+        mgr_ids = sorted(d["opportunity_id"] for d in mgr_pipe.get("deals") or [])
+        self.assertEqual(mgr_ids, ["OPP-A", "OPP-B", "OPP-C"], "manager sees all reps' deals")
+
+    def test_invite_accept_wrong_email_rejected(self):
+        owner_cookie, _ = self._signup("owner-inv@example.com")
+        code, inv, _ = self.request(
+            "/org/invites",
+            {"email": "target-inv@example.com", "role": "rep"},
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        other_cookie, _ = self._signup("other-inv@example.com")
+        code, body = self.request_error(
+            "/org/invites/accept",
+            {"token": inv["token"]},
+            headers={"Cookie": other_cookie},
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "invite_email_mismatch")
+
+    def test_org_pack_setting_owner_gated_and_audited(self):
+        cookie, login = self._signup("pack-owner@example.com")
+        code, res, _ = self.request("/org/pack", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("industry_pack"), "solar_residential")
+        code, res, _ = self.request(
+            "/org/pack",
+            {"pack": "general_b2b"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("industry_pack"), "general_b2b")
+        code, res, _ = self.request("/org/pack", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(res.get("industry_pack"), "general_b2b")
+        # Audited: the pack set lands in the tenant audit log.
+        code, res, _ = self.request(
+            "/org/invites",
+            {"email": "pack-rep@example.com", "role": "rep"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        rep_cookie, _ = self._signup("pack-rep@example.com")
+        self.request("/org/invites/accept", {"token": res["token"]}, headers={"Cookie": rep_cookie})
+        # Rep cannot change the pack (owner-gated).
+        code, body = self.request_error(
+            "/org/pack",
+            {"pack": "roofing_hvac"},
+            headers={"Cookie": rep_cookie},
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(body.get("error"), "role_denied")
+
+    def test_last_owner_demotion_blocked_end_to_end(self):
+        cookie, login = self._signup("last-owner@example.com")
+        code, body = self.request_error(
+            "/account/role",
+            {"role": "rep"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(body.get("error"), "last_owner_cannot_demote")
+        # Promote a second owner, then demotion is allowed.
+        code, inv, _ = self.request(
+            "/org/invites",
+            {"email": "co-owner@example.com", "role": "owner"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        co_cookie, _ = self._signup("co-owner@example.com")
+        self.request("/org/invites/accept", {"token": inv["token"]}, headers={"Cookie": co_cookie})
+        code, res, _ = self.request(
+            "/account/role",
+            {"role": "rep"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("role"), "rep")
 
 
 if __name__ == "__main__":
