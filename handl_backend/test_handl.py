@@ -6959,28 +6959,36 @@ class TestSealedCredentialsAtRest(TempDirMixin, unittest.TestCase):
         rt.load_model_config("legacy@example.com")
         self.assertEqual(rt.model_config["legacy@example.com"]["api_key"], "sk-legacy-plain")
 
-    def test_integration_keys_json_values_are_sealed(self) -> None:
+    def test_integration_keys_sealed_in_sqlite(self) -> None:
         from integrations import IntegrationManager
-        store_path = os.path.join(self._tmp, "connections.json")
-        mgr = IntegrationManager(store_path=store_path)
+        mgr = IntegrationManager(db_path=os.path.join(self._tmp, "integ-seal.db"))
         mgr.set_api_key("hubspot", "pat-secret-integration-key", tenant="integ@example.com")
-        raw = Path(mgr.keys_path).read_text(encoding="utf-8")
-        self.assertNotIn("pat-secret-integration-key", raw)
-        self.assertIn("seal1:", raw)
         self.assertTrue(mgr.has_api_key("hubspot", tenant="integ@example.com"))
         self.assertEqual(mgr.get_api_key("hubspot", tenant="integ@example.com"), "pat-secret-integration-key")
+        import sqlite3
+        conn = sqlite3.connect(os.path.join(self._tmp, "integ-seal.db"))
+        row = conn.execute(
+            "SELECT key_sealed FROM integration_keys WHERE tenant_id=? AND plugin_id=?",
+            ("integ@example.com", "hubspot"),
+        ).fetchone()
+        conn.close()
+        self.assertIsNotNone(row)
+        self.assertNotIn("pat-secret-integration-key", row[0])
+        self.assertTrue(row[0].startswith("seal1:"))
 
     def test_integration_keys_migrate_legacy_plaintext_file(self) -> None:
         import json
         from integrations import IntegrationManager
-        store_path = os.path.join(self._tmp, "connections2.json")
-        keys_path = Path(store_path).parent / "integration_keys.json"
+        legacy_dir = os.path.join(self._tmp, "legacy-import")
+        os.makedirs(legacy_dir, exist_ok=True)
+        keys_path = Path(legacy_dir) / "integration_keys.json"
         keys_path.write_text(json.dumps({"legacy@example.com": {"hubspot": "pat-legacy-plain"}}), encoding="utf-8")
-        mgr = IntegrationManager(store_path=store_path)
+        mgr = IntegrationManager(db_path=os.path.join(self._tmp, "integ-import.db"), store_path=os.path.join(legacy_dir, "connections.json"))
         self.assertEqual(mgr.get_api_key("hubspot", tenant="legacy@example.com"), "pat-legacy-plain")
         raw = keys_path.read_text(encoding="utf-8")
         self.assertNotIn("pat-legacy-plain", raw)
         self.assertIn("seal1:", raw)
+        self.assertTrue(mgr.has_api_key("hubspot", tenant="legacy@example.com"))
 
 
 class TestHashedApiAndSiteTokens(TempDirMixin, unittest.TestCase):

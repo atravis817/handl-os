@@ -2,16 +2,20 @@
 
 Catalog definitions are shared. Connection state and API keys are per-tenant so
 one subscriber cannot read or clobber another's integrations.
+
+Persistence is SQLite (integration_plugins / integration_state / integration_keys).
+Legacy JSON sidecars (connections.json, connections_state.json, integration_keys.json)
+are imported once on first use and left in place.
 """
 
 import json
 import os
-import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 
+import db as dbmod
 from auth_store import data_dir
 
 
@@ -48,21 +52,20 @@ class PluginConnection:
 
 
 class IntegrationManager:
-    """Persists plugin connection states and retention policies locally.
+    """Persists plugin connection states and retention policies in SQLite.
 
     Mutable connection state and API keys are namespaced by tenant. The plugin
-    catalog (id/name/category) is shared.
+    catalog (id/name/category) is shared. Legacy JSON sidecars are imported
+    once on first use.
     """
 
-    def __init__(self, store_path: str = "") -> None:
+    def __init__(self, db_path: str = "", store_path: str = "") -> None:
+        self.db_path = db_path
+        self._legacy_dir = Path(store_path).parent if store_path else data_dir()
         self.store_path = Path(store_path) if store_path else data_dir() / "connections.json"
-        self.store_path.parent.mkdir(parents=True, exist_ok=True)
-        self.keys_path = self.store_path.parent / "integration_keys.json"
+        self.keys_path = self._legacy_dir / "integration_keys.json"
         self._plugins: Dict[str, PluginConnection] = {}
-        self._state: Dict[str, Dict[str, Dict]] = {}
-        self._keys: Dict[str, Dict[str, str]] = {}
         self._load()
-        self._load_keys()
 
     @staticmethod
     def _norm_tenant(tenant: str) -> str:
@@ -78,114 +81,203 @@ class IntegrationManager:
         from token_seal import unseal
         return unseal(stored or "")
 
-    def _load_keys(self) -> None:
-        if not self.keys_path.exists():
-            return
-        try:
-            raw = json.loads(self.keys_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            raw = {}
-        if not isinstance(raw, dict):
-            raw = {}
-        # Nested {tenant: {plugin_id: key}} is current. Flat {plugin_id: key} is legacy.
-        if raw and all(isinstance(v, str) for v in raw.values()):
-            self._keys = {"__legacy__": dict(raw)}
-        else:
-            nested: Dict[str, Dict[str, str]] = {}
-            for tenant, plugins in raw.items():
-                if isinstance(plugins, dict):
-                    nested[str(tenant)] = {str(k): str(v) for k, v in plugins.items() if isinstance(v, str)}
-            self._keys = nested
-        if self._migrate_keys_to_sealed():
-            self._save_keys()
-
-    def _migrate_keys_to_sealed(self) -> bool:
-        """Seal any legacy plaintext values in memory. Returns True when something changed."""
-        changed = False
-        for tenant, plugins in self._keys.items():
-            for pid, val in list(plugins.items()):
-                if val and not val.startswith("seal1:"):
-                    plugins[pid] = self._seal_key(val)
-                    changed = True
-        return changed
-
-    def _save_keys(self) -> None:
-        # Persist sealed values only (at-rest encryption via token_seal).
-        sealed = {
-            tenant: {pid: (val if (not val or val.startswith("seal1:")) else self._seal_key(val))
-                     for pid, val in plugins.items()}
-            for tenant, plugins in self._keys.items()
-        }
-        tmp = self.keys_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(sealed), encoding="utf-8")
-        os.replace(tmp, self.keys_path)
-        try:
-            os.chmod(self.keys_path, 0o600)
-        except OSError:
-            pass
+    # -- SQLite persistence ------------------------------------------------
 
     def _load(self) -> None:
+        self._ensure_imported()
+        self._load_plugins()
+        if not self._plugins:
+            self._seed_defaults()
+
+    def _ensure_imported(self) -> None:
+        """One-time import from legacy JSON sidecars into SQLite."""
+        with dbmod.read(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM integration_plugins LIMIT 1"
+            ).fetchone()
+            has_rows = row is not None
+            marker = conn.execute(
+                "SELECT 1 FROM integration_state WHERE tenant_id='__meta__' AND plugin_id='__imported__'"
+            ).fetchone()
+        if has_rows or marker:
+            return
+        self._import_legacy_json()
+        with dbmod.write(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO integration_state (tenant_id, plugin_id, state_json) VALUES ('__meta__', '__imported__', '{}')"
+            )
+
+    def _import_legacy_json(self) -> None:
+        """Import connections.json, connections_state.json, integration_keys.json."""
+        now = datetime.now(timezone.utc).isoformat()
+        plugins_raw: List[Dict] = []
         if self.store_path.exists():
             try:
                 raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    plugins_raw = [item for item in raw if isinstance(item, dict)]
             except (json.JSONDecodeError, OSError):
-                raw = []
-            for item in raw:
+                plugins_raw = []
+        state_raw: Dict[str, Dict[str, Dict]] = {}
+        state_path = self._legacy_dir / "connections_state.json"
+        if state_path.exists():
+            try:
+                raw = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    state_raw = {
+                        str(t): {str(p): dict(st) for p, st in plugins.items() if isinstance(st, dict)}
+                        for t, plugins in raw.items()
+                        if isinstance(plugins, dict)
+                    }
+            except (json.JSONDecodeError, OSError):
+                state_raw = {}
+        keys_raw: Dict[str, Dict[str, str]] = {}
+        if self.keys_path.exists():
+            try:
+                raw = json.loads(self.keys_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    if raw and all(isinstance(v, str) for v in raw.values()):
+                        keys_raw = {"__legacy__": dict(raw)}
+                    else:
+                        keys_raw = {
+                            str(t): {str(k): str(v) for k, v in plugins.items() if isinstance(v, str)}
+                            for t, plugins in raw.items()
+                            if isinstance(plugins, dict)
+                        }
+            except (json.JSONDecodeError, OSError):
+                keys_raw = {}
+        with dbmod.write(self.db_path) as conn:
+            for item in plugins_raw:
                 try:
-                    owner = str(item.get("owner") or "")
-                    self._plugins[item["id"]] = PluginConnection(**{**item, "owner": owner})
-                except (KeyError, TypeError):
+                    pid = str(item.get("id") or "")
+                    if not pid:
+                        continue
+                    conn.execute(
+                        """INSERT OR REPLACE INTO integration_plugins
+                           (id, name, category, auth_mode, retention_days, connected, updated_at, last_import, needs_reauth, owner)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            pid,
+                            str(item.get("name") or pid),
+                            str(item.get("category") or ""),
+                            str(item.get("auth_mode") or ""),
+                            int(item.get("retention_days") or 365),
+                            1 if item.get("connected") else 0,
+                            str(item.get("updated_at") or now),
+                            str(item.get("last_import") or ""),
+                            1 if item.get("needs_reauth") else 0,
+                            str(item.get("owner") or ""),
+                        ),
+                    )
+                except (KeyError, TypeError, ValueError):
                     continue
-            self._load_state()
-            if not self._plugins:
-                self._seed_defaults()
-        else:
-            self._seed_defaults()
+            for tenant, plugins in state_raw.items():
+                for pid, st in plugins.items():
+                    conn.execute(
+                        "INSERT OR REPLACE INTO integration_state (tenant_id, plugin_id, state_json) VALUES (?, ?, ?)",
+                        (tenant, pid, json.dumps(st)),
+                    )
+            for tenant, plugins in keys_raw.items():
+                for pid, val in plugins.items():
+                    sealed = val if (not val or val.startswith("seal1:")) else self._seal_key(val)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO integration_keys (tenant_id, plugin_id, key_sealed) VALUES (?, ?, ?)",
+                        (tenant, pid, sealed),
+                    )
+        if self.keys_path.exists():
+            try:
+                raw = json.loads(self.keys_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    changed = False
+                    if raw and all(isinstance(v, str) for v in raw.values()):
+                        for k, v in list(raw.items()):
+                            if v and not str(v).startswith("seal1:"):
+                                raw[k] = self._seal_key(str(v))
+                                changed = True
+                    else:
+                        for t, plugins in raw.items():
+                            if isinstance(plugins, dict):
+                                for k, v in list(plugins.items()):
+                                    if isinstance(v, str) and v and not v.startswith("seal1:"):
+                                        plugins[k] = self._seal_key(v)
+                                        changed = True
+                    if changed:
+                        self.keys_path.write_text(json.dumps(raw), encoding="utf-8")
+                        try:
+                            os.chmod(self.keys_path, 0o600)
+                        except OSError:
+                            pass
+            except (json.JSONDecodeError, OSError):
+                pass
 
-    def _load_state(self) -> None:
-        state_path = self.store_path.parent / "connections_state.json"
-        if not state_path.exists():
-            return
-        try:
-            raw = json.loads(state_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return
-        if isinstance(raw, dict):
-            self._state = {
-                str(t): {str(p): dict(st) for p, st in plugins.items() if isinstance(st, dict)}
-                for t, plugins in raw.items()
-                if isinstance(plugins, dict)
-            }
+    def _load_plugins(self) -> None:
+        self._plugins = {}
+        with dbmod.read(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, name, category, auth_mode, retention_days, connected, updated_at, last_import, needs_reauth, owner FROM integration_plugins"
+            ).fetchall()
+        for r in rows:
+            self._plugins[str(r[0])] = PluginConnection(
+                id=str(r[0]),
+                name=str(r[1] or r[0]),
+                category=str(r[2] or ""),
+                auth_mode=str(r[3] or ""),
+                retention_days=int(r[4] or 365),
+                connected=bool(r[5]),
+                updated_at=str(r[6] or ""),
+                last_import=str(r[7] or ""),
+                needs_reauth=bool(r[8]),
+                owner=str(r[9] or ""),
+            )
 
-    def _save_state(self) -> None:
-        state_path = self.store_path.parent / "connections_state.json"
-        tmp = state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._state), encoding="utf-8")
-        os.replace(tmp, state_path)
+    def _save_plugin(self, p: PluginConnection) -> None:
+        with dbmod.write(self.db_path) as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO integration_plugins
+                   (id, name, category, auth_mode, retention_days, connected, updated_at, last_import, needs_reauth, owner)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    p.id, p.name, p.category, p.auth_mode, p.retention_days,
+                    1 if p.connected else 0, p.updated_at, p.last_import,
+                    1 if p.needs_reauth else 0, p.owner,
+                ),
+            )
+
+    def _get_overlay(self, tenant: str, plugin_id: str) -> Dict:
+        t = self._norm_tenant(tenant)
+        with dbmod.read(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT state_json FROM integration_state WHERE tenant_id=? AND plugin_id=?",
+                (t, plugin_id),
+            ).fetchone()
+        if not row:
+            return {}
         try:
-            os.chmod(state_path, 0o600)
-        except OSError:
-            pass
+            data = json.loads(row[0] or "{}")
+        except (ValueError, TypeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _set_overlay(self, plugin_id: str, tenant: str, **fields: Any) -> None:
+        t = self._norm_tenant(tenant)
+        if not t:
+            return
+        current = self._get_overlay(t, plugin_id)
+        current.update(fields)
+        with dbmod.write(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO integration_state (tenant_id, plugin_id, state_json) VALUES (?, ?, ?)",
+                (t, plugin_id, json.dumps(current)),
+            )
 
     def _seed_defaults(self) -> None:
         now = datetime.now(timezone.utc).isoformat()
         for item in DEFAULT_PLUGINS:
-            self._plugins[item["id"]] = PluginConnection(**item, updated_at=now, owner="")
-        self._save()
+            p = PluginConnection(**item, updated_at=now, owner="")
+            self._plugins[item["id"]] = p
+            self._save_plugin(p)
 
-    def _save(self) -> None:
-        data = [asdict(p) for p in self._plugins.values()]
-        tmp_fd, tmp_name = tempfile.mkstemp(dir=str(self.store_path.parent), prefix="connections.", suffix=".tmp")
-        try:
-            with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, indent=2)
-            os.replace(tmp_name, str(self.store_path))
-        except OSError:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+    # -- public API --------------------------------------------------------
 
     def _visible_plugin_ids(self, tenant: str) -> List[str]:
         t = self._norm_tenant(tenant)
@@ -198,19 +290,12 @@ class IntegrationManager:
     def _merged(self, plugin: PluginConnection, tenant: str) -> Dict:
         t = self._norm_tenant(tenant)
         row = asdict(plugin)
-        overlay = self._state.get(t, {}).get(plugin.id) or {}
+        overlay = self._get_overlay(t, plugin.id)
         for field in ("connected", "needs_reauth", "last_import", "updated_at"):
             if field in overlay:
                 row[field] = overlay[field]
         row.pop("owner", None)
         return row
-
-    def _set_overlay(self, plugin_id: str, tenant: str, **fields) -> None:
-        t = self._norm_tenant(tenant)
-        if not t:
-            return
-        self._state.setdefault(t, {}).setdefault(plugin_id, {}).update(fields)
-        self._save_state()
 
     def _require_tenant(self, tenant: str) -> str:
         t = self._norm_tenant(tenant)
@@ -226,7 +311,6 @@ class IntegrationManager:
         """Mark connected portals Needs re-auth when the retained session goes stale."""
         now = datetime.now(timezone.utc)
         t = self._norm_tenant(tenant)
-        touched = []
         for pid in self._visible_plugin_ids(t):
             merged = self._merged(self._plugins[pid], t)
             if not merged.get("connected") or merged.get("needs_reauth"):
@@ -237,9 +321,6 @@ class IntegrationManager:
                 seen = None
             if seen and (now - seen).days >= SESSION_STALE_DAYS:
                 self._set_overlay(pid, t, needs_reauth=True)
-                touched.append(pid)
-        if touched:
-            self._save_state()
 
     def mark_reauth_needed(self, plugin_id: str, tenant: str = "") -> Dict:
         t = self._require_tenant(tenant)
@@ -283,7 +364,7 @@ class IntegrationManager:
             p.retention_days = max(0, int(retention_days))
             p.needs_reauth = False if connected else p.needs_reauth
             p.updated_at = now
-            self._save()
+            self._save_plugin(p)
         return self._merged(p, t)
 
     def set_api_key(self, plugin_id: str, api_key: str, tenant: str = "") -> Dict:
@@ -291,14 +372,20 @@ class IntegrationManager:
         p = self._plugins.get(plugin_id)
         if not p or p.owner not in ("", t):
             raise KeyError(f"Plugin '{plugin_id}' not found.")
-        keys = self._keys.setdefault(t, {})
-        if api_key:
-            keys[plugin_id] = self._seal_key(api_key)
-        else:
-            keys.pop(plugin_id, None)
-        self._save_keys()
+        sealed = self._seal_key(api_key) if api_key else ""
+        with dbmod.write(self.db_path) as conn:
+            if api_key:
+                conn.execute(
+                    "INSERT OR REPLACE INTO integration_keys (tenant_id, plugin_id, key_sealed) VALUES (?, ?, ?)",
+                    (t, plugin_id, sealed),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM integration_keys WHERE tenant_id=? AND plugin_id=?",
+                    (t, plugin_id),
+                )
         now = datetime.now(timezone.utc).isoformat()
-        fields = {"updated_at": now}
+        fields: Dict[str, Any] = {"updated_at": now}
         if api_key:
             fields.update({"connected": True, "needs_reauth": False})
         self._set_overlay(plugin_id, t, **fields)
@@ -306,11 +393,21 @@ class IntegrationManager:
 
     def has_api_key(self, plugin_id: str, tenant: str = "") -> bool:
         t = self._norm_tenant(tenant)
-        return plugin_id in self._keys.get(t, {})
+        with dbmod.read(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM integration_keys WHERE tenant_id=? AND plugin_id=? AND key_sealed != ''",
+                (t, plugin_id),
+            ).fetchone()
+        return row is not None
 
     def get_api_key(self, plugin_id: str, tenant: str = "") -> str:
         t = self._norm_tenant(tenant)
-        return self._unseal_key(self._keys.get(t, {}).get(plugin_id, ""))
+        with dbmod.read(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT key_sealed FROM integration_keys WHERE tenant_id=? AND plugin_id=?",
+                (t, plugin_id),
+            ).fetchone()
+        return self._unseal_key(row[0]) if row else ""
 
     def mark_imported(self, plugin_id: str, tenant: str = "") -> Dict:
         t = self._require_tenant(tenant)
@@ -342,5 +439,5 @@ class IntegrationManager:
             owner=t,
         )
         self._plugins[plugin_id] = p
-        self._save()
+        self._save_plugin(p)
         return self._merged(p, t)

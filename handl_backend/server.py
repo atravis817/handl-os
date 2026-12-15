@@ -350,7 +350,7 @@ class HandlRuntime:
         # Digest vetoes (dismiss/snooze): prompt-lane only, never a send path.
         self.digest_vetoes = DigestVetoStore(db_path=db_path)
         self.intake_agent = VirtualIntakeAgent(queue=self.queue, agents=self.agents)
-        self.integrations = IntegrationManager()
+        self.integrations = IntegrationManager(db_path=db_path)
         self.adoption = AdoptionCoach(store=self.kill_switch)
         self.override_codes: Dict[str, str] = {}
         # Live pipeline state. Sandbox tenants write to the shadow buckets instead so
@@ -722,17 +722,12 @@ def purge_tenant_everywhere(runtime: "HandlRuntime", tenant_id: str) -> int:
         bag = getattr(runtime, attr, None)
         if isinstance(bag, dict):
             bag.pop(tid, None)
-    # Integration key sidecar (integration_keys.json).
+    # Integration keys / state in SQLite.
     try:
-        integ = getattr(runtime, "integrations", None)
-        if integ is not None and hasattr(integ, "_keys"):
-            if tid in integ._keys:
-                del integ._keys[tid]
-            if "__legacy__" in integ._keys:
-                # legacy flat map is not tenant-scoped; leave shared plugin keys
-                pass
-            if hasattr(integ, "_save_keys"):
-                integ._save_keys()
+        import db as _dbmod
+        with _dbmod.write(runtime.db_path) as _conn:
+            _conn.execute("DELETE FROM integration_keys WHERE tenant_id=?", (tid,))
+            _conn.execute("DELETE FROM integration_state WHERE tenant_id=?", (tid,))
     except Exception:
         pass
     # JSON sidecars under the data dir that mention this tenant.
