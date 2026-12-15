@@ -8,4 +8,5 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
       - run: python3 handl_backend/test_handl.py
+      - run: bash scripts/pii_scan.sh
       - run: pip install bandit pip-audit && bandit -q -r handl_backend -x handl_backend/test_handl.py -ll
