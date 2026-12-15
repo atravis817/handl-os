@@ -13,7 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 import zipfile
-from http.server import HTTPServer
+from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 from approval_queue import ApprovalQueue
@@ -1935,7 +1935,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.2.0", html)
+        self.assertIn("v2.2.1", html)
 
 
 
@@ -2693,10 +2693,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.2.0")
+        self.assertEqual(res["version"], "2.2.1")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.2.0", html)
+        self.assertIn("v2.2.1", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2819,7 +2819,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.2.0")
+        self.assertEqual(m["whats_new"]["version"], "2.2.1")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -2963,7 +2963,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.2.0")
+        self.assertEqual(wn["version"], "2.2.1")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -5594,7 +5594,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.2.0",
+            "v2.2.1",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -6943,7 +6943,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.2.0",
+            "v2.2.1",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
@@ -8087,6 +8087,258 @@ class TestMultiSeatOrgs(HttpTestBase):
         )
         self.assertEqual(code, 200)
         self.assertEqual(res.get("role"), "rep")
+
+
+class TestDeliveryProviders(TempDirMixin, unittest.TestCase):
+    """Phase 5: Resend/Twilio provider shapes, fail-closed, signatures, opt-outs."""
+
+    def test_resend_provider_not_configured_sends_nothing(self) -> None:
+        from delivery_providers import ResendEmailProvider, resolve_email_provider, PROVIDER_NOT_CONFIGURED
+        os.environ.pop("HANDL_RESEND_API_KEY", None)
+        os.environ.pop("HANDL_EMAIL_FROM", None)
+        os.environ.pop("HANDL_ALLOW_MOCK_PROVIDERS", None)
+        p = ResendEmailProvider()
+        self.assertFalse(p.configured())
+        res = p.send(["a@b.com"], "Subj", "Body")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], PROVIDER_NOT_CONFIGURED)
+        resolved = resolve_email_provider(allow_mock=False)
+        self.assertFalse(resolved["ok"])
+        self.assertEqual(resolved["result"]["error"], PROVIDER_NOT_CONFIGURED)
+
+    def test_twilio_provider_not_configured_sends_nothing(self) -> None:
+        from delivery_providers import TwilioSmsProvider, resolve_sms_provider, PROVIDER_NOT_CONFIGURED
+        os.environ.pop("HANDL_TWILIO_SID", None)
+        os.environ.pop("HANDL_TWILIO_TOKEN", None)
+        os.environ.pop("HANDL_TWILIO_FROM", None)
+        os.environ.pop("HANDL_ALLOW_MOCK_PROVIDERS", None)
+        p = TwilioSmsProvider()
+        self.assertFalse(p.configured())
+        res = p.send("+15551234567", "Body")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], PROVIDER_NOT_CONFIGURED)
+        resolved = resolve_sms_provider(allow_mock=False)
+        self.assertFalse(resolved["ok"])
+        self.assertEqual(resolved["result"]["error"], PROVIDER_NOT_CONFIGURED)
+
+    def test_resend_request_shape_via_fake_http_server(self) -> None:
+        from delivery_providers import ResendEmailProvider
+        received: dict = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                received["body"] = self.rfile.read(length)
+                received["auth"] = self.headers.get("Authorization", "")
+                received["ctype"] = self.headers.get("Content-Type", "")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"id":"email_abc123"}')
+
+            def log_message(self, *a):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            p = ResendEmailProvider(
+                api_key="re_test_key", from_addr="from@example.com",
+                api_url=f"http://127.0.0.1:{port}/emails",
+            )
+            import base64
+            res = p.send(
+                ["to@example.com"], "Hello", "Body text",
+                attachments=[{"filename": "p.pdf", "content": b"%PDF-1.4 fake"}],
+                reply_to="reply@example.com",
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["provider_id"], "email_abc123")
+            payload = __import__("json").loads(received["body"])
+            self.assertEqual(payload["from"], "from@example.com")
+            self.assertEqual(payload["to"], ["to@example.com"])
+            self.assertEqual(payload["subject"], "Hello")
+            self.assertEqual(payload["reply_to"], "reply@example.com")
+            self.assertEqual(len(payload["attachments"]), 1)
+            self.assertEqual(payload["attachments"][0]["filename"], "p.pdf")
+            self.assertTrue(base64.b64decode(payload["attachments"][0]["content"]).startswith(b"%PDF"))
+            self.assertIn("re_test_key", received["auth"])
+        finally:
+            server.shutdown()
+
+    def test_twilio_request_shape_via_fake_http_server(self) -> None:
+        from delivery_providers import TwilioSmsProvider
+        received: dict = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                received["body"] = self.rfile.read(length).decode("utf-8")
+                received["auth"] = self.headers.get("Authorization", "")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"sid":"SM_xyz789"}')
+
+            def log_message(self, *a):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            p = TwilioSmsProvider(
+                account_sid="AC123", auth_token="tok456", from_phone="+15550001111",
+                api_url=f"http://127.0.0.1:{port}/Messages.json",
+            )
+            res = p.send("+15551234567", "Hi there")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["provider_id"], "SM_xyz789")
+            self.assertIn("To=%2B15551234567", received["body"])
+            self.assertIn("From=%2B15550001111", received["body"])
+            self.assertIn("Body=Hi+there", received["body"])
+            self.assertTrue(received["auth"].startswith("Basic "))
+        finally:
+            server.shutdown()
+
+    def test_twilio_signature_validation(self) -> None:
+        from delivery_providers import verify_twilio_signature, twilio_signature
+        params = {"From": "+1555", "Body": "STOP", "MessageSid": "SM1"}
+        url = "https://example.com/webhooks/twilio"
+        sig = twilio_signature("token", url, params)
+        self.assertTrue(verify_twilio_signature("token", url, params, sig))
+        self.assertFalse(verify_twilio_signature("token", url, params, "forged"))
+        self.assertFalse(verify_twilio_signature("other", url, params, sig))
+        self.assertFalse(verify_twilio_signature("", url, params, sig))
+
+    def test_svix_signature_validation(self) -> None:
+        from delivery_providers import verify_svix_signature
+        import base64
+        secret = "whsec_test"
+        body = b'{"type":"email.bounced"}'
+        msg_id, ts = "msg_1", "1700000000"
+        signed = f"{msg_id}.{ts}.".encode() + body
+        sig = base64.b64encode(
+            __import__("hmac").new(secret.encode(), signed, __import__("hashlib").sha256).digest()
+        ).decode()
+        self.assertTrue(verify_svix_signature(secret, msg_id, ts, body, f"v1,{sig}", now=1700000000))
+        self.assertFalse(verify_svix_signature(secret, msg_id, ts, body, "v1,forged", now=1700000000))
+        self.assertFalse(verify_svix_signature("", msg_id, ts, body, f"v1,{sig}", now=1700000000))
+        self.assertFalse(verify_svix_signature(secret, msg_id, ts, body, f"v1,{sig}", now=1700099999))
+
+    def test_sms_optout_blocks_send(self) -> None:
+        from outbound import one_push_approve_send_sms, HumanSendError, MockSmsProvider
+        from delivery_providers import SmsOptoutStore
+        from approval_queue import ApprovalQueue
+        from authority import AuthorityStore
+
+        dbp = os.path.join(self._tmp, "optout-send.db")
+        queue = ApprovalQueue(db_path=dbp)
+        authority = AuthorityStore(db_path=dbp)
+        optouts = SmsOptoutStore(db_path=dbp)
+        item = queue.enqueue("t-opt", "OPP-1", "followup_touch", "Hi there, checking in.")
+        optouts.opt_out("t-opt", "+15551234567", "STOP")
+        provider = MockSmsProvider()
+        with self.assertRaises(HumanSendError) as cm:
+            one_push_approve_send_sms(
+                tenant_id="t-opt", queue=queue, authority=authority,
+                item_id=item.id, actor="tester", to_phone="555-123-4567",
+                provider=provider,
+            )
+        self.assertEqual(cm.exception.code, "opted_out")
+        self.assertEqual(len(provider.sent), 0)
+
+    def test_quiet_hours_blocks_send(self) -> None:
+        from outbound import one_push_approve_send_sms, HumanSendError, MockSmsProvider
+        from approval_queue import ApprovalQueue
+        from authority import AuthorityStore
+
+        dbp = os.path.join(self._tmp, "quiet.db")
+        queue = ApprovalQueue(db_path=dbp)
+        authority = AuthorityStore(db_path=dbp)
+        item = queue.enqueue("t-quiet", "OPP-1", "followup_touch", "Hi there, checking in.")
+        provider = MockSmsProvider()
+        os.environ["HANDL_SMS_FORCE_LOCAL_HOUR"] = "22"
+        try:
+            with self.assertRaises(HumanSendError) as cm:
+                one_push_approve_send_sms(
+                    tenant_id="t-quiet", queue=queue, authority=authority,
+                    item_id=item.id, actor="tester", to_phone="555-123-4567",
+                    provider=provider,
+                )
+            self.assertEqual(cm.exception.code, "quiet_hours")
+            self.assertEqual(len(provider.sent), 0)
+        finally:
+            os.environ["HANDL_SMS_FORCE_LOCAL_HOUR"] = "12"
+
+    def test_email_one_push_failclosed_without_provider(self) -> None:
+        from proposal_followup import ProposalFollowupStore, ProposalFollowupError, one_push_approve_send_email
+        from authority import AuthorityStore
+
+        os.environ.pop("HANDL_RESEND_API_KEY", None)
+        os.environ.pop("HANDL_EMAIL_FROM", None)
+        os.environ.pop("HANDL_ALLOW_MOCK_PROVIDERS", None)
+        dbp = os.path.join(self._tmp, "failclosed.db")
+        store = ProposalFollowupStore(db_path=dbp)
+        authority = AuthorityStore(db_path=dbp)
+        res = store.create("t-fc", {
+            "opportunity_id": "OPP-1", "customer_name": "Jane",
+            "recipients": [{"email": "jane@x.com", "name": "Jane"}],
+            "quote": {"monthly_payment": "100", "system_size": "5 kW"},
+        })
+        item_id = res["drafts"][0]["id"]
+        with self.assertRaises(ProposalFollowupError) as cm:
+            one_push_approve_send_email(
+                tenant_id="t-fc", store=store, authority=authority,
+                item_id=item_id, actor="tester",
+            )
+        self.assertEqual(cm.exception.code, "provider_not_configured")
+
+
+class TestTemplateSkeletonPins(TempDirMixin, unittest.TestCase):
+    """Phase 5: template skeleton pinning with typed facts and render verification."""
+
+    def test_pin_personalization_auto_sends(self) -> None:
+        from authority import AuthorityStore, template_hash, extract_placeholders
+        a = AuthorityStore(db_path=os.path.join(self._tmp, "skel1.db"))
+        skeleton = "Hi {{customer_name}}, your {{system_size}} system proposal is ready."
+        rec = a.approve_template_pin("t1", "tpl", "followup", skeleton, "owner")
+        self.assertEqual(rec["placeholders"], ["customer_name", "system_size"])
+        draft = "Hi Jane, your 9.43 kW system proposal is ready."
+        facts = {"customer_name": "Jane", "system_size": "9.43 kW"}
+        ok, th = a.is_template_pin_valid("t1", "tpl", "followup", draft, facts=facts)
+        self.assertTrue(ok)
+        self.assertEqual(th, rec["template_hash"])
+
+    def test_extra_sentence_blocked(self) -> None:
+        from authority import AuthorityStore
+        a = AuthorityStore(db_path=os.path.join(self._tmp, "skel2.db"))
+        a.approve_template_pin("t1", "tpl", "followup", "Hi {{customer_name}}.", "owner")
+        draft = "Hi Jane. Click here for a free gift!"
+        ok, _ = a.is_template_pin_valid("t1", "tpl", "followup", draft, facts={"customer_name": "Jane"})
+        self.assertFalse(ok)
+
+    def test_malicious_fact_blocked(self) -> None:
+        from authority import AuthorityStore, validate_fact_value
+        a = AuthorityStore(db_path=os.path.join(self._tmp, "skel3.db"))
+        a.approve_template_pin("t1", "tpl", "followup", "Hi {{customer_name}}.", "owner")
+        for bad in ("<script>", "https://evil.com", "javascript:alert(1)", "a" * 200):
+            ok, _ = validate_fact_value("customer_name", bad)
+            self.assertFalse(ok, bad)
+            draft = f"Hi {bad}."
+            ok2, _ = a.is_template_pin_valid("t1", "tpl", "followup", draft, facts={"customer_name": bad})
+            self.assertFalse(ok2, bad)
+
+    def test_freeform_ai_text_needs_you(self) -> None:
+        from authority import AuthorityStore
+        a = AuthorityStore(db_path=os.path.join(self._tmp, "skel4.db"))
+        a.approve_template_pin("t1", "tpl", "followup", "Hi {{customer_name}}.", "owner")
+        ai_text = "Hey! I was thinking about your project and wanted to share some thoughts."
+        ok, _ = a.is_template_pin_valid("t1", "tpl", "followup", ai_text, facts={"customer_name": "Jane"})
+        self.assertFalse(ok)
 
 
 if __name__ == "__main__":
