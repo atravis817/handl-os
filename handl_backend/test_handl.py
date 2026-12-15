@@ -4881,48 +4881,53 @@ class TestStaleReengageEndpoints(HttpTestBase):
         from model_adapter import DefaultTemplateAdapter
         from autopilot import GAP_STALE
 
-        cookie = self._pro("stale-ae-send@example.com")
-        tenant = self.runtime.orgs.resolve_tenant("stale-ae-send@example.com", ensure=True)
-        agent = "closer"
-        model = DefaultTemplateAdapter()
-        # Grant send_policy + raise rung to policy_send.
-        code, res, _ = self.request(
-            "/account/scope",
-            {"agent_id": agent, "capability": "send_policy", "op": "grant"},
-            headers={"Cookie": cookie},
-        )
-        self.assertEqual(code, 200)
-        code, res, _ = self.request(
-            "/authority/rung/raise",
-            {"agent_id": agent, "rung": "policy_send"},
-            headers={"Cookie": cookie},
-        )
-        self.assertEqual(code, 200)
-        # Pin the first-followup template (queue task_type stale_pipeline_followup)
-        # for every contact that has a deliverable email.
-        for name in ("Nobody", "Jane Smith", "Mailing Person", "Sam Blank"):
-            draft = model.generate_draft(GAP_STALE, {"customer_name": name}, "en")
+        # Policy auto-send needs a real or explicitly-allowed mock provider.
+        os.environ["HANDL_ALLOW_MOCK_PROVIDERS"] = "1"
+        try:
+            cookie = self._pro("stale-ae-send@example.com")
+            tenant = self.runtime.orgs.resolve_tenant("stale-ae-send@example.com", ensure=True)
+            agent = "closer"
+            model = DefaultTemplateAdapter()
+            # Grant send_policy + raise rung to policy_send.
             code, res, _ = self.request(
-                "/authority/template/approve",
-                {"template_id": GAP_STALE, "task_type": GAP_STALE, "draft_text": draft},
+                "/account/scope",
+                {"agent_id": agent, "capability": "send_policy", "op": "grant"},
                 headers={"Cookie": cookie},
             )
             self.assertEqual(code, 200)
-        self.runtime.email_provider.sent.clear()
-        report = self._generate(cookie)
-        auto = report.get("auto_enroll") or {}
-        self.assertGreater(auto.get("sent", 0), 0, auto)
-        self.assertTrue(auto.get("auto_send"))
-        self.assertFalse(auto.get("draft_only"))
-        # Provider received the policy sends.
-        self.assertGreater(len(self.runtime.email_provider.sent), 0)
-        # Audit shows the auto handoff with authority_state auto.
-        audit = self.runtime.authority.list_audit(tenant, limit=200)
-        actions = [a["action"] for a in audit]
-        self.assertIn("stale_reengage_send_handed_off", actions)
-        handed = [a for a in audit if a["action"] == "stale_reengage_send_handed_off"]
-        self.assertTrue(all(a["authority_state"] == "auto" for a in handed))
-        self.assertTrue(all(a["reversible"] is False for a in handed))
+            code, res, _ = self.request(
+                "/authority/rung/raise",
+                {"agent_id": agent, "rung": "policy_send"},
+                headers={"Cookie": cookie},
+            )
+            self.assertEqual(code, 200)
+            # Pin the first-followup template (queue task_type stale_pipeline_followup)
+            # for every contact that has a deliverable email.
+            for name in ("Nobody", "Jane Smith", "Mailing Person", "Sam Blank"):
+                draft = model.generate_draft(GAP_STALE, {"customer_name": name}, "en")
+                code, res, _ = self.request(
+                    "/authority/template/approve",
+                    {"template_id": GAP_STALE, "task_type": GAP_STALE, "draft_text": draft},
+                    headers={"Cookie": cookie},
+                )
+                self.assertEqual(code, 200)
+            self.runtime.email_provider.sent.clear()
+            report = self._generate(cookie)
+            auto = report.get("auto_enroll") or {}
+            self.assertGreater(auto.get("sent", 0), 0, auto)
+            self.assertTrue(auto.get("auto_send"))
+            self.assertFalse(auto.get("draft_only"))
+            # Provider received the policy sends.
+            self.assertGreater(len(self.runtime.email_provider.sent), 0)
+            # Audit shows the auto handoff with authority_state auto.
+            audit = self.runtime.authority.list_audit(tenant, limit=200)
+            actions = [a["action"] for a in audit]
+            self.assertIn("stale_reengage_send_handed_off", actions)
+            handed = [a for a in audit if a["action"] == "stale_reengage_send_handed_off"]
+            self.assertTrue(all(a["authority_state"] == "auto" for a in handed))
+            self.assertTrue(all(a["reversible"] is False for a in handed))
+        finally:
+            os.environ.pop("HANDL_ALLOW_MOCK_PROVIDERS", None)
 
     def test_movement_shows_stale_chase_and_sequences_moving(self):
         cookie = self._pro("stale-ae-mv@example.com")
@@ -6536,10 +6541,12 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         self.assertTrue(att.get("content_pending"))
         self.assertTrue((item.get("flags") or {}).get("attachment_file"))
         # 2. The Movement review-modal screen shows the file, so the modal never
-        #    says "No proposal PDF attached yet" while the body claims attached.
+        #    says "No proposal PDF attached yet". Attachment honesty: the body
+        #    does NOT claim "attached" while bytes are still content_pending.
         self.assertEqual((screen.get("attachment") or {}).get("filename"), "Jane_Doe_Proposal.pdf")
         self.assertNotIn("No proposal PDF", str(screen))
-        self.assertIn("Your proposal is attached", item.get("body") or "")
+        self.assertNotIn("Your proposal is attached", item.get("body") or "")
+        self.assertIn("Here are your proposal details", item.get("body") or "")
         # 3. Same file on the Movement card the modal opens from.
         code, mv, _ = self.request("/movement", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
@@ -6564,7 +6571,8 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
         self.assertNotIn("attached", body)
         self.assertIn("Here are your proposal details for your 9.43 kW system", body)
         self.assertFalse(d["flags"]["attachment_file"])
-        # With an attachment the claim appears — and it is true.
+        # With a filename-only (content_pending) attachment the body must NOT
+        # claim it is attached — honesty requires real PDF bytes.
         res2 = store.create("qa-44750@example.com", {
             "opportunity_id": "OPP-QA-44750-ATT",
             "customer_name": "Jane Doe",
@@ -6573,9 +6581,25 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
             "attachment": {"filename": "Jane_Doe_Proposal.pdf"},
         })
         d2 = res2["drafts"][0]
-        self.assertIn("Your proposal is attached", d2["body"])
+        self.assertNotIn("Your proposal is attached", d2["body"])
+        self.assertIn("Here are your proposal details", d2["body"])
         self.assertTrue(d2["flags"]["attachment_file"])
         self.assertTrue((d2.get("attachment") or {}).get("content_pending"))
+        # With real PDF bytes the claim appears — and it is true.
+        import base64 as _b64
+        res3 = store.create("qa-44750@example.com", {
+            "opportunity_id": "OPP-QA-44750-ATT2",
+            "customer_name": "Jane Doe",
+            "recipients": [{"email": "jane.doe@example.com", "name": "Jane Doe"}],
+            "quote": {"monthly_payment": "255.08", "system_size": "9.43 kW"},
+            "attachment": {
+                "filename": "Jane_Doe_Proposal.pdf",
+                "content_base64": _b64.b64encode(b"%PDF-1.4 fake").decode("ascii"),
+            },
+        })
+        d3 = res3["drafts"][0]
+        self.assertIn("Your proposal is attached", d3["body"])
+        self.assertFalse((d3.get("attachment") or {}).get("content_pending"))
 
     def test_signature_uses_intake_company_and_name_fallback(self) -> None:
         import re

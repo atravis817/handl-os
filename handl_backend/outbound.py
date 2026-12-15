@@ -18,6 +18,13 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from autopilot import assert_guardrails, blocked_substrings
+from delivery_providers import (
+    MOCK_SMS,
+    PROVIDER_NOT_CONFIGURED,
+    MockSmsProvider,
+    SmsProvider,
+    resolve_sms_provider,
+)
 
 # Conservative SMS body limits (segments awareness is out of scope).
 SMS_MAX_CHARS = 480
@@ -59,43 +66,9 @@ def valid_sms_body(body: str) -> Tuple[bool, List[str]]:
     return (not problems), problems
 
 
-class MockSmsProvider:
-    """Deterministic mock SMS provider for tests and local demos.
-
-    Real providers plug in behind send(). Never called unless a human approved.
-    """
-
-    name = "mock_sms"
-
-    def __init__(self) -> None:
-        self.sent: List[Dict[str, Any]] = []
-        self.fail_next = False
-
-    def send(self, to_phone: str, body: str, *, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        phone = clean_phone(to_phone)
-        if not phone:
-            return {"ok": False, "provider": self.name, "provider_id": "", "error": "invalid_phone"}
-        ok, problems = valid_sms_body(body)
-        if not ok:
-            return {"ok": False, "provider": self.name, "provider_id": "", "error": problems[0]}
-        if self.fail_next:
-            self.fail_next = False
-            return {"ok": False, "provider": self.name, "provider_id": "", "error": "mock_provider_down"}
-        digest = hashlib.sha256(f"{phone}:{body}:{time.time()}".encode("utf-8")).hexdigest()[:16]
-        provider_id = f"sms_{digest}"
-        record = {
-            "provider_id": provider_id,
-            "to_phone": phone,
-            "body_len": len(body),
-            "metadata": dict(metadata or {}),
-            "ts": time.time(),
-        }
-        self.sent.append(record)
-        return {"ok": True, "provider": self.name, "provider_id": provider_id, "error": "", "to_phone": phone}
-
-
-# Process-wide mock so tests can inspect sends. Replace with a real client in prod.
-MOCK_SMS = MockSmsProvider()
+# MOCK_SMS is the process-wide singleton from delivery_providers (shared with
+# the fail-closed resolver). Production resolves a real provider fail-closed:
+# missing credentials => provider_not_configured, nothing sent.
 
 
 def sms_rate_limit_key(tenant_id: str) -> str:
@@ -124,21 +97,24 @@ def one_push_approve_send_sms(
     actor: str,
     to_phone: str = "",
     channel: str = "sms",
-    provider: Optional[MockSmsProvider] = None,
+    provider: Optional[Any] = None,
     agent_id: str = "closer",
     rate_allow: Optional[Any] = None,
     chain_next: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Human one-push: approve the draft (if needed) then send via SMS mock.
+    """Human one-push: approve the draft (if needed) then send via SMS.
 
     This is NOT policy auto-send. A human must invoke it. SEND_AUTHORITY_ENABLED
     stays False; this path is the explicit human outbound the product allows.
+
+    Fail-closed: when no provider is injected and no real credentials are set,
+    the send returns provider_not_configured and nothing is transmitted.
 
     Order of operations:
       1. Load + validate body (guardrails, disclaimer for proposals).
       2. Approve if still PENDING_APPROVAL (human action already in progress).
       3. Audit handoff started (reversible).
-      4. Provider send (mock).
+      4. Provider send.
       5. On success: mark SENT + audit handed_off (NOT reversible) + optional chain.
       6. On failure: audit provider_failed (still reversible).
     """
@@ -147,7 +123,16 @@ def one_push_approve_send_sms(
         raise HumanSendError("invalid_request", "tenant_id required")
     if not actor:
         raise HumanSendError("invalid_request", "actor required (human one-push)")
-    provider = provider or MOCK_SMS
+    if provider is None:
+        resolved = resolve_sms_provider()
+        if not resolved.get("ok"):
+            result = resolved.get("result") or {}
+            raise HumanSendError(
+                PROVIDER_NOT_CONFIGURED,
+                result.get("message") or "SMS provider not configured.",
+                provider=result.get("provider") or "none",
+            )
+        provider = resolved["instance"]
 
     try:
         item = queue._get(tid, item_id)

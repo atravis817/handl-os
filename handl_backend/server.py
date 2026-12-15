@@ -5383,61 +5383,39 @@ refreshSessionState().then(() => {
                 self._send_json(401, {"error": "unauthorized_admin"})
 
         def _send_outreach(self, tenant: str, to_email: str, body_text: str) -> dict:
-            """Send a drafted outreach message via Resend HTTP API.
+            """Send a drafted outreach message via the configured email provider.
 
             Returns {ok, provider, provider_id, error}. Never called unless policy allows.
+            Fail-closed: missing provider credentials => provider_not_configured,
+            nothing is sent (no silent mock fallback in production).
             """
-            smtp_host = os.environ.get("HANDL_SMTP_HOST", "")
-            smtp_password = os.environ.get("HANDL_SMTP_PASSWORD", "")
-            from_addr = os.environ.get("HANDL_SMTP_FROM", "onboarding@resend.dev")
             subject = __import__("industry_packs").outbound_subject()
-            if smtp_host.endswith("resend.com") and smtp_password.startswith("re_"):
-                try:
-                    payload = json.dumps({
-                        "from": from_addr,
-                        "to": [to_email],
-                        "subject": subject,
-                        "text": body_text,
-                    }).encode("utf-8")
-                    req = urlrequest.Request(
-                        "https://api.resend.com/emails",
-                        data=payload,
-                        headers={
-                            "Authorization": f"Bearer {smtp_password}",
-                            "Content-Type": "application/json",
-                            "User-Agent": "HandlOS/1.0",
-                        },
-                        method="POST",
-                    )
-                    with urlrequest.urlopen(req, timeout=15) as resp:
-                        raw = resp.read().decode("utf-8", errors="replace")
-                        if resp.status in (200, 201):
-                            provider_id = ""
-                            try:
-                                provider_id = (json.loads(raw) or {}).get("id") or ""
-                            except Exception:
-                                provider_id = ""
-                            runtime.queue._log(tenant, to_email, "OUTREACH_SENT")
-                            return {"ok": True, "provider": "resend", "provider_id": provider_id, "error": ""}
-                        return {"ok": False, "provider": "resend", "provider_id": "", "error": f"http_{resp.status}"}
-                except (OSError, URLError, ValueError) as exc:
-                    runtime.queue._log(tenant, to_email, f"OUTREACH_FAIL:{type(exc).__name__}")
-                    return {"ok": False, "provider": "resend", "provider_id": "", "error": type(exc).__name__}
-            # No real provider configured: use the local email provider (mock in tests/dev)
-            # so the pipeline can actually move. Production sets SMTP/Resend above.
+            from delivery_providers import resolve_email_provider
+            resolved = resolve_email_provider()
+            if not resolved.get("ok"):
+                result = resolved.get("result") or {}
+                runtime.queue._log(tenant, to_email, f"OUTREACH_FAIL:{result.get('error') or 'provider_not_configured'}")
+                return {
+                    "ok": False,
+                    "provider": result.get("provider") or "none",
+                    "provider_id": "",
+                    "error": result.get("error") or "provider_not_configured",
+                }
+            provider = resolved["instance"]
             try:
-                mock = runtime.email_provider.send(
-                    [to_email], __import__("industry_packs").outbound_subject(), body_text,
+                sent = provider.send(
+                    [to_email], subject, body_text,
                     metadata={"tenant_id": tenant, "path": "outreach"},
                 )
-                if mock.get("ok"):
+                if sent.get("ok"):
                     runtime.queue._log(tenant, to_email, "OUTREACH_SENT")
-                    return {"ok": True, "provider": mock.get("provider") or "mock_email",
-                            "provider_id": mock.get("provider_id") or "", "error": ""}
-                return {"ok": False, "provider": mock.get("provider") or "mock_email",
-                        "provider_id": "", "error": mock.get("error") or "mock_send_failed"}
+                    return {"ok": True, "provider": sent.get("provider") or provider.name,
+                            "provider_id": sent.get("provider_id") or "", "error": ""}
+                runtime.queue._log(tenant, to_email, f"OUTREACH_FAIL:{sent.get('error') or 'send_failed'}")
+                return {"ok": False, "provider": sent.get("provider") or provider.name,
+                        "provider_id": "", "error": sent.get("error") or "send_failed"}
             except Exception as exc:
-                return {"ok": False, "provider": "none", "provider_id": "", "error": str(exc)}
+                return {"ok": False, "provider": getattr(provider, "name", "none"), "provider_id": "", "error": str(exc)}
 
         def _deliver_verify_code(self, email: str, code: str) -> str:
             """Send the code by SMTP when configured; otherwise leave it for the owner."""

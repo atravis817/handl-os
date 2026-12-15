@@ -28,6 +28,16 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from delivery_providers import (
+    MOCK_EMAIL,
+    PROVIDER_NOT_CONFIGURED,
+    EmailProvider,
+    MockEmailProvider,
+    attachment_bytes,
+    attachment_is_real,
+    resolve_email_provider,
+)
+
 from autopilot import assert_guardrails, guardrail_violations
 from auth_store import data_dir
 
@@ -468,7 +478,8 @@ def build_body(
     profile = company_profile or DEFAULT_COMPANY_PROFILE
     sig = signature or {}
 
-    has_attachment = bool(attachment)
+    # Attachment honesty: claim "attached" only when real PDF bytes exist.
+    has_attachment = attachment_is_real(attachment) if attachment else False
     if has_attachment and quote.get("system_size"):
         system_clause = f"Your proposal is attached for your {quote['system_size']} system"
     elif has_attachment:
@@ -1021,48 +1032,9 @@ class ProposalFollowupStore:
 
 # ---- human one-push: approve that email, then send (never policy auto-send) ----
 
-class MockEmailProvider:
-    """Deterministic mock email provider for tests and local demos."""
-
-    name = "mock_email"
-
-    def __init__(self) -> None:
-        self.sent: List[Dict[str, Any]] = []
-        self.fail_next = False
-
-    def send(
-        self,
-        to_emails: List[str],
-        subject: str,
-        body: str,
-        *,
-        attachments: Optional[List[Dict[str, Any]]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        to = [e.strip() for e in (to_emails or []) if (e or "").strip()]
-        if not to or not (subject or "").strip() or not (body or "").strip():
-            return {"ok": False, "provider": self.name, "provider_id": "", "error": "invalid_email"}
-        if self.fail_next:
-            self.fail_next = False
-            return {"ok": False, "provider": self.name, "provider_id": "", "error": "mock_provider_down"}
-        digest = hashlib.sha256(f"{','.join(to)}:{subject}:{time.time()}".encode("utf-8")).hexdigest()[:16]
-        provider_id = f"email_{digest}"
-        self.sent.append({
-            "provider_id": provider_id,
-            "to": to,
-            "subject": subject,
-            "body_len": len(body),
-            "attachments": [
-                {"filename": a.get("filename") or "", "size": int(a.get("size") or 0)}
-                for a in (attachments or [])
-            ],
-            "metadata": dict(metadata or {}),
-            "ts": time.time(),
-        })
-        return {"ok": True, "provider": self.name, "provider_id": provider_id, "error": "", "to": to}
-
-
-MOCK_EMAIL = MockEmailProvider()
+# MOCK_EMAIL is the process-wide singleton from delivery_providers (shared with
+# the fail-closed resolver). Production resolves a real provider fail-closed:
+# missing credentials => provider_not_configured, nothing sent.
 
 
 def one_push_approve_send_email(
@@ -1072,7 +1044,7 @@ def one_push_approve_send_email(
     authority: Any,
     item_id: str,
     actor: str,
-    provider: Optional[MockEmailProvider] = None,
+    provider: Optional[Any] = None,
     agent_id: str = "closer",
     rate_allow: Optional[Any] = None,
     chain_next: Optional[Any] = None,
@@ -1087,13 +1059,25 @@ def one_push_approve_send_email(
 
     require_preapproval=True is the plain send path: it refuses when the current
     recipients/body/attachment no longer match what was approved.
+
+    Fail-closed: when no provider is injected and no real credentials are set,
+    the send returns provider_not_configured and nothing is transmitted.
     """
     tid = (tenant_id or "").strip().lower()
     if not tid:
         raise ProposalFollowupError("invalid_request", "tenant_id required")
     if not actor:
         raise ProposalFollowupError("invalid_request", "actor required (human one-push)")
-    provider = provider or MOCK_EMAIL
+    if provider is None:
+        resolved = resolve_email_provider()
+        if not resolved.get("ok"):
+            result = resolved.get("result") or {}
+            raise ProposalFollowupError(
+                PROVIDER_NOT_CONFIGURED,
+                result.get("message") or "Email provider not configured.",
+                provider=result.get("provider") or "none",
+            )
+        provider = resolved["instance"]
 
     try:
         rec = store.get(tid, item_id, include_attachment_data=True)
@@ -1161,11 +1145,20 @@ def one_push_approve_send_email(
         authority_state="human_approved",
     )
 
+    # Attachment honesty: pass the full record (with data_b64) so the provider
+    # can attach real PDF bytes. attachment_meta strips bytes for screens only.
+    send_attachments: List[Dict[str, Any]] = []
+    if attachment:
+        if attachment_is_real(attachment):
+            send_attachments = [attachment]
+        # Filename-only (content_pending) attachments are NOT attached and the
+        # body must not claim they are (build_body already enforces this).
+
     sent = provider.send(
         to,
         subject,
         body,
-        attachments=[attachment_meta(attachment)] if attachment else [],
+        attachments=send_attachments,
         metadata={"item_id": rec.get("id"), "opportunity_id": rec.get("opportunity_id") or ""},
     )
     if not sent.get("ok"):
