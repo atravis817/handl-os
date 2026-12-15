@@ -94,10 +94,10 @@ THIRD_PARTY, HANDOFF_FOR_ACQUIRER, CHANGELOG, .env.example, LICENSE.
   handlos.app, handl.so, handlhq.com, handlsales.com, handlpipeline.com).
   USPTO TESS search remains a manual step (HANDL / HANDL OS, classes 009/042).
   Trademark distinctiveness of "Handl" is weak and the DNS namespace is
-  crowded. **Marketability gap:** no owned domain blocks (a) branded buyer
-  demos/email, (b) Resend sending domain with DKIM/SPF (Gate 7 real email),
-  (c) brand trust. Decision needed: acquire a held name, sweep for a
-  distinctive available variant, or rename before buyer outreach.
+  crowded. Decision 2026-12-14: product name **handl-os**. Availability swept —
+  handl-os.com/.app/.dev/.ai/.io all clear (no registration, no A record).
+  Register handl-os.com; setup steps in docs/DNS_SENDING_DOMAIN.md. Remaining
+  owner action: purchase the registration (~$15).
 - **Drafts prepared (counsel review required before use):**
   docs/legal/AUTHORSHIP_STATEMENT.md (signature block),
   docs/legal/PRIVACY_POLICY.md (dealer=controller, HANDL=data processor,
