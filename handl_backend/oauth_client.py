@@ -65,6 +65,17 @@ OAUTH_PROVIDERS: List[OAuthProvider] = [
 
 PROVIDER_BY_ID = {p.id: p for p in OAUTH_PROVIDERS}
 
+# Identity (sign-in) OAuth: Google / Microsoft. Separate from data-connector scopes.
+LOGIN_PROVIDER_IDS = ("google", "microsoft")
+LOGIN_SCOPES = {
+    "google": "openid email profile",
+    "microsoft": "openid email profile",
+}
+IDENTITY_URLS = {
+    "google": "https://openidconnect.googleapis.com/v1/userinfo",
+    "microsoft": "https://graph.microsoft.com/oidc/userinfo",
+}
+
 
 def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
@@ -225,6 +236,52 @@ def build_authorize_url(provider: OAuthProvider, client_id: str, redirect_uri: s
     if provider.id == "microsoft":
         params["prompt"] = "select_account"
     return provider.authorize_url + "?" + urllib.parse.urlencode(params)
+
+
+def build_login_authorize_url(provider_id: str, client_id: str, redirect_uri: str, state: str, pkce: Dict[str, str]) -> str:
+    """Authorize URL for OAuth LOGIN (identity scopes, PKCE S256)."""
+    prov = PROVIDER_BY_ID.get(provider_id)
+    if not prov:
+        raise ValueError("unknown_provider")
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": LOGIN_SCOPES.get(provider_id, "openid email profile"),
+        "state": state,
+        "code_challenge": pkce["challenge"],
+        "code_challenge_method": pkce["method"],
+    }
+    if provider_id in ("google", "microsoft"):
+        params["prompt"] = "select_account"
+    return prov.authorize_url + "?" + urllib.parse.urlencode(params)
+
+
+def fetch_identity(provider_id: str, access_token: str) -> Dict[str, Any]:
+    """Resolve the signed-in identity from the provider.
+
+    Returns {email, email_verified, subject}. Never logs or returns tokens.
+    """
+    url = IDENTITY_URLS.get(provider_id or "")
+    if not url or not access_token:
+        return {}
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {access_token}", "User-Agent": USER_AGENT},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(data, dict):
+        return {}
+    verified = data.get("email_verified")
+    if isinstance(verified, str):
+        verified = verified.strip().lower() in ("true", "1", "yes")
+    return {
+        "email": (data.get("email") or "").strip().lower(),
+        "email_verified": bool(verified),
+        "subject": (data.get("sub") or data.get("id") or "").strip()[:255],
+    }
 
 
 def exchange_code(provider: OAuthProvider, client_id: str, client_secret: str, code: str, redirect_uri: str, verifier: str) -> Dict[str, Any]:

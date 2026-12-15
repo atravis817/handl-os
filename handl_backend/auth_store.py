@@ -79,6 +79,16 @@ class AuthStore:
         )
         if not self._has_col("users", "role"):
             self._conn.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'owner'")
+        if not self._has_col("users", "has_password"):
+            self._conn.execute("ALTER TABLE users ADD COLUMN has_password INTEGER DEFAULT 1")
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS login_methods (
+                email TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                linked_at REAL NOT NULL,
+                PRIMARY KEY (email, provider))"""
+        )
         self._conn.commit()
         dbmod.ensure_schema(str(self.db_path))
 
@@ -99,6 +109,32 @@ class AuthStore:
         self._conn.commit()
         return True
 
+    def create_user_oauth(self, email: str) -> bool:
+        """Register an OAuth-only account (no usable password yet). False if exists."""
+        email = (email or "").strip().lower()
+        if not email or self.get_user(email) is not None:
+            return False
+        # Unknowable random hash: password login can never succeed until set_password.
+        self._conn.execute(
+            "INSERT INTO users (email, password_hash, created_at, has_password) VALUES (?, ?, ?, 0)",
+            (email, hash_secret(secrets.token_urlsafe(32)), time.time()),
+        )
+        self._conn.commit()
+        return True
+
+    def has_password(self, email: str) -> bool:
+        """True when a password sign-in is available for this account."""
+        email = (email or "").strip().lower()
+        if not email:
+            return False
+        row = self._conn.execute(
+            "SELECT has_password, password_hash FROM users WHERE email = ?", (email,)
+        ).fetchone()
+        if not row:
+            return False
+        flag = row[0]
+        return True if flag is None else bool(int(flag))
+
     def delete_user(self, email: str) -> bool:
         email = (email or "").strip().lower()
         if not email:
@@ -107,6 +143,7 @@ class AuthStore:
         self._conn.execute("DELETE FROM users WHERE email = ?", (email,))
         self._conn.execute("DELETE FROM sessions WHERE email = ?", (email,))
         self._conn.execute("DELETE FROM verify_codes WHERE email = ?", (email,))
+        self._conn.execute("DELETE FROM login_methods WHERE email = ?", (email,))
         self._conn.commit()
         return existed
 
@@ -191,11 +228,12 @@ class AuthStore:
             self._conn.commit()
         return ok
 
-    def set_password(self, email: str, password: str) -> None:
-        """Create or replace a user's password (owner reset path)."""
-        self._conn.execute("DELETE FROM sessions WHERE email = ?", (email,))
+    def set_password(self, email: str, password: str, revoke_sessions: bool = True) -> None:
+        """Create or replace a user's password (owner reset or self-service set)."""
+        if revoke_sessions:
+            self._conn.execute("DELETE FROM sessions WHERE email = ?", (email,))
         self._conn.execute(
-            "INSERT OR REPLACE INTO users (email, password_hash, created_at) VALUES (?, ?, ?)",
+            "INSERT OR REPLACE INTO users (email, password_hash, created_at, has_password) VALUES (?, ?, ?, 1)",
             (email, hash_secret(password), time.time()),
         )
         self._conn.commit()
@@ -255,6 +293,46 @@ class AuthStore:
             "SELECT COUNT(*) FROM sessions WHERE email = ?", (email,)
         ).fetchone()
         return int(row[0] if row else 0)
+
+    # ---- login methods (password + OAuth identity links) ----
+
+    def link_login_method(self, email: str, provider: str, subject: str = "") -> None:
+        email = (email or "").strip().lower()
+        provider = (provider or "").strip().lower()
+        if not email or not provider:
+            return
+        self._conn.execute(
+            "INSERT OR REPLACE INTO login_methods (email, provider, subject, linked_at) VALUES (?, ?, ?, ?)",
+            (email, provider, (subject or "").strip()[:255], time.time()),
+        )
+        self._conn.commit()
+
+    def unlink_login_method(self, email: str, provider: str) -> bool:
+        email = (email or "").strip().lower()
+        provider = (provider or "").strip().lower()
+        if not email or not provider:
+            return False
+        cur = self._conn.execute(
+            "DELETE FROM login_methods WHERE email = ? AND provider = ?", (email, provider)
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def list_login_methods(self, email: str) -> list:
+        """Password (when set) plus linked OAuth providers. Never includes secrets."""
+        email = (email or "").strip().lower()
+        out = []
+        if self.has_password(email):
+            out.append({"provider": "password", "subject": "", "linked_at": 0.0})
+        if not email:
+            return out
+        rows = self._conn.execute(
+            "SELECT provider, subject, linked_at FROM login_methods WHERE email = ? ORDER BY provider",
+            (email,),
+        ).fetchall()
+        for row in rows:
+            out.append({"provider": row[0], "subject": row[1] or "", "linked_at": float(row[2] or 0.0)})
+        return out
 
     # ---- verification codes ----
 
