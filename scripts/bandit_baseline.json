@@ -1,7 +1,7 @@
 {
   "version": 2,
   "generated": "2026-12-15",
-  "note": "Justified medium findings (B608/B310/B104). Code hashes use line-number-normalized snippets so the baseline survives unrelated edits. See docs/SECURITY.md Bandit triage.",
+  "note": "Justified B608/B310/B104 mediums. New findings must be justified here or fixed.",
   "count": 30,
   "findings": [
     {
@@ -213,6 +213,14 @@
       "code_sha256_16": "df952ef8a6b9083c",
       "issue": "Possible SQL injection vector through string-based query construction.",
       "justification": "code-controlled SQL identifier fragments only; values use ? placeholders"
+    },
+    {
+      "test_id": "B310",
+      "filename": "handl_backend/oauth_client.py",
+      "line_number": 273,
+      "code_sha256_16": "cd43c83285966b1d",
+      "issue_text": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes is often unexpected.",
+      "justification": "B310 urlopen to fixed HTTPS OAuth provider endpoint (same class as existing B310 allowlist); see docs/SECURITY.md Bandit triage."
     }
   ]
 }

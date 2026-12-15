@@ -3,6 +3,18 @@
 All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
 `handl_backend/server.py`.
 
+## v2.2.6 (2026-12-15)
+- Full OAuth login (Google/Microsoft) in the auth modal: PKCE S256 + single-use
+  state (replay bug fixed), account link/create by provider-verified email,
+  personal org + trial for new accounts. Email/password path unchanged.
+- Account security controls: list login methods, disconnect OAuth login
+  (requires a password first if it is the only method), self-service set
+  password, sign-out-all.
+- Honest UI: Google/Microsoft sign-in buttons show "Coming soon" until client
+  ids are configured; "Sign in with ..." only when real.
+- Independent marketability verification (gates 0-15) with evidence in
+  docs/VERIFICATION_REPORT.md.
+
 ## v2.2.5 (2026-12-15)
 - CAN-SPAM for commercial (sequence/nurture) email: sender identity, physical
   postal address field, working unsubscribe (`GET/POST /unsubscribe` with HMAC
