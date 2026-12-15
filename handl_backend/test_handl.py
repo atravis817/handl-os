@@ -1154,12 +1154,13 @@ class TestStaticRoutes(HttpTestBase):
         self.assertIn("readCsvFile", text)
         self.assertIn("v" + body.get("version", ""), text)
 
-    def test_csp_allows_event_handlers_but_not_inline_script(self) -> None:
+    def test_csp_blocks_inline_event_handlers_and_scripts(self) -> None:
         req = urllib.request.Request(self.url("/"), method="GET")
         with urllib.request.urlopen(req) as resp:
             csp = resp.headers.get("Content-Security-Policy", "")
         self.assertIn("script-src", csp)
-        self.assertIn("script-src-attr 'unsafe-inline'", csp)
+        self.assertNotIn("script-src-attr 'unsafe-inline'", csp)
+        self.assertNotIn("script-src-attr 'unsafe-hashes'", csp)
         self.assertIn("nonce-", csp)
 
     def test_unknown_admin_paths_are_401_not_kill_switch(self) -> None:
@@ -7182,6 +7183,134 @@ class TestTenantDeletePurgesEverything(HttpTestBase):
         self.assertEqual(self._count_tenant_rows(tid), 0, "tenant rows must be fully purged")
         self.assertFalse(self.runtime.kill_switch.has_api_key(tid))
         self.assertFalse(self.runtime.kill_switch.has_site_token(tid))
+
+
+class TestPhase2CspDelegatedHandlers(HttpTestBase):
+    """Close the Phase 2 CSP gap: no inline on* handlers, script-src-attr locked down."""
+
+    def test_index_html_has_no_inline_event_handler_attributes(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        for attr in (
+            "onclick=",
+            "onchange=",
+            "oninput=",
+            "onsubmit=",
+            "onload=",
+            "onerror=",
+            "onmouseover=",
+            "onkeydown=",
+            "onfocus=",
+            "onblur=",
+            "ondblclick=",
+            "oncontextmenu=",
+        ):
+            self.assertNotIn(attr, html, f"inline {attr} still present in served HTML")
+
+    def test_index_uses_data_action_and_one_click_listener(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn('data-action="show-tab"', html)
+        self.assertIn("HANDL_ACTIONS", html)
+        self.assertIn("dispatchHandlAction", html)
+        # Exactly one delegated click listener for data-action.
+        self.assertEqual(html.count("document.addEventListener('click', (e) => {\n  const el = e.target.closest('[data-action]');"), 1)
+
+    def test_every_nav_tab_still_present(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        for tab in (
+            "movement",
+            "mission",
+            "queue",
+            "inbox",
+            "relay",
+            "pipeline",
+            "miner",
+            "voice",
+            "plugins",
+            "audit",
+            "account",
+        ):
+            self.assertIn(f'id="tab-{tab}"', html, f"missing tab pane {tab}")
+            self.assertIn(f'data-tab="{tab}"', html, f"missing nav for {tab}")
+
+    def test_server_cta_action_is_allowlisted_name_not_js(self) -> None:
+        cookie = self._login_fresh("csp-cta@example.com")
+        code, body, _ = self._raw_get("/", headers={"Cookie": cookie})
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertIn("HANDL_ACTIONS", html)
+        self.assertIn("open-csv-input", html)
+        self.assertIn("run-triage", html)
+        # Mission checklist ships action names, not raw JS statements.
+        code, m, _ = self.request("/mission", method="GET", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        steps = (m.get("checklist") or {}).get("steps") or []
+        self.assertGreaterEqual(len(steps), 1)
+        for step in steps:
+            action = step.get("cta_action") or ""
+            self.assertTrue(action)
+            self.assertNotIn("document.", action)
+            self.assertNotIn("(", action)
+            self.assertNotIn(";", action)
+
+    def test_adoption_and_checklist_cta_actions_are_action_names(self) -> None:
+        from adoption import SETUP_STEPS
+        for step in SETUP_STEPS:
+            action = step.get("cta_action") or ""
+            self.assertTrue(action)
+            self.assertNotIn("(", action, f"cta_action must be an action id, got {action!r}")
+            self.assertNotIn(";", action)
+            self.assertNotIn("document.", action)
+
+    def test_extracted_script_passes_node_check(self) -> None:
+        import re
+        import subprocess
+        import tempfile
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+        self.assertGreaterEqual(len(scripts), 1)
+        js = max(scripts, key=len)
+        self.assertIn("HANDL_ACTIONS", js)
+        self.assertIn("function showTab", js)
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(js)
+            path = fh.name
+        try:
+            r = subprocess.run(["node", "--check", path], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        finally:
+            os.unlink(path)
+
+    def test_csp_header_on_health_has_no_script_src_attr_unsafe_inline(self) -> None:
+        _, _, hdrs = self._raw_get("/health")
+        csp = hdrs.get("Content-Security-Policy", "")
+        self.assertNotIn("script-src-attr 'unsafe-inline'", csp)
+        self.assertIn("script-src", csp)
+
+    def test_unknown_data_action_is_present_and_noop_safe(self) -> None:
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        # dispatchHandlAction returns false for unknown names (no throw).
+        self.assertIn("if (typeof fn !== 'function') return false;", html)
+
+    def test_owner_page_has_no_inline_handlers(self) -> None:
+        # Owner Command Center HTML is built in server.py; assert source too.
+        import inspect
+        import server
+        src = inspect.getsource(server)
+        start = src.index("owner_html = self._html_with_nonce")
+        end = src.index("</script></body></html>", start)
+        block = src[start:end]
+        self.assertNotIn("onclick=", block)
+        self.assertNotIn("onchange=", block)
+        self.assertIn("OWNER_ACTIONS", block)
 
 
 if __name__ == "__main__":

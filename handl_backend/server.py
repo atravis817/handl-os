@@ -974,32 +974,32 @@ def create_handler(runtime: HandlRuntime):
     <img src="/logo.png" width="38" height="38" style="border-radius:10px;" alt="Handl OS" />
     Handl OS
   </div>
-    <button class="nav-btn active" id="navMovementBtn" data-tab="movement" onclick="showTab('movement', this)">◎ Movement</button>
-    <button class="nav-btn" data-tab="mission" onclick="showTab('mission', this)">⚡ Mission Control</button>
-    <button class="nav-btn" data-tab="queue" onclick="showTab('queue', this)">✅ Sign-Off Queue</button>
-    <button class="nav-btn" data-tab="inbox" onclick="showTab('inbox', this)">📬 Inbox</button>
-    <button class="nav-btn" data-tab="relay" onclick="showTab('relay', this)">🤖 Relay Helper</button>
-    <button class="nav-btn" data-tab="pipeline" onclick="showTab('pipeline', this)">📊 Pipeline & Stages</button>
-    <button class="nav-btn" data-tab="miner" onclick="showTab('miner', this)">⛏️ Opportunity Miner</button>
-    <button class="nav-btn" data-tab="voice" onclick="showTab('voice', this)">🎙️ Voice Coaching</button>
-    <button class="nav-btn" id="navIntakeBtn" data-tab="intake" onclick="showTab('intake', this)">📥 Intake · Style</button>
-    <button class="nav-btn" data-tab="plugins" id="navPluginsBtn" onclick="showTab('plugins', this)">🔌 Tech Stack & Vault</button>
-    <button class="nav-btn" data-tab="audit" onclick="showTab('audit', this)">📜 Audit & Autonomy Log</button>
-    <button class="nav-btn" data-tab="account" onclick="showTab('account', this)">👤 Account & Billing</button>
-    <button class="nav-btn hidden" data-tab="owner" id="navOwnerBtn" onclick="showTab('owner', this)">🛡️ Command Center</button>
+    <button class="nav-btn active" id="navMovementBtn" data-tab="movement" data-action="show-tab">◎ Movement</button>
+    <button class="nav-btn" data-tab="mission" data-action="show-tab">⚡ Mission Control</button>
+    <button class="nav-btn" data-tab="queue" data-action="show-tab">✅ Sign-Off Queue</button>
+    <button class="nav-btn" data-tab="inbox" data-action="show-tab">📬 Inbox</button>
+    <button class="nav-btn" data-tab="relay" data-action="show-tab">🤖 Relay Helper</button>
+    <button class="nav-btn" data-tab="pipeline" data-action="show-tab">📊 Pipeline & Stages</button>
+    <button class="nav-btn" data-tab="miner" data-action="show-tab">⛏️ Opportunity Miner</button>
+    <button class="nav-btn" data-tab="voice" data-action="show-tab">🎙️ Voice Coaching</button>
+    <button class="nav-btn" id="navIntakeBtn" data-tab="intake" data-action="show-tab">📥 Intake · Style</button>
+    <button class="nav-btn" data-tab="plugins" id="navPluginsBtn" data-action="show-tab">🔌 Tech Stack & Vault</button>
+    <button class="nav-btn" data-tab="audit" data-action="show-tab">📜 Audit & Autonomy Log</button>
+    <button class="nav-btn" data-tab="account" data-action="show-tab">👤 Account & Billing</button>
+    <button class="nav-btn hidden" data-tab="owner" id="navOwnerBtn" data-action="show-tab">🛡️ Command Center</button>
 
   </div>
-  <button id="installBtn" class="nav-btn hidden" onclick="installPwa()" style="margin-bottom:8px;">⬇️ Install App</button>
+  <button id="installBtn" class="nav-btn hidden" data-action="install-pwa" style="margin-bottom:8px;">⬇️ Install App</button>
   <div id="subPill" class="kill-box muted" title="Subscription status" style="display:flex;flex-direction:column;align-items:stretch;padding:8px 10px;font-size:12px;color:var(--muted);gap:4px;">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
-      <span onclick="document.getElementById('authModal').classList.remove('hidden')" title="Click to Sign In / Sign Up" style="display:flex;align-items:center;gap:6px;cursor:pointer;min-width:0;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;flex-shrink:0;"></span><span id="subPillText">Not signed in</span></span>
+      <span data-action="open-auth-modal" title="Click to Sign In / Sign Up" style="display:flex;align-items:center;gap:6px;cursor:pointer;min-width:0;"><span id="killDot" style="width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;flex-shrink:0;"></span><span id="subPillText">Not signed in</span></span>
       <div class="subPillActions">
-        <button class="btn btn-ghost btn-sm" title="Setup Tour" onclick="startTour()">❓</button>
-        <button class="btn btn-ghost btn-sm" title="Send QA feedback to Handl" onclick="sendFeedback()">💬</button>
-        <button class="btn btn-ghost btn-sm" id="mobileThemeBtn" title="Switch light / dark" onclick="toggleTheme()">Theme</button>
+        <button class="btn btn-ghost btn-sm" title="Setup Tour" data-action="start-tour">❓</button>
+        <button class="btn btn-ghost btn-sm" title="Send QA feedback to Handl" data-action="send-feedback">💬</button>
+        <button class="btn btn-ghost btn-sm" id="mobileThemeBtn" title="Switch light / dark" data-action="toggle-theme">Theme</button>
       </div>
     </div>
-    <button id="signOutBtn" class="btn btn-ghost btn-sm hidden signOutRow" onclick="signOut()">Sign Out</button>
+    <button id="signOutBtn" class="btn btn-ghost btn-sm hidden signOutRow" data-action="sign-out">Sign Out</button>
   </div>
   <div id="versionBar" title="Handl OS build" style="margin-top:8px;padding:0 12px;font-size:11px;color:var(--muted);opacity:0.55;letter-spacing:0.3px;">v__HANDL_VERSION__</div>
 </aside>
@@ -1012,7 +1012,7 @@ def create_handler(runtime: HandlRuntime):
   <div id="trialBanner" class="hidden" role="status" style="display:none;align-items:center;gap:10px;margin:0 0 14px;padding:10px 14px;border-radius:12px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:var(--amber);font-size:12px;font-weight:600;letter-spacing:0.3px;">
     <span style="width:10px;height:10px;border-radius:50%;background:var(--amber);box-shadow:0 0 10px var(--amber);display:inline-block;flex-shrink:0;"></span>
     <span id="trialBannerText">Trial ends soon</span>
-    <button class="btn btn-sm" style="margin-left:auto;" onclick="openCheckout()">Subscribe</button>
+    <button class="btn btn-sm" style="margin-left:auto;" data-action="open-checkout">Subscribe</button>
   </div>
   <div id="tab-movement">
     <div class="top">
@@ -1022,8 +1022,8 @@ def create_handler(runtime: HandlRuntime):
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <span class="mv-chip" id="mvSendAuth" title="Send policy for this build">__SEND_AUTH_CHIP__</span>
-        <button type="button" class="btn btn-sm btn-ghost" id="mvExceptionToggle" aria-pressed="false" aria-label="Toggle exception-only digest" onclick="toggleExceptionOnly()">Exception-only: off</button>
-        <button class="btn btn-sm btn-ghost" id="mvRefreshBtn" aria-label="Refresh movement streams" onclick="loadMovement()">Refresh</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="mvExceptionToggle" aria-pressed="false" aria-label="Toggle exception-only digest" data-action="toggle-exception-only">Exception-only: off</button>
+        <button class="btn btn-sm btn-ghost" id="mvRefreshBtn" aria-label="Refresh movement streams" data-action="load-movement">Refresh</button>
       </div>
     </div>
     <div class="mv-wrap">
@@ -1059,7 +1059,7 @@ def create_handler(runtime: HandlRuntime):
         <p>AI-driven deal triage, compliance guardrails, and autonomous follow-up</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
-        <select id="modelSelect" aria-label="AI model provider" onchange="setModel()" class="field" style="padding:7px 10px;font-size:12px;">
+        <select id="modelSelect" aria-label="AI model provider" data-action="set-model" class="field" style="padding:7px 10px;font-size:12px;">
           <option value="auto-router">Model: Any (Auto-Router)</option>
           <option value="openai">Model: OpenAI</option>
           <option value="anthropic">Model: Anthropic</option>
@@ -1067,16 +1067,16 @@ def create_handler(runtime: HandlRuntime):
           <option value="grok">Model: Grok</option>
           <option value="local">Model: Local / Custom</option>
         </select>
-        <button class="btn btn-ghost" id="langBtn" onclick="toggleLang()">Language: EN</button>
-        <button class="btn" onclick="runTriage()">⚡ Sync &amp; Run Pipeline</button>
+        <button class="btn btn-ghost" id="langBtn" data-action="toggle-lang">Language: EN</button>
+        <button class="btn" data-action="run-triage">⚡ Sync &amp; Run Pipeline</button>
       </div>
     </div>
     <div id="csvInput" class="hidden">
-      <textarea id="csvInputBox" placeholder="Paste your Salesforce CSV export here (Opportunity ID, Opportunity Name, Stage, Days in Stage, Track C, Open Cases), then click Sync &amp; Run Pipeline again." oninput="document.getElementById('csvInput').dataset.filled='1'"></textarea>
+      <textarea id="csvInputBox" placeholder="Paste your Salesforce CSV export here (Opportunity ID, Opportunity Name, Stage, Days in Stage, Track C, Open Cases), then click Sync &amp; Run Pipeline again." data-action="mark-csv-filled"></textarea>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
-        <label class="file-label">📄 Choose CSV<input type="file" accept=".csv,text/csv" onchange="readCsvFile(this.files[0])" /></label>
-        <button class="btn btn-sm btn-ghost" onclick="exportPipelineCsv()">Export pipeline CSV</button>
-        <button class="btn btn-sm btn-ghost" onclick="exportQueueCsv()">Export queue CSV</button>
+        <label class="file-label">📄 Choose CSV<input type="file" accept=".csv,text/csv" data-action="read-csv-file" /></label>
+        <button class="btn btn-sm btn-ghost" data-action="export-pipeline-csv">Export pipeline CSV</button>
+        <button class="btn btn-sm btn-ghost" data-action="export-queue-csv">Export queue CSV</button>
       </div>
     </div>
 
@@ -1093,11 +1093,11 @@ def create_handler(runtime: HandlRuntime):
           <h2>Movement now</h2>
           <span style="font-size:11px;color:var(--muted);">Itemized process streams · open Movement for the full picture</span>
         </div>
-        <button class="btn btn-sm btn-ghost" onclick="showTab('movement', navBtn('movement'))">Open Movement</button>
+        <button class="btn btn-sm btn-ghost" data-action="show-tab" data-tab="movement">Open Movement</button>
       </div>
       <div id="movementStrip" class="mv-hero" style="margin-top:4px;"><span class="mv-chip">Loading movement…</span></div>
     </div>
-    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" onclick="showTab('plugins', document.getElementById('navPluginsBtn'))">
+    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" data-action="show-tab" data-tab="plugins">
       <div style="display:flex;align-items:center;gap:10px;">
         <span style="font-size:18px;">🔄</span>
         <div style="flex:1;">
@@ -1148,7 +1148,7 @@ def create_handler(runtime: HandlRuntime):
           <h2>Named agents</h2>
           <span style="font-size:11px;color:var(--muted);">Miner · Triage · Relay · Closer · Hygiene — every write goes through the Sign-Off Queue</span>
         </div>
-        <button class="btn btn-sm btn-ghost" onclick="loadAgents(true)">Refresh</button>
+        <button class="btn btn-sm btn-ghost" data-action="load-agents">Refresh</button>
       </div>
       <div id="agentsList"><p class="empty-state">Loading agents…</p></div>
     </div>
@@ -1160,8 +1160,8 @@ def create_handler(runtime: HandlRuntime):
           <span style="font-size:11px;color:var(--muted);">Multi-step follow-up: draft + task + delay · stop on reply</span>
         </div>
         <div style="display:flex;gap:6px;">
-          <button class="btn btn-sm btn-ghost" onclick="loadSequences()">Refresh</button>
-          <button class="btn btn-sm" onclick="advanceSequences()">Run due steps</button>
+          <button class="btn btn-sm btn-ghost" data-action="load-sequences">Refresh</button>
+          <button class="btn btn-sm" data-action="advance-sequences">Run due steps</button>
         </div>
       </div>
       <div id="sequencesList"><p class="empty-state">No sequences yet. Create one below or use the Welcome cadence.</p></div>
@@ -1169,8 +1169,8 @@ def create_handler(runtime: HandlRuntime):
         <select id="seqPick" class="field" style="min-width:170px;" aria-label="Sequence"><option value="">Welcome cadence</option></select>
         <input id="seqOpp" class="field" placeholder="Opportunity ID (e.g. OPP-001)" style="flex:1;min-width:150px;" />
         <input id="seqEmail" class="field" placeholder="Contact email (optional)" style="flex:1;min-width:150px;" />
-        <button class="btn btn-sm" onclick="enrollSequence()">Enroll</button>
-        <button class="btn btn-sm btn-ghost" onclick="openIntakeForm()">Open intake form</button>
+        <button class="btn btn-sm" data-action="enroll-sequence">Enroll</button>
+        <button class="btn btn-sm btn-ghost" data-action="open-intake-form">Open intake form</button>
       </div>
     </div>
 
@@ -1186,12 +1186,12 @@ def create_handler(runtime: HandlRuntime):
       <div id="staleControls">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
           <select id="stalePreset" class="field" style="flex:1;min-width:180px;" aria-label="Stale report filter preset"></select>
-          <button type="button" class="btn btn-sm btn-ghost" onclick="loadStalePresets()">Refresh presets</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="load-stale-presets">Refresh presets</button>
         </div>
         <textarea id="staleCsv" placeholder="Paste a Salesforce Opportunity export with Last Activity, Owner, Stage, Created Date, Billing State and optional primary-contact columns. Read-only; nothing is written back." style="height:74px;"></textarea>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
-          <label class="file-label">📄 Opportunity CSV<input type="file" accept=".csv,text/csv" onchange="readStaleCsv(this)" /></label>
-          <label class="file-label">👤 Contact Roles CSV (optional)<input type="file" accept=".csv,text/csv" onchange="readStaleContactsCsv(this)" /></label>
+          <label class="file-label">📄 Opportunity CSV<input type="file" accept=".csv,text/csv" data-action="read-stale-csv" /></label>
+          <label class="file-label">👤 Contact Roles CSV (optional)<input type="file" accept=".csv,text/csv" data-action="read-stale-contacts-csv" /></label>
           <span style="font-size:11px;color:var(--muted);">Primary contact joins fill name, phone, mobile, email, mailing address.</span>
         </div>
         <textarea id="staleContactsCsv" placeholder="Optional second CSV: Contact Roles / primary contacts keyed by Opportunity ID. Primary = True wins." style="height:54px;margin-top:8px;"></textarea>
@@ -1208,17 +1208,17 @@ def create_handler(runtime: HandlRuntime):
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
           <input id="staleVoice" class="field" style="flex:1;min-width:200px;" placeholder="Relay / voice command: add stage 3 · exclude Dana Manager · 60 days · NY only" />
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="applyStaleVoice()">Apply &amp; re-run</button>
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="apply-stale-voice">Apply &amp; re-run</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
-          <button type="button" class="btn btn-sm stale-pro-action" onclick="generateStaleReport()">Generate report</button>
+          <button type="button" class="btn btn-sm stale-pro-action" data-action="generate-stale-report">Generate report</button>
           <select id="staleExportRep" class="field" style="min-width:140px;" aria-label="Export one rep"></select>
           <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="xlsx">Export .xlsx</button>
           <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="pdf">Export PDF</button>
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="handoffStaleReport()">Draft-only handoff</button>
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="handoff-stale-report">Draft-only handoff</button>
           <input id="stalePresetName" class="field" style="flex:1;min-width:130px;" placeholder="Save current filters as preset" />
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="saveStalePreset()">Save preset</button>
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" onclick="deleteStalePreset()">Delete preset</button>
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="save-stale-preset">Save preset</button>
+          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="delete-stale-preset">Delete preset</button>
         </div>
         <div id="staleSummary" style="margin-top:12px;"><p class="empty-state">Upload a Salesforce opportunity CSV to build a read-only stale list. Last Activity decides stale; Last Modified only changes on system updates.</p></div>
         <div id="staleReps" style="margin-top:8px;"></div>
@@ -1270,8 +1270,8 @@ def create_handler(runtime: HandlRuntime):
     <div class="top">
       <div><h1>Sign-Off Queue</h1><p>Agent drafts land here. Open in Mail or ask Relay to refine.</p></div>
       <div style="display:flex;gap:8px;">
-        <button class="btn btn-ghost" onclick="approveSelected()">Approve Selected</button>
-        <button id="approveAllBtn" class="btn btn-green" onclick="approveAll()">Select All · Approve</button>
+        <button class="btn btn-ghost" data-action="approve-selected">Approve Selected</button>
+        <button id="approveAllBtn" class="btn btn-green" data-action="approve-all">Select All · Approve</button>
       </div>
     </div>
     <div class="card">
@@ -1295,16 +1295,16 @@ def create_handler(runtime: HandlRuntime):
         <input id="intakeFilename" class="field" placeholder="filename (e.g. site-bill.jpg)" />
         <textarea id="intakeText" class="field" rows="5" placeholder="Paste transcript, OCR text, or template body. Use double-brace placeholders in templates."></textarea>
         <input id="intakeOpp" class="field" placeholder="Opportunity ID (optional)" />
-        <button class="btn btn-green" id="intakeSubmitBtn" onclick="submitIntake()">Submit intake to draft</button>
+        <button class="btn btn-green" id="intakeSubmitBtn" data-action="submit-intake">Submit intake to draft</button>
       </div>
       <div id="intakeResult" style="margin-top:12px;font-size:12px;color:var(--muted);"></div>
     </div>
     <div class="card" style="margin-bottom:14px;">
-      <div class="card-head"><h2>Style profile</h2><button class="btn btn-sm btn-ghost" onclick="loadStyle()">Refresh</button></div>
+      <div class="card-head"><h2>Style profile</h2><button class="btn btn-sm btn-ghost" data-action="load-style">Refresh</button></div>
       <div id="styleProfile"><p class="empty-state">Approve a draft and Handl learns how you speak.</p></div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>Recent sealed intake</h2><button class="btn btn-sm btn-ghost" onclick="loadIntake()">Refresh</button></div>
+      <div class="card-head"><h2>Recent sealed intake</h2><button class="btn btn-sm btn-ghost" data-action="load-intake">Refresh</button></div>
       <div id="intakeList"><p class="empty-state">No intake yet.</p></div>
     </div>
   </div>
@@ -1312,7 +1312,7 @@ def create_handler(runtime: HandlRuntime):
   <div id="tab-inbox" class="hidden">
     <div class="top"><div><h1>Inbox</h1><p>Mail captured from your desktop — live, no API keys</p></div></div>
     <div class="card">
-      <div class="card-head"><h2>Messages</h2><button class="btn btn-sm btn-ghost" onclick="loadMailbox()">Refresh</button></div>
+      <div class="card-head"><h2>Messages</h2><button class="btn btn-sm btn-ghost" data-action="load-mailbox">Refresh</button></div>
       <div id="mailboxList"><p class="empty-state">Open Handl.app on your Mac with Mail running — messages appear here.</p></div>
     </div>
   </div>
@@ -1322,7 +1322,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="card">
       <div style="display:flex;gap:8px;">
         <input id="helperInput" type="text" placeholder="Ask Relay or search email context (e.g. 'email: Alex Rivera', 'What is stuck in Stage 4?')" class="field" style="flex:1;padding:9px 12px;font-size:13px;" />
-        <button class="btn" onclick="askHelper()">Ask Relay</button>
+        <button class="btn" data-action="ask-helper">Ask Relay</button>
       </div>
       <div id="helperReply" style="margin-top:14px;font-size:13px;color:var(--muted);"></div>
     </div>
@@ -1333,8 +1333,8 @@ def create_handler(runtime: HandlRuntime):
       <div><h1>Tech Stack &amp; Retention Vault</h1><p>Handl reads whatever is open in your OS browser and keeps it in sync. No CSV required.</p></div>
     </div>
     <div class="card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-      <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." oninput="renderPlugins()" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
-      <select id="pluginCatFilter" aria-label="Plugin category filter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+      <input id="pluginSearch" type="text" placeholder="Search apps (e.g. Roofr, Salesforce, HubSpot)..." data-action="render-plugins" style="flex:1;min-width:200px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
+      <select id="pluginCatFilter" aria-label="Plugin category filter" data-action="render-plugins" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
         <option value="ALL">All Categories</option>
         <option value="CRM">CRM</option>
         <option value="Home Services FSM">Home Services FSM</option>
@@ -1347,7 +1347,7 @@ def create_handler(runtime: HandlRuntime):
         <option value="Utility">Utility</option>
         <option value="AI Runtime">AI Runtime</option>
       </select>
-      <select id="pluginStatusFilter" aria-label="Plugin status filter" onchange="renderPlugins()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
+      <select id="pluginStatusFilter" aria-label="Plugin status filter" data-action="render-plugins" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;">
         <option value="ALL">All Statuses</option>
         <option value="CONNECTED">Connected</option>
         <option value="DISCONNECTED">Disconnected</option>
@@ -1363,12 +1363,12 @@ def create_handler(runtime: HandlRuntime):
         <option value="Financing">Financing</option>
         <option value="Email">Email</option>
       </select>
-      <button class="btn btn-sm" onclick="addCustomPlugin()">+ Add &amp; Connect</button>
+      <button class="btn btn-sm" data-action="add-custom-plugin">+ Add &amp; Connect</button>
     </div>
     <div class="card" id="phoneSync" style="margin-bottom:14px;">
       <div class="card-head"><h2>Phone (PWA)</h2><span style="font-size:11px;color:var(--muted);">Same Inbox & Pipeline as desktop</span></div>
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Your Mac's Handl.app feeds the cloud. This phone sees the same <strong>Inbox</strong> and <strong>Pipeline</strong> live. To capture from the phone itself, use iOS Shortcuts: run <em>Get Contents of URL</em> on <code>POST /import/page</code> with your Agent API key from Account &amp; Billing.</p>
-      <button class="btn btn-sm btn-ghost" onclick="showTab('inbox', navBtn('inbox'))">Open Inbox</button>
+      <button class="btn btn-sm btn-ghost" data-action="show-tab" data-tab="inbox">Open Inbox</button>
     </div>
     <div class="card" id="syncHero" style="margin-bottom:18px;border:1px solid rgba(99,102,241,0.45);background:linear-gradient(135deg,rgba(99,102,241,0.16),rgba(16,185,129,0.08));">
       <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
@@ -1378,8 +1378,8 @@ def create_handler(runtime: HandlRuntime):
           <p style="margin:0;font-size:13px;color:var(--muted);">Mac, Windows, iPhone, Android — keep Mail/Outlook/CRM open and Handl reads it. <strong>No extension, no CSV, no keys.</strong></p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" id="startSyncBtn" onclick="startDesktopSync()">Start desktop sync</button>
-          <a id="bookmarklet" href="#" onclick="return false;" class="btn btn-ghost" style="text-decoration:none;">Bookmarklet</a>
+          <button class="btn" id="startSyncBtn" data-action="start-desktop-sync">Start desktop sync</button>
+          <a id="bookmarklet" href="#" data-action="noop" class="btn btn-ghost" style="text-decoration:none;">Bookmarklet</a>
         </div>
       </div>
       <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);">
@@ -1426,14 +1426,14 @@ def create_handler(runtime: HandlRuntime):
           <label><input type="checkbox" class="mine-stage" aria-label="Stage 4" value="Stage 4" checked /> S4</label>
           <label><input type="checkbox" class="mine-stage" aria-label="Stage 5" value="Stage 5" /> S5</label>
         </div>
-        <button class="btn" onclick="runMiner()">⛏️ Mine &amp; Prompt Outreach</button>
+        <button class="btn" data-action="run-miner">⛏️ Mine &amp; Prompt Outreach</button>
       </div>
       <div style="margin-bottom:12px;">
         <textarea id="minerCsvInput" placeholder="Paste a Salesforce CSV export to mine (optional if you already ran Sync &amp; Run Pipeline)." style="height:60px;"></textarea>
       </div>
       <div style="display:flex;gap:8px;padding-top:10px;border-top:1px solid var(--border);">
         <input id="minerRelayInput" type="text" placeholder="Relay Customer &amp; Email Search (e.g. 'Alex Rivera', 'electric bill')" style="flex:1;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12px;" />
-        <button class="btn btn-ghost" onclick="askMinerRelay()">Ask Relay</button>
+        <button class="btn btn-ghost" data-action="ask-miner-relay">Ask Relay</button>
       </div>
       <div id="minerRelayReply" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
     </div>
@@ -1441,9 +1441,9 @@ def create_handler(runtime: HandlRuntime):
       <h3 style="margin:0 0 6px;">What are you here to do?</h3>
       <p style="margin:0;">Mine dormant leads by age and stage, or load the sample pipeline first.</p>
       <div class="intent-actions">
-        <button type="button" class="btn btn-sm" onclick="startSamplePipeline();showTab('miner', navBtn('miner'));">Load sample pipeline</button>
-        <button type="button" class="btn btn-sm btn-ghost" onclick="runMiner()">Run miner now</button>
-        <button type="button" class="btn btn-sm btn-ghost" onclick="showTab('mission', navBtn('mission'))">Back to Mission</button>
+        <button type="button" class="btn btn-sm" data-action="sample-then-miner">Load sample pipeline</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="run-miner">Run miner now</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="show-tab" data-tab="mission">Back to Mission</button>
       </div>
     </div></div></div>
   </div>
@@ -1452,11 +1452,11 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Voice Coaching &amp; Appointment Review</h1><p>Upload sales appointment audio, tie it to an opportunity, and get AI tactic ratings</p></div></div>
     <div class="card" style="margin-bottom:18px;">
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-        <select id="voiceOpp" aria-label="Opportunity for voice coaching" onchange="updateVoiceCta()" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
+        <select id="voiceOpp" aria-label="Opportunity for voice coaching" data-action="update-voice-cta" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;">
           <option value="">Connect CRM &amp; Sync Pipeline to load appointments</option>
         </select>
-        <label class="file-label">🎙️ Choose audio<input id="voiceFile" type="file" accept="audio/*" onchange="this.parentNode.childNodes[0].textContent = (this.files[0] ? '🎙️ ' + this.files[0].name : '🎙️ Choose audio'); updateVoiceCta()" /></label>
-        <button class="btn" id="voiceUploadBtn" onclick="analyzeVoice()" disabled>🎙️ Upload &amp; Rate Appointment</button>
+        <label class="file-label">🎙️ Choose audio<input id="voiceFile" type="file" accept="audio/*" data-action="voice-file-label" /></label>
+        <button class="btn" id="voiceUploadBtn" data-action="analyze-voice" disabled>🎙️ Upload &amp; Rate Appointment</button>
         <p id="voiceHelper" style="flex-basis:100%;margin:6px 0 0;font-size:11px;color:var(--muted);">Pick an opportunity and an audio file to enable rating.</p>
       </div>
     </div>
@@ -1467,8 +1467,8 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div>
       <div style="display:flex;gap:8px;align-items:center;">
         <span style="font-size:11px;color:var(--muted);">Retention: local SQLite + daily backup (14)</span>
-        <button class="btn btn-sm btn-ghost" onclick="exportAuditCsv()">CSV</button>
-        <button class="btn btn-sm btn-ghost" onclick="exportAuditJson()">JSON</button>
+        <button class="btn btn-sm btn-ghost" data-action="export-audit-csv">CSV</button>
+        <button class="btn btn-sm btn-ghost" data-action="export-audit-json">JSON</button>
       </div>
     </div>
     <div class="card" id="movementCard" style="margin-bottom:12px;">
@@ -1512,16 +1512,16 @@ def create_handler(runtime: HandlRuntime):
         <span class="tag" id="killSwitchTag">Checking…</span>
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn" id="subscribeBtn" onclick="openCheckout()">Subscribe ($49/mo · Stripe)</button>
-        <button class="btn btn-ghost hidden" id="manageBillingBtn" onclick="toast('Billing is active. Use your Stripe receipt or contact support to manage.', false)">Manage billing</button>
-        <button class="btn btn-ghost hidden" id="acctOwnerBtn" onclick="showTab('owner', document.getElementById('navOwnerBtn'))">Manage Subscription (Command Center)</button>
+        <button class="btn" id="subscribeBtn" data-action="open-checkout">Subscribe ($49/mo · Stripe)</button>
+        <button class="btn btn-ghost hidden" id="manageBillingBtn" data-action="billing-info">Manage billing</button>
+        <button class="btn btn-ghost hidden" id="acctOwnerBtn" data-action="show-tab" data-tab="owner">Manage Subscription (Command Center)</button>
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
       <div class="card-head"><h2>Roles & visibility</h2><span style="font-size:11px;color:var(--muted);">owner · manager · rep · field-tech</span></div>
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Reps and field-techs see their own (or unassigned) deals. Managers and owners see all. Sensitive routes — billing keys, agent live mode, scope changes — require owner or manager.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <select id="roleSelect" class="field" style="min-width:180px;" onchange="saveRole()">
+        <select id="roleSelect" class="field" style="min-width:180px;" data-action="save-role">
           <option value="owner">Owner — full control</option>
           <option value="manager">Manager — see all deals</option>
           <option value="rep">Rep — see own deals</option>
@@ -1534,8 +1534,8 @@ def create_handler(runtime: HandlRuntime):
       <div class="card-head"><h2>Security & sessions</h2><span style="font-size:11px;color:var(--muted);">SSO · 2FA · session controls</span></div>
       <div id="securityPanel" style="font-size:12px;color:var(--muted);">Loading security posture…</div>
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-ghost btn-sm" onclick="logoutAllSessions()">Sign out all sessions</button>
-        <button class="btn btn-ghost btn-sm" onclick="loadSecurity()">Refresh</button>
+        <button class="btn btn-ghost btn-sm" data-action="logout-all-sessions">Sign out all sessions</button>
+        <button class="btn btn-ghost btn-sm" data-action="load-security">Refresh</button>
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
@@ -1544,14 +1544,14 @@ def create_handler(runtime: HandlRuntime):
       <div id="flagsPanel" style="font-size:12px;color:var(--muted);">Loading flags…</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
         <input id="flagsInput" class="field" placeholder="e.g. adoption_coach, whats_new" style="flex:1;min-width:180px;" />
-        <button class="btn btn-sm" onclick="saveFlags()">Save flags</button>
+        <button class="btn btn-sm" data-action="save-flags">Save flags</button>
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
       <div class="card-head"><h2>Agent permissions</h2><span style="font-size:11px;color:var(--muted);">Per-tenant scope for named agents</span></div>
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Control how far Miner, Triage, Relay, Closer, and Hygiene can go. Every write still lands in the Sign-Off Queue unless you choose live writes.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <select id="agentScopeSelect" class="field" style="min-width:220px;" onchange="saveAgentScope()">
+        <select id="agentScopeSelect" class="field" style="min-width:220px;" data-action="save-agent-scope">
           <option value="read-only">Read-only — agents observe only</option>
           <option value="draft">Draft — agents draft, you approve</option>
           <option value="write-with-approve">Write with approve — auto-queue + disclaimer lock</option>
@@ -1566,13 +1566,13 @@ def create_handler(runtime: HandlRuntime):
       <div class="credit-meter"><span id="creditMeterBar" style="width:100%"></span></div>
       <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);">
         <span id="creditMeterText">Sign in to see credits</span>
-        <button class="btn btn-sm btn-ghost" onclick="loadCredits()">Refresh</button>
+        <button class="btn btn-sm btn-ghost" data-action="load-credits">Refresh</button>
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
       <div class="card-head"><h2>Trust center</h2><span style="font-size:11px;color:var(--muted);">Security posture & AI privacy</span></div>
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Encryption, tenant isolation, audit trail, subprocessors, and our never-train-on-your-data pledge.</p>
-      <button class="btn btn-ghost" onclick="showTrust()">View trust posture</button>
+      <button class="btn btn-ghost" data-action="show-trust">View trust posture</button>
       <div id="trustPanel" class="hidden" style="margin-top:12px;font-size:12px;color:var(--muted);"></div>
     </div>
     <div class="card" style="margin-top:18px;">
@@ -1580,9 +1580,9 @@ def create_handler(runtime: HandlRuntime):
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Give this to Zapier, n8n, Claude, GPT, or any agent. It can run triage, queue, and send as you.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <code id="publicApiKey" style="flex:1;min-width:200px;background:#09090b;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:11px;word-break:break-all;color:var(--muted);">Sign in to see your key</code>
-        <button class="btn" onclick="copyAgentKey()">Copy</button>
-        <button class="btn btn-ghost" id="revealKeyBtn" type="button" onclick="toggleRevealKey()">Reveal</button>
-        <button class="btn btn-ghost" type="button" onclick="rotateAgentKey()">Rotate key</button>
+        <button class="btn" data-action="copy-agent-key">Copy</button>
+        <button class="btn btn-ghost" id="revealKeyBtn" type="button" data-action="toggle-reveal-key">Reveal</button>
+        <button class="btn btn-ghost" type="button" data-action="rotate-agent-key">Rotate key</button>
       </div>
     </div>
     <div class="card" style="margin-top:18px;">
@@ -1590,9 +1590,9 @@ def create_handler(runtime: HandlRuntime):
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Put this in your form’s POST body as <code>site_token</code> (never in the URL). It can only create leads via /intake and /intake/agent — it cannot read your queue or call the API.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <code id="siteToken" style="flex:1;min-width:200px;background:#09090b;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:11px;word-break:break-all;color:var(--muted);">Sign in to see your site token</code>
-        <button class="btn" onclick="copySiteToken()">Copy</button>
-        <button class="btn btn-ghost" id="revealSiteTokenBtn" type="button" onclick="toggleRevealSiteToken()">Reveal</button>
-        <button class="btn btn-ghost" type="button" onclick="rotateSiteToken()">Rotate token</button>
+        <button class="btn" data-action="copy-site-token">Copy</button>
+        <button class="btn btn-ghost" id="revealSiteTokenBtn" type="button" data-action="toggle-reveal-site-token">Reveal</button>
+        <button class="btn btn-ghost" type="button" data-action="rotate-site-token">Rotate token</button>
       </div>
     </div>
     <div class="card admin-only hidden" style="margin-top:18px;">
@@ -1600,7 +1600,7 @@ def create_handler(runtime: HandlRuntime):
       <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Have an owner-issued code? Enter it here to unlock Handl Pro without Stripe.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <input id="accountOverrideCode" type="password" placeholder="Override code (e.g. HNDL-…)" style="flex:1;min-width:180px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;" />
-        <button class="btn" onclick="applyOverrideCode()">Apply Override</button>
+        <button class="btn" data-action="apply-override-code">Apply Override</button>
       </div>
       <p id="overrideSectionMsg" class="empty-state" style="display:none;padding:10px 0 0;"></p>
     </div>
@@ -1608,30 +1608,30 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-owner" class="hidden">
     <div class="top"><div><h1>Owner Command Center</h1><p>Admin only · subscribers, live status, Kill Switch</p></div>
-      <button class="btn btn-ghost" onclick="showTab('mission', navBtn('mission'))">← Back to app</button>
+      <button class="btn btn-ghost" data-action="show-tab" data-tab="mission">← Back to app</button>
     </div>
     <div class="card admin-gate" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="inAppAdmEmail" type="email" placeholder="Admin Email" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
       <input id="inAppAdmPass" type="password" placeholder="Admin Password" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
-      <button class="btn btn-sm" onclick="inAppAdminLogin()">Admin Sign In</button>
+      <button class="btn btn-sm" data-action="in-app-admin-login">Admin Sign In</button>
     </div>
     <div class="card admin-only hidden" style="margin-bottom:18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <input id="inAppNewTenant" type="email" placeholder="Subscriber Email (e.g. user@company.com)" style="min-width:240px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:12px;" />
-      <button class="btn btn-sm" onclick="const el=document.getElementById('inAppNewTenant');const v=(el.value||'').trim().toLowerCase();if(!v||!v.includes('@')){toast('Enter a valid email address.',true);return;}inAppSetEnt(v, true, 'active');el.value='';">+ Add Subscriber</button>
+      <button class="btn btn-sm" data-action="in-app-add-subscriber">+ Add Subscriber</button>
     </div>
     <div class="card"><div class="card-head"><h2>Subscribers &amp; Status</h2>
       <div id="tenantBulkBar" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-        <button class="btn btn-sm btn-ghost" onclick="tenantBulk('info')">View info</button>
-        <button class="btn btn-sm btn-green" onclick="tenantBulk('grant')">Grant Pro</button>
-        <button class="btn btn-sm btn-ghost" onclick="tenantBulk('suspend')">Suspend</button>
-        <button class="btn btn-sm btn-red" onclick="tenantBulk('delete')">Delete</button>
+        <button class="btn btn-sm btn-ghost" data-action="tenant-bulk" data-op="info">View info</button>
+        <button class="btn btn-sm btn-green" data-action="tenant-bulk" data-op="grant">Grant Pro</button>
+        <button class="btn btn-sm btn-ghost" data-action="tenant-bulk" data-op="suspend">Suspend</button>
+        <button class="btn btn-sm btn-red" data-action="tenant-bulk" data-op="delete">Delete</button>
         <select id="grantDays" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:11px;">
           <option value="0">Open-ended</option>
           <option value="30">30 days</option>
           <option value="90" selected>90 days</option>
           <option value="365">365 days</option>
         </select>
-        <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="showTenantEmails" onchange="loadInAppTenants()" /> Show emails</label>
+        <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="showTenantEmails" data-action="load-in-app-tenants" /> Show emails</label>
         <span id="tenantSelCount" style="font-size:11px;color:var(--muted);">0 selected</span>
       </div>
     </div>
@@ -1648,14 +1648,14 @@ def create_handler(runtime: HandlRuntime):
       <button type="button" class="btn btn-ghost btn-sm" id="authCloseBtn" aria-label="Close sign in">✕</button>
     </div>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
-    <form id="authForm" autocomplete="on" onsubmit="event.preventDefault();signIn();">
+    <form id="authForm" autocomplete="on" data-action="sign-in">
       <input id="loginEmail" type="email" name="email" autocomplete="username" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
       <input id="loginPass" type="password" name="password" autocomplete="current-password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
       <input id="verifyCode" type="text" maxlength="6" placeholder="Optional code (only if we emailed you)" class="hidden" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--accent);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
       <div style="display:flex;gap:8px;">
         <button type="submit" class="btn" style="flex:1;">Sign In</button>
-        <button type="button" class="btn btn-ghost" style="flex:1;" id="signUpBtn" onclick="signUp()">Sign Up ($49/mo)</button>
-        <button type="button" class="btn btn-green hidden" style="flex:1;" id="verifyBtn" onclick="verifyEmail()">Verify 6-Digit Code</button>
+        <button type="button" class="btn btn-ghost" style="flex:1;" id="signUpBtn" data-action="sign-up">Sign Up ($49/mo)</button>
+        <button type="button" class="btn btn-green hidden" style="flex:1;" id="verifyBtn" data-action="verify-email">Verify 6-Digit Code</button>
       </div>
     </form>
   </div>
@@ -1665,13 +1665,13 @@ def create_handler(runtime: HandlRuntime):
   <div class="card" style="width:380px;box-shadow:0 24px 60px rgba(0,0,0,0.5);border-radius:20px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <strong id="aiKeyTitle" style="font-size:15px;">Connect your AI</strong>
-      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('aiKeyModal').classList.add('hidden')">✕</button>
+      <button class="btn btn-ghost btn-sm" data-action="close-ai-key-modal">✕</button>
     </div>
     <p id="aiKeyHelp" style="font-size:12px;color:var(--muted);margin:0 0 12px;">Paste your API key. It stays on your workspace and powers Relay + drafts.</p>
     <input id="aiApiKey" type="password" placeholder="API key" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;">
-      <button class="btn" style="flex:1;" onclick="saveAiKey()">Connect</button>
-      <button class="btn btn-ghost" style="flex:1;" onclick="skipAiKey()">Use templates for now</button>
+      <button class="btn" style="flex:1;" data-action="save-ai-key">Connect</button>
+      <button class="btn btn-ghost" style="flex:1;" data-action="skip-ai-key">Use templates for now</button>
     </div>
     <p id="aiKeyStatus" style="font-size:11px;color:var(--muted);margin:10px 0 0;"></p>
   </div>
@@ -1680,13 +1680,13 @@ def create_handler(runtime: HandlRuntime):
   <div class="card" style="width:380px;box-shadow:0 24px 60px rgba(0,0,0,0.5);border-radius:20px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <strong id="apiKeyTitle" style="font-size:15px;">Integration API key</strong>
-      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('apiKeyModal').classList.add('hidden')">✕</button>
+      <button class="btn btn-ghost btn-sm" data-action="close-api-key-modal">✕</button>
     </div>
     <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Optional. If this system gives you an API key, paste it here. Portal + CSV still work without one.</p>
     <input id="integrationApiKey" type="password" placeholder="API key" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;">
-      <button class="btn" style="flex:1;" onclick="saveIntegrationApiKey()">Save key</button>
-      <button class="btn btn-ghost" style="flex:1;" onclick="removeIntegrationApiKey()">Remove</button>
+      <button class="btn" style="flex:1;" data-action="save-integration-api-key">Save key</button>
+      <button class="btn btn-ghost" style="flex:1;" data-action="remove-integration-api-key">Remove</button>
     </div>
   </div>
 </div>
@@ -1694,13 +1694,13 @@ def create_handler(runtime: HandlRuntime):
   <div class="card" style="width:460px;max-width:92vw;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
       <strong id="subBrowserTitle" style="font-size:15px;">Connect Portal Session</strong>
-      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('subBrowserModal').classList.add('hidden')">✕</button>
+      <button class="btn btn-ghost btn-sm" data-action="close-sub-browser-modal">✕</button>
     </div>
     <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Sign in on the portal window, then confirm below to retain your session.</p>
     <input id="subBrowserUrl" type="text" readonly style="width:100%;background:#09090b;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a id="subBrowserLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" style="flex:1;text-align:center;text-decoration:none;" onclick="window.__portalWin = window.open(this.href, 'handl-portal');">1. Open Login Window ↗</a>
-      <button class="btn btn-green" style="flex:1;" onclick="confirmSubBrowser()">2. Confirm &amp; Save</button>
+      <a id="subBrowserLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" style="flex:1;text-align:center;text-decoration:none;" data-action="open-portal-window">1. Open Login Window ↗</a>
+      <button class="btn btn-green" style="flex:1;" data-action="confirm-sub-browser">2. Confirm &amp; Save</button>
     </div>
   </div>
 </div>
@@ -1708,46 +1708,46 @@ def create_handler(runtime: HandlRuntime):
 <div id="tourModal" class="hidden" style="position:fixed;bottom:16px;left:16px;right:16px;max-width:380px;background:rgba(18,18,23,0.86);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);border:1px solid var(--accent);border-radius:16px;padding:14px;box-shadow:0 16px 40px rgba(0,0,0,0.45);z-index:220;">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
     <span id="tourStepLabel" style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Step 1 of 5</span>
-    <button class="btn btn-ghost btn-sm" onclick="endTour()">Skip</button>
+    <button class="btn btn-ghost btn-sm" data-action="end-tour">Skip</button>
   </div>
   <h3 id="tourTitle" style="margin:0 0 6px;font-size:15px;"></h3>
   <p id="tourBody" style="margin:0 0 12px;font-size:12px;color:var(--muted);line-height:1.45;"></p>
   <div style="display:flex;justify-content:flex-end;gap:8px;">
-    <button class="btn btn-sm" id="tourNextBtn" onclick="nextTourStep()">Next →</button>
+    <button class="btn btn-sm" id="tourNextBtn" data-action="next-tour-step">Next →</button>
   </div>
 </div>
 
-<div id="relayBar" title="Click to expand Relay" style="position:fixed;left:10px;bottom:10px;height:34px;padding:0 18px;background:rgba(99,102,241,0.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.2);border-radius:17px;cursor:pointer;z-index:120;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;letter-spacing:0.8px;user-select:none;box-shadow:0 12px 32px rgba(0,0,0,0.42);" onclick="expandRelay()">⚡ RELAY</div>
+<div id="relayBar" title="Click to expand Relay" style="position:fixed;left:10px;bottom:10px;height:34px;padding:0 18px;background:rgba(99,102,241,0.9);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.2);border-radius:17px;cursor:pointer;z-index:120;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;letter-spacing:0.8px;user-select:none;box-shadow:0 12px 32px rgba(0,0,0,0.42);" data-action="expand-relay">⚡ RELAY</div>
 <div id="relayDock" class="relay-dock" style="position:fixed;bottom:16px;right:20px;width:340px;border-radius:16px;padding:10px 12px;z-index:99;">
   <div id="relayDrag" style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;cursor:move;user-select:none;">
     <div class="dock-title" style="font-size:11px;font-weight:700;color:var(--accent);">⚡ RELAY · QUICK ASK</div>
     <div style="display:flex;gap:4px;align-items:center;">
       <span class="dock-label" style="font-size:10px;color:var(--muted);">Theme</span>
-      <button id="themeToggle" class="btn btn-sm btn-ghost" aria-label="Switch light or dark theme" onclick="event.stopPropagation();toggleTheme()" title="Switch light / dark">☾</button>
-      <button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();collapseRelay()" title="Collapse">—</button>
+      <button id="themeToggle" class="btn btn-sm btn-ghost" aria-label="Switch light or dark theme" data-action="toggle-theme-stop" title="Switch light / dark">☾</button>
+      <button class="btn btn-sm btn-ghost" data-action="collapse-relay" title="Collapse">—</button>
     </div>
   </div>
   <div style="display:flex;gap:6px;">
     <input id="dockInput" class="field" type="text" placeholder="Ask Relay on any page..." style="flex:1;padding:6px 8px;font-size:12px;" />
-    <button id="micBtn" class="btn btn-sm btn-ghost" onclick="toggleRelayMic()" title="Talk to Relay" aria-label="Talk to Relay">🎤</button>
-    <button class="btn btn-sm" onclick="askDockRelay()">Ask</button>
+    <button id="micBtn" class="btn btn-sm btn-ghost" data-action="toggle-relay-mic" title="Talk to Relay" aria-label="Talk to Relay">🎤</button>
+    <button class="btn btn-sm" data-action="ask-dock-relay">Ask</button>
   </div>
   <div id="dockReply" class="dock-label" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
 </div>
 <div id="feedbackModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;">
   <div class="card" style="width:min(420px,100%);padding:16px;">
-    <div class="card-head"><h2>Send feedback</h2><button class="btn btn-ghost btn-sm" onclick="closeFeedback()">✕</button></div>
+    <div class="card-head"><h2>Send feedback</h2><button class="btn btn-ghost btn-sm" data-action="close-feedback">✕</button></div>
     <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">Blockers, nits, or delight — it lands in Handl triage.</p>
     <textarea id="feedbackText" class="field" style="width:100%;min-height:110px;resize:vertical;"></textarea>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-      <button class="btn btn-ghost" onclick="closeFeedback()">Cancel</button>
-      <button class="btn" onclick="submitFeedback()">Send</button>
+      <button class="btn btn-ghost" data-action="close-feedback">Cancel</button>
+      <button class="btn" data-action="submit-feedback">Send</button>
     </div>
   </div>
 </div>
 <div id="pfModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;">
   <div class="card" style="width:min(620px,100%);max-height:88vh;overflow:auto;padding:16px;">
-    <div class="card-head"><h2>Proposal follow-up</h2><button class="btn btn-ghost btn-sm" onclick="pfClose()">✕</button></div>
+    <div class="card-head"><h2>Proposal follow-up</h2><button class="btn btn-ghost btn-sm" data-action="pf-close">✕</button></div>
     <div id="pfScreenBody"><p class="empty-state">Loading…</p></div>
   </div>
 </div>
@@ -1775,6 +1775,197 @@ function toast(message, isError) {
 function friendlyError(payload, fallback) {
   return (payload && payload.message) || fallback || 'Something went wrong. Try again.';
 }
+
+function dispatchHandlAction(el, e) {
+  if (!el) return false;
+  const name = el.getAttribute('data-action') || '';
+  const fn = HANDL_ACTIONS[name];
+  if (typeof fn !== 'function') return false;
+  fn(el, e);
+  return true;
+}
+const HANDL_ACTIONS = {
+  'show-tab': (el) => {
+    const tab = el.dataset.tab || '';
+    const btn = el.classList.contains('nav-btn') ? el : navBtn(tab);
+    showTab(tab, btn);
+  },
+  'show-plugins': () => showTab('plugins', navBtn('plugins')),
+  'show-queue': () => showTab('queue', navBtn('queue')),
+  'show-account': () => showTab('account', navBtn('account')),
+  'show-mission-sequences': () => {
+    showTab('mission', navBtn('mission'));
+    const s = document.getElementById('missionSequences');
+    if (s) s.scrollIntoView();
+  },
+  'open-csv-input': () => {
+    showTab('mission', navBtn('mission'));
+    const box = document.getElementById('csvInput');
+    const ta = document.getElementById('csvInputBox');
+    if (box) box.classList.remove('hidden');
+    if (ta) ta.focus();
+  },
+  'mark-csv-filled': () => {
+    const box = document.getElementById('csvInput');
+    if (box) box.dataset.filled = '1';
+  },
+  'read-csv-file': (el) => readCsvFile(el.files && el.files[0]),
+  'read-stale-csv': (el) => readStaleCsv(el),
+  'read-stale-contacts-csv': (el) => readStaleContactsCsv(el),
+  'install-pwa': () => installPwa(),
+  'open-auth-modal': () => {
+    const m = document.getElementById('authModal');
+    if (m) m.classList.remove('hidden');
+  },
+  'start-tour': () => startTour(),
+  'end-tour': () => endTour(),
+  'next-tour-step': () => nextTourStep(),
+  'send-feedback': () => sendFeedback(),
+  'close-feedback': () => closeFeedback(),
+  'submit-feedback': () => submitFeedback(),
+  'toggle-theme': () => toggleTheme(),
+  'toggle-theme-stop': (el, e) => { if (e) e.stopPropagation(); toggleTheme(); },
+  'sign-out': () => signOut(),
+  'sign-up': () => signUp(),
+  'sign-in': (el, e) => { if (e) e.preventDefault(); signIn(); },
+  'verify-email': () => verifyEmail(),
+  'open-checkout': () => openCheckout(),
+  'billing-info': () => toast('Billing is active. Use your Stripe receipt or contact support to manage.', false),
+  'toggle-exception-only': () => toggleExceptionOnly(),
+  'load-movement': () => loadMovement(),
+  'set-model': () => setModel(),
+  'toggle-lang': () => toggleLang(),
+  'run-triage': () => runTriage(),
+  'export-pipeline-csv': () => exportPipelineCsv(),
+  'export-queue-csv': () => exportQueueCsv(),
+  'load-agents': () => loadAgents(true),
+  'load-sequences': () => loadSequences(),
+  'advance-sequences': () => advanceSequences(),
+  'enroll-sequence': () => enrollSequence(),
+  'open-intake-form': () => openIntakeForm(),
+  'submit-intake': () => submitIntake(),
+  'load-stale-presets': () => loadStalePresets(),
+  'apply-stale-voice': () => applyStaleVoice(),
+  'generate-stale-report': () => generateStaleReport(),
+  'handoff-stale-report': () => handoffStaleReport(),
+  'save-stale-preset': () => saveStalePreset(),
+  'delete-stale-preset': () => deleteStalePreset(),
+  'approve-selected': () => approveSelected(),
+  'approve-all': () => approveAll(),
+  'load-style': () => loadStyle(),
+  'load-intake': () => loadIntake(),
+  'load-mailbox': () => loadMailbox(),
+  'ask-helper': () => askHelper(),
+  'render-plugins': () => renderPlugins(),
+  'add-custom-plugin': () => addCustomPlugin(),
+  'start-desktop-sync': () => startDesktopSync(),
+  'run-miner': () => runMiner(),
+  'ask-miner-relay': () => askMinerRelay(),
+  'analyze-voice': () => analyzeVoice(),
+  'update-voice-cta': () => updateVoiceCta(),
+  'voice-file-label': (el) => {
+    const name = el.files && el.files[0] ? el.files[0].name : '';
+    const label = el.parentNode && el.parentNode.childNodes[0];
+    if (label) label.textContent = name ? ('🎙️ ' + name) : '🎙️ Choose audio';
+    updateVoiceCta();
+  },
+  'export-audit-csv': () => exportAuditCsv(),
+  'export-audit-json': () => exportAuditJson(),
+  'save-role': () => saveRole(),
+  'logout-all-sessions': () => logoutAllSessions(),
+  'load-security': () => loadSecurity(),
+  'save-flags': () => saveFlags(),
+  'save-agent-scope': () => saveAgentScope(),
+  'load-credits': () => loadCredits(),
+  'show-trust': () => showTrust(),
+  'copy-agent-key': () => copyAgentKey(),
+  'toggle-reveal-key': () => toggleRevealKey(),
+  'rotate-agent-key': () => rotateAgentKey(),
+  'copy-site-token': () => copySiteToken(),
+  'toggle-reveal-site-token': () => toggleRevealSiteToken(),
+  'rotate-site-token': () => rotateSiteToken(),
+  'apply-override-code': () => applyOverrideCode(),
+  'in-app-admin-login': () => inAppAdminLogin(),
+  'in-app-add-subscriber': () => {
+    const input = document.getElementById('inAppNewTenant');
+    const v = (input && input.value || '').trim().toLowerCase();
+    if (!v || !v.includes('@')) { toast('Enter a valid email address.', true); return; }
+    inAppSetEnt(v, true, 'active');
+    if (input) input.value = '';
+  },
+  'tenant-bulk': (el) => tenantBulk(el.dataset.op || ''),
+  'load-in-app-tenants': () => loadInAppTenants(),
+  'update-tenant-sel-count': () => updateTenantSelCount(),
+  'close-ai-key-modal': () => {
+    const m = document.getElementById('aiKeyModal');
+    if (m) m.classList.add('hidden');
+  },
+  'save-ai-key': () => saveAiKey(),
+  'skip-ai-key': () => skipAiKey(),
+  'close-api-key-modal': () => {
+    const m = document.getElementById('apiKeyModal');
+    if (m) m.classList.add('hidden');
+  },
+  'save-integration-api-key': () => saveIntegrationApiKey(),
+  'remove-integration-api-key': () => removeIntegrationApiKey(),
+  'close-sub-browser-modal': () => {
+    const m = document.getElementById('subBrowserModal');
+    if (m) m.classList.add('hidden');
+  },
+  'open-portal-window': (el) => {
+    try { window.__portalWin = window.open(el.href, 'handl-portal'); } catch (err) {}
+  },
+  'confirm-sub-browser': () => confirmSubBrowser(),
+  'expand-relay': () => expandRelay(),
+  'collapse-relay': (el, e) => { if (e) e.stopPropagation(); collapseRelay(); },
+  'toggle-relay-mic': () => toggleRelayMic(),
+  'ask-dock-relay': () => askDockRelay(),
+  'pf-close': () => pfClose(),
+  'pf-edit-toggle': () => pfEditToggle(),
+  'pf-approve-send': () => pfApproveSend(),
+  'pf-save-edit': () => pfSaveEdit(),
+  'noop': (el, e) => { if (e) e.preventDefault(); },
+  'sample-pipeline': () => startSamplePipeline(),
+  'sample-then-miner': () => {
+    startSamplePipeline();
+    showTab('miner', navBtn('miner'));
+  },
+  'agent-dry-run': (el) => setAgentDryRun(el.dataset.id || '', el.dataset.dry === 'true'),
+  'toggle-agent': (el) => toggleAgent(el.dataset.id || '', el.dataset.pause === 'true'),
+  'enroll-second-chance': (el) => enrollSecondChance(el.dataset.id || ''),
+  'prep-me': (el) => prepMe(el.dataset.id || ''),
+  'enroll-from-pipeline': (el) => enrollFromPipeline(el.dataset.id || ''),
+  'one-push-sms': (el) => onePushSms(el.dataset.id || ''),
+  'start-edit-draft': (el) => startEditDraft(el.dataset.id || ''),
+  'save-draft-edit': (el) => saveDraftEdit(el.dataset.id || ''),
+  'send-draft': (el) => sendDraft(el.dataset.id || '', el.dataset.email || ''),
+  'start-oauth': (el) => startOAuth(el.dataset.id || ''),
+  'mark-reauth': (el) => markReauth(el.dataset.id || ''),
+  'import-plugin-csv': (el) => importPluginCsv(el.dataset.id || ''),
+  'open-api-key-modal': (el) => openApiKeyModal(el.dataset.id || ''),
+};
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  if (el.matches('select, textarea, input, form')) return;
+  dispatchHandlAction(el, e);
+});
+document.addEventListener('change', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || !el.matches('select, input, textarea')) return;
+  dispatchHandlAction(el, e);
+});
+document.addEventListener('input', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || !el.matches('input, textarea')) return;
+  dispatchHandlAction(el, e);
+});
+document.addEventListener('submit', (e) => {
+  const form = e.target.closest('form[data-action]');
+  if (!form) return;
+  e.preventDefault();
+  dispatchHandlAction(form, e);
+});
 function lockedEmpty(feature) {
   return '<div class="empty-state" style="text-align:left;padding:14px 8px;"><p style="margin:0 0 8px;"><strong>Handl Pro locks ' + esc(feature) + '.</strong></p><p style="margin:0 0 10px;">You are in Browse mode. Complete checkout on Account & Billing to unlock Sync & Run Pipeline, queues, Relay automation, and audit exports.</p><button type="button" class="btn btn-sm locked-account-btn">Open Account & Billing</button></div>';
 }
@@ -1787,7 +1978,7 @@ function lockedMsg(feature) {
 }
 function intentEmpty(title, blurb, actions) {
   const btns = (actions || []).map(a =>
-    `<button type="button" class="btn btn-sm ${a.primary ? '' : 'btn-ghost'}" onclick="${a.onclick}">${esc(a.label)}</button>`
+    `<button type="button" class="btn btn-sm ${a.primary ? '' : 'btn-ghost'}" data-action="${esc(a.action || '')}"${a.tab ? ' data-tab="' + esc(a.tab) + '"' : ''}>${esc(a.label)}</button>`
   ).join(' ');
   return `<div class="intent-empty empty-state">
     <h3>${esc(title)}</h3>
@@ -1826,7 +2017,7 @@ function renderChecklist(list) {
         <strong style="font-size:13px;">${esc(s.title)}</strong>
         <div style="font-size:11px;color:var(--muted);">${esc(s.detail)}</div>
       </div>
-      ${s.done ? '<span class="tag ok">Done</span>' : `<button class="btn btn-sm btn-ghost" onclick="${s.cta_action}">${esc(s.cta || 'Start')}</button>`}
+      ${s.done ? '<span class="tag ok">Done</span>' : `<button class="btn btn-sm btn-ghost" data-action="${esc(s.cta_action || '')}">${esc(s.cta || 'Start')}</button>`}
     </div>`).join('') || '<p class="empty-state">Checklist unavailable.</p>';
 }
 function renderAgents(agents, actions) {
@@ -1850,10 +2041,10 @@ function renderAgents(agents, actions) {
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <div style="display:flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;">
-            <button class="btn btn-sm ${sim ? '' : 'btn-ghost'}" style="border-radius:0;" title="Compute and log proposals without enqueueing or writing" onclick="setAgentDryRun('${esc(a.id)}', true)">Simulate</button>
-            <button class="btn btn-sm ${sim ? 'btn-ghost' : ''}" style="border-radius:0;" ${liveAllowed ? '' : 'disabled title="Raise agent scope from read-only to enable Live"'} onclick="setAgentDryRun('${esc(a.id)}', false)">Live</button>
+            <button class="btn btn-sm ${sim ? '' : 'btn-ghost'}" style="border-radius:0;" title="Compute and log proposals without enqueueing or writing" data-action="agent-dry-run" data-id="${esc(a.id)}" data-dry="true">Simulate</button>
+            <button class="btn btn-sm ${sim ? 'btn-ghost' : ''}" style="border-radius:0;" ${liveAllowed ? '' : 'disabled title="Raise agent scope from read-only to enable Live"'} data-action="agent-dry-run" data-id="${esc(a.id)}" data-dry="false">Live</button>
           </div>
-          <button class="btn btn-sm btn-ghost" onclick="toggleAgent('${esc(a.id)}', ${a.paused ? 'false' : 'true'})">${a.paused ? 'Resume' : 'Pause'}</button>
+          <button class="btn btn-sm btn-ghost" data-action="toggle-agent" data-id="${esc(a.id)}" data-pause="${a.paused ? 'false' : 'true'}">${a.paused ? 'Resume' : 'Pause'}</button>
         </div>
       </div>
       <div class="agent-log">${log || '<div>No actions yet.</div>'}</div>
@@ -2042,8 +2233,8 @@ async function loadMission() {
         </div>
         <div>${cueTags(o.cues)}${o.is_second_chance ? ' <span class="tag stall">Second chance</span>' : ''}${(o.delivery && o.delivery.label) ? ' <span class="tag ok">' + esc(o.delivery.label) + '</span>' : ''} <span style="font-size:11px;color:var(--muted);">${esc(o.stage)} · ${esc(String(o.days_in_stage))}d</span></div>
       </div>`).join('') : intentEmpty('Nothing going cold', 'When a deal stalls or cools off, it shows up here first.', [
-        {label: 'Run pipeline sync', onclick: "showTab('mission', navBtn('mission'));document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();", primary: true},
-        {label: 'Open Pipeline', onclick: "showTab('pipeline', navBtn('pipeline'))"},
+        {label: 'Run pipeline sync', action: 'open-csv-input', primary: true},
+        {label: 'Open Pipeline', action: 'show-tab', tab: 'pipeline'},
       ]);
   }
   const sc = data.second_chance || [];
@@ -2053,7 +2244,7 @@ async function loadMission() {
       <div class="row" style="flex-direction:column;align-items:stretch;gap:4px;">
         <div style="display:flex;justify-content:space-between;gap:8px;">
           <strong>${esc(o.name)}</strong>
-          <button class="btn btn-sm btn-ghost" onclick="enrollSecondChance('${esc(o.opportunity_id || '')}')">Re-engage</button>
+          <button class="btn btn-sm btn-ghost" data-action="enroll-second-chance" data-id="${esc(o.opportunity_id || '')}">Re-engage</button>
         </div>
         <div><span class="tag stall">Second chance</span> <span style="font-size:11px;color:var(--muted);">${esc(o.stage)} · ${esc(String(o.days_in_stage))}d · ${esc((o.second_chance && o.second_chance.reason) || '')}</span></div>
       </div>`).join('') : '<p class="empty-state">No second-chance leads right now. Dormant and unbooked intake leads show up here.</p>';
@@ -2069,7 +2260,7 @@ async function loadMission() {
           <strong>${esc(o.name)}</strong>
           <span class="tag ok">${esc(p.label || 'Delivery')}</span>
         </div>
-        <div style="font-size:11px;color:var(--muted);">${esc(o.stage)} · <button class="btn btn-sm btn-ghost" onclick="prepMe('${esc(o.opportunity_id || '')}')">Prep me</button></div>
+        <div style="font-size:11px;color:var(--muted);">${esc(o.stage)} · <button class="btn btn-sm btn-ghost" data-action="prep-me" data-id="${esc(o.opportunity_id || '')}">Prep me</button></div>
       </div>`;
     }).join('') : '<p class="empty-state">Won deals open a delivery checklist here.</p>';
   }
@@ -2116,7 +2307,7 @@ function renderAdoption(ad) {
     const na = ad.next_action;
     next.innerHTML = na
       ? '<strong style="color:var(--text);">Next: ' + esc(na.prescription) + '</strong><div style="margin-top:4px;">' + esc(na.detail) + '</div>' +
-        (na.cta ? '<button class="btn btn-sm" style="margin-top:8px;" onclick="' + String(na.cta_action || '').replace(/"/g, '"') + '">' + esc(na.cta) + '</button>' : '')
+        (na.cta ? '<button class="btn btn-sm" style="margin-top:8px;" data-action="' + esc(String(na.cta_action || '')) + '">' + esc(na.cta) + '</button>' : '')
       : '<strong style="color:var(--green);">Setup complete — Handl is fully wired.</strong>';
   }
   if (stepsEl) {
@@ -2353,26 +2544,26 @@ async function runTriage() {
   document.getElementById('kDoFirst').textContent = data.do_first_count;
   document.getElementById('oppList').innerHTML = doFirst.length ? doFirst.map(o => `
     <div class="row" style="flex-direction:column;align-items:stretch;gap:6px;">
-      <div style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" onclick="showTab('pipeline', navBtn('pipeline'))">
+      <div style="display:flex;justify-content:space-between;gap:8px;cursor:pointer;" title="Click to inspect ${esc(o.opportunity_id)} in Pipeline" data-action="show-tab" data-tab="pipeline">
         <div><strong>${esc(o.name)}</strong> <span style="font-size:11px;color:var(--accent);text-decoration:underline;">${esc(o.opportunity_id)}</span> <span style="font-size:11px;color:var(--muted);">· ${esc(o.stage)}</span></div>
         ${healthChip(o)}
       </div>
       <div>${cueTags(o.cues)}${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}</div>
       <div style="font-size:11px;color:var(--muted);">Next: ${esc((o.next_action && o.next_action.action) || 'Review')}</div>
     </div>`).join('') : intentEmpty('Your do-first queue is clear', 'Import a Salesforce CSV, capture a lead from the intake form, or run the sample pipeline to surface Stage-4 stalls, Track C gaps, and open cases.', [
-      {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
-      {label: 'Open intake form', onclick: 'openIntakeForm()'},
-      {label: 'Open CSV box', onclick: "document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();"},
-      {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
+      {label: 'Load sample pipeline', action: 'sample-pipeline', primary: true},
+      {label: 'Open intake form', action: 'open-intake-form'},
+      {label: 'Open CSV box', action: 'open-csv-input'},
+      {label: 'Connect live sync', action: 'show-tab', tab: 'plugins'},
     ]);
   document.getElementById('fullPipelineTable').innerHTML = doFirst.length ? doFirst.map(o => `
     <tr title="Hover Info: ${esc(o.name)} (${esc(o.opportunity_id)}) | ${esc(o.stage)} | ${esc((o.reasons || []).join(', '))}">
       <td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})<div style="margin-top:4px;">${healthChip(o)}</div></td>
       <td>${esc(o.stage)}</td>
-      <td>${cueTags(o.cues)}${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" onclick="enrollFromPipeline('${esc(o.opportunity_id || '')}')">Enroll in cadence</button></div></td>
+      <td>${cueTags(o.cues)}${(o.reasons || []).map(r => `<span class="tag ${String(r).includes('stalled')?'stall':''}">${esc(r)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" data-action="enroll-from-pipeline" data-id="${esc(o.opportunity_id || '')}">Enroll in cadence</button></div></td>
     </tr>`).join('') : '<tr><td colspan="3">' + intentEmpty('No pipeline yet', 'Run Sync & Run Pipeline, or load a sample, to populate stages with health chips.', [
-      {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
-      {label: 'Back to Mission', onclick: "showTab('mission', navBtn('mission'))"},
+      {label: 'Load sample pipeline', action: 'sample-pipeline', primary: true},
+      {label: 'Back to Mission', action: 'show-tab', tab: 'mission'},
     ]) + '</td></tr>';
   document.getElementById('voiceOpp').innerHTML = doFirst.map(o => `<option value="${esc(o.opportunity_id)}">${esc(o.opportunity_id)} · ${esc(o.name)}</option>`).join('') || '<option value="">No synced appointments</option>';
   toast(`Triaged ${data.total_opportunities} rows. ${data.do_first_count} need attention today.`, false);
@@ -3059,10 +3250,10 @@ function pfRender(rec) {
   const actions = sent
     ? '<p class="mv-empty">Sent. The next recommended draft is chained as a draft — never auto-sent.</p>'
     : (gap
-      ? '<div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-ghost" onclick="pfClose()">Close</button></div>'
+      ? '<div style="display:flex;gap:8px;justify-content:flex-end;"><button class="btn btn-ghost" data-action="pf-close">Close</button></div>'
       : '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
-        '<button class="btn btn-ghost" onclick="pfEditToggle()">Edit</button>' +
-        '<button class="btn btn-green" onclick="pfApproveSend()">Approve+Send</button>' +
+        '<button class="btn btn-ghost" data-action="pf-edit-toggle">Edit</button>' +
+        '<button class="btn btn-green" data-action="pf-approve-send">Approve+Send</button>' +
         '</div>');
   const payment = (rec.facts && rec.facts.monthly_payment) ? ('$' + esc(rec.facts.monthly_payment) + '/mo') : 'quote facts';
   box.innerHTML =
@@ -3081,8 +3272,8 @@ function pfRender(rec) {
       '<textarea id="pfEditBody" class="field" style="width:100%;min-height:140px;"></textarea>' +
       '<p class="mv-empty">Editing clears the approval — this email needs a fresh Approve+Send.</p>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
-        '<button class="btn btn-ghost" onclick="pfEditToggle()">Cancel</button>' +
-        '<button class="btn" onclick="pfSaveEdit()">Save edit</button>' +
+        '<button class="btn btn-ghost" data-action="pf-edit-toggle">Cancel</button>' +
+        '<button class="btn" data-action="pf-save-edit">Save edit</button>' +
       '</div>' +
     '</div>' +
     '<div style="margin-top:14px;">' + actions + '</div>';
@@ -3216,15 +3407,15 @@ async function loadQueue() {
       <textarea id="draftEdit-${esc(i.id)}" class="hidden" style="height:100px;">${esc(i.draft_text)}</textarea>
       ${i.status==='PENDING_APPROVAL' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm btn-green q-act" data-id="${esc(i.id)}" data-act="approve">Approve</button>
-          <button class="btn btn-sm btn-green" onclick="onePushSms('${esc(i.id)}')">Approve + Send SMS</button>
-          <button class="btn btn-sm btn-ghost" onclick="startEditDraft('${esc(i.id)}')">Edit before approve</button>
+          <button class="btn btn-sm btn-green" data-action="one-push-sms" data-id="${esc(i.id)}">Approve + Send SMS</button>
+          <button class="btn btn-sm btn-ghost" data-action="start-edit-draft" data-id="${esc(i.id)}">Edit before approve</button>
           <button class="btn btn-sm btn-red q-act" data-id="${esc(i.id)}" data-act="reject">Reject</button>
-          <button class="btn btn-sm hidden" id="saveEdit-${esc(i.id)}" onclick="saveDraftEdit('${esc(i.id)}')">Save edit</button>
-        </div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" onclick="sendDraft('${esc(i.id)}','${esc(i.to_email || '')}')">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
+          <button class="btn btn-sm hidden" id="saveEdit-${esc(i.id)}" data-action="save-draft-edit" data-id="${esc(i.id)}">Save edit</button>
+        </div>` : `<div style="display:flex;gap:6px;flex-wrap:wrap;">${i.status !== 'SENT' ? `<button class="btn btn-sm btn-green" data-action="send-draft" data-id="${esc(i.id)}" data-email="${esc(i.to_email || '')}">Send${i.to_email ? ' to ' + esc(maskEmail(i.to_email)) : ''}</button>` : '<span class="tag ok">SENT</span>'}<a class="btn btn-sm btn-ghost" style="text-decoration:none;" href="mailto:${encodeURIComponent(i.to_email || '')}?subject=${encodeURIComponent('Solar Project Update - ' + i.opportunity_id)}&body=${encodeURIComponent(i.draft_text)}">Open in Mail</a></div>`}
     </div>`).join('') : (res.status === 402 ? lockedEmpty('Sign-Off Queue') : intentEmpty('What are you here to do?', 'Agent drafts land here for sign-off. Start a pipeline sync, mine dormant leads, or load the sample.', [
-        {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
-        {label: 'Go to Mission', onclick: "showTab('mission', navBtn('mission'))"},
-        {label: 'Open Miner', onclick: "showTab('miner', navBtn('miner'))"},
+        {label: 'Load sample pipeline', action: 'sample-pipeline', primary: true},
+        {label: 'Go to Mission', action: 'show-tab', tab: 'mission'},
+        {label: 'Open Miner', action: 'show-tab', tab: 'miner'},
       ]));
 }
 function startEditDraft(id) {
@@ -3481,7 +3672,7 @@ async function loadInAppTenants() {
   document.getElementById('inAppTenants').innerHTML = tenants.length ? tenants.map(t => `
     <div class="row" style="align-items:center;">
       <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;min-width:0;">
-        <input type="checkbox" class="tenant-check" value="${esc(t.tenant_id)}" onchange="updateTenantSelCount()" />
+        <input type="checkbox" class="tenant-check" value="${esc(t.tenant_id)}" data-action="update-tenant-sel-count" />
         <span style="min-width:0;">
           <strong>${esc(window.__showTenantEmails ? t.tenant_id : maskEmail(t.tenant_id))}</strong>
           <span style="font-size:11px;color:var(--muted);"> (${esc(t.role || 'member')} · ${esc(t.plan)} · ${esc(t.reason)} · ${esc(String(t.member_days || 0))}d${t.has_login ? ' · login' : ''})</span>
@@ -3638,7 +3829,7 @@ async function loadOAuthProviders() {
   }
   const providers = data.providers || [];
   grid.innerHTML = providers.map(p => `
-    <button class="btn btn-sm ${p.needs_reauth ? 'btn-red' : (p.connected ? 'btn-green' : 'btn-ghost')}" onclick="startOAuth('${esc(p.id)}')" title="${esc(p.category)}">
+    <button class="btn btn-sm ${p.needs_reauth ? 'btn-red' : (p.connected ? 'btn-green' : 'btn-ghost')}" data-action="start-oauth" data-id="${esc(p.id)}" title="${esc(p.category)}">
       ${p.needs_reauth ? 'Re-auth ' : (p.connected ? '✓ ' : '')} ${esc(p.name)}
     </button>`).join('');
 }
@@ -3711,12 +3902,12 @@ function renderPlugins() {
       <td><span class="tag ${p.needs_reauth ? 'stall' : (p.connected ? 'ok' : '')}">${p.needs_reauth ? 'Needs re-auth' : (p.connected ? 'Connected' : 'Disconnected')}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
       <td>
         <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':(/outlook|mail|gmail|email/i.test(p.id + ' ' + (p.name||'')) ? 'Live mail sync' : 'Live sync')}</button>
-        ${p.connected && !p.needs_reauth ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" onclick="markReauth('${esc(p.id)}')">Session dropped?</button>` : ''}
+        ${p.connected && !p.needs_reauth ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" data-action="mark-reauth" data-id="${esc(p.id)}">Session dropped?</button>` : ''}
       </td>
       <td>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-sm btn-ghost" data-id="${esc(p.id)}" onclick="importPluginCsv('${esc(p.id)}')" title="Only if you have an offline file">File…</button>
-          <button class="btn btn-sm btn-ghost" onclick="openApiKeyModal('${esc(p.id)}')">${p.has_api_key ? 'Key ✓' : 'API key'}</button>
+          <button class="btn btn-sm btn-ghost" data-id="${esc(p.id)}" data-action="import-plugin-csv" data-id="${esc(p.id)}" title="Only if you have an offline file">File…</button>
+          <button class="btn btn-sm btn-ghost" data-action="open-api-key-modal" data-id="${esc(p.id)}">${p.has_api_key ? 'Key ✓' : 'API key'}</button>
         </div>
       </td>
     </tr>`).join('') : '<tr><td colspan="7" class="empty-state">No matching apps found.</td></tr>';
@@ -4467,9 +4658,9 @@ async function loadMailbox() {
         <div style="font-size:10px;color:var(--muted);margin-top:3px;">${esc(m.created_at || '')} · ${esc(m.title || m.source || '')}</div>
       </div>
     </div>`).join('') : (res && res.status === 402 ? lockedEmpty('Inbox') : intentEmpty('What are you here to do?', 'Handl can read your desktop Mail window or a page capture. Pick a starting point.', [
-      {label: 'Open Tech Stack sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))", primary: true},
-      {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
-      {label: 'Back to Mission', onclick: "showTab('mission', navBtn('mission'))"},
+      {label: 'Open Tech Stack sync', action: 'show-tab', tab: 'plugins', primary: true},
+      {label: 'Connect live sync', action: 'show-tab', tab: 'plugins'},
+      {label: 'Back to Mission', action: 'show-tab', tab: 'mission'},
     ]));
 }
 async function loadPipelineRows() {
@@ -4486,22 +4677,22 @@ async function loadPipelineRows() {
       <tr>
         <td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})<div style="margin-top:4px;">${healthChip(o)}</div></td>
         <td>${esc(o.stage)} · ${esc(String(o.days_in_stage || ''))}d</td>
-        <td>${cueTags(o.cues)}${o.is_second_chance ? '<span class="tag stall">Second chance</span> ' : ''}${(o.delivery && o.delivery.label) ? `<span class="tag ok">${esc(o.delivery.label)}</span> ` : ''}${(o.reasons || []).map(r2 => `<span class="tag">${esc(r2)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" onclick="enrollFromPipeline('${esc(o.opportunity_id || '')}')">Enroll in cadence</button> <button class="btn btn-sm btn-ghost" onclick="prepMe('${esc(o.opportunity_id || '')}')">Prep me</button></div></td>
+        <td>${cueTags(o.cues)}${o.is_second_chance ? '<span class="tag stall">Second chance</span> ' : ''}${(o.delivery && o.delivery.label) ? `<span class="tag ok">${esc(o.delivery.label)}</span> ` : ''}${(o.reasons || []).map(r2 => `<span class="tag">${esc(r2)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" data-action="enroll-from-pipeline" data-id="${esc(o.opportunity_id || '')}">Enroll in cadence</button> <button class="btn btn-sm btn-ghost" data-action="prep-me" data-id="${esc(o.opportunity_id || '')}">Prep me</button></div></td>
       </tr>`).join('');
   } else if (deals.length) {
     el.innerHTML = deals.map(o => `
       <tr>
         <td><strong>${esc(o.name)}</strong> (${esc(o.opportunity_id)})<div style="margin-top:4px;">${healthChip(o)}</div></td>
         <td>${esc(o.stage)} · ${esc(String(o.days_in_stage || ''))}d</td>
-        <td>${cueTags(o.cues)}${o.is_second_chance ? '<span class="tag stall">Second chance</span> ' : ''}${(o.delivery && o.delivery.label) ? `<span class="tag ok">${esc(o.delivery.label)}</span> ` : ''}${(o.reasons || []).map(r2 => `<span class="tag">${esc(r2)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" onclick="enrollFromPipeline('${esc(o.opportunity_id || '')}')">Enroll in cadence</button> <button class="btn btn-sm btn-ghost" onclick="prepMe('${esc(o.opportunity_id || '')}')">Prep me</button></div></td>
+        <td>${cueTags(o.cues)}${o.is_second_chance ? '<span class="tag stall">Second chance</span> ' : ''}${(o.delivery && o.delivery.label) ? `<span class="tag ok">${esc(o.delivery.label)}</span> ` : ''}${(o.reasons || []).map(r2 => `<span class="tag">${esc(r2)}</span>`).join(' ')}<div style="margin-top:6px;"><button class="btn btn-sm btn-ghost" data-action="enroll-from-pipeline" data-id="${esc(o.opportunity_id || '')}">Enroll in cadence</button> <button class="btn btn-sm btn-ghost" data-action="prep-me" data-id="${esc(o.opportunity_id || '')}">Prep me</button></div></td>
       </tr>`).join('');
   } else {
     el.innerHTML = res.status === 402 ? '<tr><td colspan="3">' + lockedEmpty('Pipeline & Stages') + '</td></tr>' :
       '<tr><td colspan="3">' + intentEmpty('What are you here to do?', 'Import a pipeline, capture a lead from the intake form, or run a sample to see health chips on every deal.', [
-        {label: 'Load sample pipeline', onclick: 'startSamplePipeline()', primary: true},
-        {label: 'Open intake form', onclick: 'openIntakeForm()'},
-        {label: 'Run from Mission', onclick: "showTab('mission', navBtn('mission'))"},
-        {label: 'Connect live sync', onclick: "showTab('plugins', document.getElementById('navPluginsBtn'))"},
+        {label: 'Load sample pipeline', action: 'sample-pipeline', primary: true},
+        {label: 'Open intake form', action: 'open-intake-form'},
+        {label: 'Run from Mission', action: 'show-tab', tab: 'mission'},
+        {label: 'Connect live sync', action: 'show-tab', tab: 'plugins'},
       ]) + '</td></tr>';
   }
 }
@@ -4660,11 +4851,11 @@ refreshSessionState().then(() => {
                 script_src = f"script-src 'self' 'nonce-{nonce}'"
             else:
                 script_src = "script-src 'self'"
-            # script-src-attr: allow DOM event handlers (onclick/onsubmit) while
-            # keeping inline <script> blocked without a nonce.
+            # Inline event handlers are gone (data-action + delegated listeners),
+            # so script-src-attr can fall back to script-src and stay strict.
             self.send_header(
                 "Content-Security-Policy",
-                f"default-src 'self'; {script_src}; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                f"default-src 'self'; {script_src}; style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
                 "base-uri 'none'; object-src 'none'; form-action 'self'",
             )
@@ -5347,9 +5538,9 @@ refreshSessionState().then(() => {
   <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
     <input id="admEmail" type="email" placeholder="Admin Email (admin@handl.os)" />
     <input id="admPass" type="password" placeholder="Admin Password" />
-    <button class="btn" onclick="adminLogin()">Admin Sign In</button>
+    <button class="btn" data-action="admin-login">Admin Sign In</button>
     <input id="newTenant" type="text" placeholder="Tenant ID (e.g. rep-john)" />
-    <button class="btn" onclick="setEnt(document.getElementById('newTenant').value, true, 'active')">+ Provision Active</button>
+    <button class="btn" data-action="owner-provision">+ Provision Active</button>
   </div>
   <div class="card"><h2 style="margin:0 0 12px;font-size:15px;">Tenants &amp; Kill Switch</h2><div id="msg" style="display:none;font-size:12px;padding:8px;border-radius:6px;margin-bottom:10px;"></div><div id="tList"></div></div>
 </div><script>
@@ -5402,6 +5593,19 @@ async function setEnt(tenant_id, active, reason){
   showMsg(d.override_code?('Override Code for '+maskEmail(tenant_id)+': '+d.override_code):('Updated '+maskEmail(tenant_id)+' to '+reason+'.'),false);
   loadTenants();
 }
+const OWNER_ACTIONS = {
+  'admin-login': () => adminLogin(),
+  'owner-provision': () => {
+    const input = document.getElementById('newTenant');
+    if (input) setEnt(input.value, true, 'active');
+  },
+};
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const fn = OWNER_ACTIONS[el.getAttribute('data-action')];
+  if (typeof fn === 'function') fn(el, e);
+});
 loadTenants();
 </script></body></html>""")
                 self.send_response(200)
@@ -5943,7 +6147,7 @@ loadTenants();
                             "detail": "Paste a Salesforce CSV or start desktop sync.",
                             "done": bool(has_pipeline),
                             "cta": "Open CSV",
-                            "cta_action": "document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();",
+                            "cta_action": "open-csv-input",
                         },
                         {
                             "id": "connect",
@@ -5951,7 +6155,7 @@ loadTenants();
                             "detail": "Live sync or Mail capture unlocks intake and context.",
                             "done": bool(has_sync or captured_mail),
                             "cta": "Tech Stack",
-                            "cta_action": "showTab('plugins', document.getElementById('navPluginsBtn'))",
+                            "cta_action": "show-plugins",
                         },
                         {
                             "id": "triage",
@@ -5959,7 +6163,7 @@ loadTenants();
                             "detail": "Score health and surface do-first work.",
                             "done": bool(has_triage),
                             "cta": "Sync & Run",
-                            "cta_action": "runTriage()",
+                            "cta_action": "run-triage",
                         },
                         {
                             "id": "review",
@@ -5967,7 +6171,7 @@ loadTenants();
                             "detail": "Edit before approve — every write stays reversible.",
                             "done": bool(has_queue),
                             "cta": "Sign-Off Queue",
-                            "cta_action": "showTab('queue', navBtn('queue'))",
+                            "cta_action": "show-queue",
                         },
                         {
                             "id": "approve",
@@ -5975,7 +6179,7 @@ loadTenants();
                             "detail": "Close the loop on your first autonomous draft.",
                             "done": bool(has_approved),
                             "cta": "Open Queue",
-                            "cta_action": "showTab('queue', navBtn('queue'))",
+                            "cta_action": "show-queue",
                         },
                     ],
                 }

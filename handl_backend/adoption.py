@@ -11,7 +11,7 @@ SETUP_STEPS: List[Dict[str, str]] = [
         "detail": "OAuth or browser session unlocks intake triage and live context.",
         "prescription": "Connect email to unlock intake triage",
         "cta": "Tech Stack",
-        "cta_action": "showTab('plugins', document.getElementById('navPluginsBtn'))",
+        "cta_action": "show-plugins",
     },
     {
         "id": "import",
@@ -19,7 +19,7 @@ SETUP_STEPS: List[Dict[str, str]] = [
         "detail": "Paste a Salesforce CSV or start desktop sync so Handl can see your deals.",
         "prescription": "Import a Salesforce CSV to see deal health",
         "cta": "Open CSV",
-        "cta_action": "document.getElementById('csvInput').classList.remove('hidden');document.getElementById('csvInputBox').focus();",
+        "cta_action": "open-csv-input",
     },
     {
         "id": "triage",
@@ -27,7 +27,7 @@ SETUP_STEPS: List[Dict[str, str]] = [
         "detail": "Score health and surface do-first work across the pipeline.",
         "prescription": "Run Sync & Run Pipeline to surface do-first work",
         "cta": "Sync & Run",
-        "cta_action": "runTriage()",
+        "cta_action": "run-triage",
     },
     {
         "id": "approval",
@@ -35,7 +35,7 @@ SETUP_STEPS: List[Dict[str, str]] = [
         "detail": "Every agent write lands in the Sign-Off Queue. Approve one to close the loop.",
         "prescription": "Approve one draft in the Sign-Off Queue",
         "cta": "Sign-Off Queue",
-        "cta_action": "showTab('queue', document.querySelectorAll('.nav-btn')[1])",
+        "cta_action": "show-queue",
     },
     {
         "id": "sandbox",
@@ -43,7 +43,7 @@ SETUP_STEPS: List[Dict[str, str]] = [
         "detail": "Dry-run Miner and Triage against shadow storage before going live.",
         "prescription": "Turn on sandbox to dry-run safely",
         "cta": "Account & Billing",
-        "cta_action": "showTab('account', document.querySelectorAll('.nav-btn')[9])",
+        "cta_action": "show-account",
     },
     {
         "id": "sequence",
@@ -51,7 +51,7 @@ SETUP_STEPS: List[Dict[str, str]] = [
         "detail": "A cadence keeps every lead warm — email + task steps with stop-on-reply.",
         "prescription": "Create a follow-up sequence so no lead goes cold",
         "cta": "Sequences",
-        "cta_action": "showTab('mission', document.querySelectorAll('.nav-btn')[0]);document.getElementById('missionSequences').scrollIntoView();",
+        "cta_action": "show-mission-sequences",
     },
 ]
 
