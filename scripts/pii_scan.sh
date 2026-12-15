@@ -1,36 +1,35 @@
 #!/usr/bin/env bash
 # Fail when known PII / client-identity patterns appear in the working tree.
-# Generic patterns always run; optional extra terms live outside the repo at
-# ~/.config/handl/pii_terms.txt (one pattern per line, # comments allowed).
+# All patterns live OUTSIDE the repo in ~/.config/handl/pii_terms.txt
+# (one grep pattern per line, # comments allowed) so this file never contains
+# the terms it searches for (acceptance Gate 1 forbids them in tree/history).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SELF_BASE="pii_scan.sh"
-EXTRA_FILE="${HOME}/.config/handl/pii_terms.txt"
+TERMS_FILE="${HOME}/.config/handl/pii_terms.txt"
 
-# Generic patterns only for CI (no personal terms in-repo).
-PATTERNS=(
-  '914[- .)]*[0-9]{3}'
-  'REDACTED_PATTERN'
-  'REDACTED_CLIENT'
-  'REDACTED_NAME'
-  'REDACTED_CLIENT'
-)
+if [[ ! -f "$TERMS_FILE" ]]; then
+  echo "pii_scan: terms file missing at $TERMS_FILE (kept outside the repo)" >&2
+  exit 2
+fi
 
-if [[ -f "$EXTRA_FILE" ]]; then
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    # skip blanks and comments
-    [[ -z "${line// }" ]] && continue
-    [[ "$line" =~ ^[[:space:]]*# ]] && continue
-    PATTERNS+=("$line")
-  done < "$EXTRA_FILE"
+patterns=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ -z "${line// }" ]] && continue
+  [[ "$line" =~ ^[[:space:]]*# ]] && continue
+  patterns+=("$line")
+done < "$TERMS_FILE"
+
+if [[ "${#patterns[@]}" -eq 0 ]]; then
+  echo "pii_scan: terms file has no patterns" >&2
+  exit 2
 fi
 
 hits=0
-for pat in "${PATTERNS[@]}"; do
-  # Text files only; skip VCS, deps, the scanner itself, and binary dirs.
+for pat in "${patterns[@]}"; do
   found="$(grep -RInI \
     --exclude-dir=.git \
     --exclude-dir=node_modules \
@@ -50,5 +49,5 @@ if [[ "$hits" -gt 0 ]]; then
   exit 1
 fi
 
-echo "pii_scan: OK (${#PATTERNS[@]} patterns, no hits)"
+echo "pii_scan: OK (${#patterns[@]} patterns, no hits)"
 exit 0
