@@ -1,6 +1,9 @@
-# Handl OS — Pilot offer
+# handl-os — Pilot offer
 
 **Offer:** 60-day paid pilot for one sales team (up to 10 seats).
+**Product:** handl-os ([NAMING.md](NAMING.md)) ·
+**DPA stub:** section below, superseded by a negotiated DPA before production
+processing at scale.
 
 ## Commercial terms
 
@@ -22,7 +25,8 @@
 
 ### Subscription includes
 
-- All operational features in `docs/PRODUCT_SHEET.md`
+- All operational features in [PRODUCT_SHEET.md](PRODUCT_SHEET.md) /
+  [FEATURES.md](FEATURES.md)
 - Email support (business-hours response)
 - Version updates during the pilot
 
@@ -41,9 +45,16 @@
 
 ## Data processing addendum (stub)
 
-This stub is a starting point for counsel. It is not legal advice.
+**Status: stub — starting point for counsel. Not legal advice. Not a signed
+DPA.** Reference it from any order form or MSA as "the DPA stub in the pilot
+offer, to be replaced by a negotiated DPA." Related documents:
 
-1. **Roles.** Customer is the controller of personal data uploaded to Handl OS
+- [../legal/PRIVACY_POLICY.md](../legal/PRIVACY_POLICY.md) — controller/processor roles
+- [../legal/TERMS_OF_SERVICE.md](../legal/TERMS_OF_SERVICE.md) — service terms
+- [../legal/MUTUAL_NDA.md](../legal/MUTUAL_NDA.md) — diligence NDA
+- [SECRET_ROTATION.md](SECRET_ROTATION.md) / [DEPLOY.md](DEPLOY.md) — where data lives
+
+1. **Roles.** Customer is the controller of personal data uploaded to handl-os
    (leads, contacts, proposal facts). Provider processes that data solely to
    deliver the service under this pilot.
 2. **Scope.** Processing includes storage, display, CRM read-only sync,
