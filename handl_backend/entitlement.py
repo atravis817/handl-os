@@ -49,6 +49,7 @@ KNOWN_FLAGS = (
     "roles_visibility",
     "sso_copy",
     "trial_banner",
+    "voice_coach",
     "whats_new",
 )
 

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import smtplib
 import ssl
@@ -13,7 +14,7 @@ import time
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib import request as urlrequest
 from urllib.error import URLError
 
@@ -141,7 +142,7 @@ from digest import (
     build_digest,
 )
 
-HANDL_VERSION = "2.2.2"
+HANDL_VERSION = "2.2.3"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -173,6 +174,19 @@ def checkout_url_for(email: str) -> str:
         return ""
     sep = "&" if "?" in CHECKOUT_URL else "?"
     return f"{CHECKOUT_URL}{sep}prefilled_email={quote(email)}&client_reference_id={quote(email)}"
+
+
+_FLAG_BLOCK_RE = re.compile(r"<!--IF:([a-z0-9_]+)-->(.*?)<!--/IF:\1-->", re.S)
+
+
+def apply_feature_flags(html: str, enabled: List[str]) -> str:
+    """Drop <!--IF:flag--> blocks whose flag is off; markers never reach the browser."""
+    enabled_set = set(enabled or [])
+
+    def _sub(match: "re.Match") -> str:
+        return match.group(2) if match.group(1) in enabled_set else ""
+
+    return _FLAG_BLOCK_RE.sub(_sub, html)
 
 
 def relay_rule_answer(question: str, opps: List[Dict[str, Any]], pending_count: int, connected: List[str], plugin_count: int) -> str:
@@ -1093,7 +1107,7 @@ def create_handler(runtime: HandlRuntime):
     <button class="nav-btn" data-tab="relay" data-action="show-tab">🤖 Relay Helper</button>
     <button class="nav-btn" data-tab="pipeline" data-action="show-tab">📊 Pipeline & Stages</button>
     <button class="nav-btn" data-tab="miner" data-action="show-tab">⛏️ Opportunity Miner</button>
-    <button class="nav-btn" data-tab="voice" data-action="show-tab">🎙️ Voice Coaching</button>
+    <!--IF:voice_coach--><button class="nav-btn" data-tab="voice" data-action="show-tab">🎙️ Voice Coaching</button><!--/IF:voice_coach-->
     <button class="nav-btn" id="navIntakeBtn" data-tab="intake" data-action="show-tab">📥 Intake · Style</button>
     <button class="nav-btn" data-tab="plugins" id="navPluginsBtn" data-action="show-tab">🔌 Tech Stack & Vault</button>
     <button class="nav-btn" data-tab="audit" data-action="show-tab">📜 Audit & Autonomy Log</button>
@@ -1394,14 +1408,14 @@ def create_handler(runtime: HandlRuntime):
 
   <div id="tab-intake" class="hidden">
     <div class="top">
-      <div><h1>Intake · Style</h1><p>Audio notes, site photos, and proposal templates. PII sealed at rest. Style learned from your approvals.</p></div>
+      <div><h1>Intake · Style</h1><p>Paste notes or transcripts and proposal templates. PII sealed at rest. Style learned from your approvals.</p></div>
     </div>
     <div class="card" style="margin-bottom:14px;">
-      <div class="card-head"><h2>Upload deal context</h2><span style="font-size:11px;color:var(--muted);">audio · photo · template</span></div>
+      <div class="card-head"><h2>Paste notes or transcript</h2><span style="font-size:11px;color:var(--muted);">text · template</span></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         <select id="intakeKind" class="field">
-          <option value="audio">Audio note (transcript)</option>
-          <option value="photo">Photo (OCR text)</option>
+          <option value="audio">Note (transcript)</option>
+          <option value="photo">Photo text (OCR)</option>
           <option value="template">Proposal template</option>
         </select>
         <input id="intakeFilename" class="field" placeholder="filename (e.g. site-bill.jpg)" />
@@ -1560,6 +1574,7 @@ def create_handler(runtime: HandlRuntime):
     </div></div></div>
   </div>
 
+  <!--IF:voice_coach-->
   <div id="tab-voice" class="hidden">
     <div class="top"><div><h1>Voice Coaching &amp; Appointment Review</h1><p>Upload sales appointment audio, tie it to an opportunity, and get AI tactic ratings</p></div></div>
     <div class="card" style="margin-bottom:18px;">
@@ -1574,6 +1589,7 @@ def create_handler(runtime: HandlRuntime):
     </div>
     <div class="card" id="voiceResults"><p style="color:var(--muted);font-size:13px;">Upload an appointment clip to generate skill ratings and tactical tweaks.</p></div>
   </div>
+  <!--/IF:voice_coach-->
 
   <div id="tab-audit" class="hidden">
     <div class="top"><div><h1>Audit &amp; Autonomy Log</h1><p>Immutable record of autonomous actions, approvals, and compliance blocks</p></div>
@@ -1608,7 +1624,7 @@ def create_handler(runtime: HandlRuntime):
     <div class="top"><div><h1>Account, Logins &amp; Subscription</h1><p>Manage workspace access and backend kill switch</p></div></div>
     <div class="card">
       <div class="row">
-        <div><strong>Handl Pro — Single Paid Plan</strong><br><span style="font-size:12px;color:var(--muted);">$49/month · Full Autonomous Pipeline, Relay, Voice Coaching &amp; Vault</span></div>
+        <div><strong>Handl Pro — Single Paid Plan</strong><br><span style="font-size:12px;color:var(--muted);">$49/month · Full Autonomous Pipeline, Relay &amp; Vault</span></div>
         <span class="tag" id="planStatusTag">Checking…</span>
       </div>
       <div class="row" id="trialRow" style="display:none;">
@@ -1805,14 +1821,14 @@ def create_handler(runtime: HandlRuntime):
 <div id="subBrowserModal" class="hidden" style="position:fixed;inset:0;background:rgba(9,9,11,0.55);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%);display:flex;align-items:center;justify-content:center;z-index:210;">
   <div class="card" style="width:460px;max-width:92vw;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <strong id="subBrowserTitle" style="font-size:15px;">Connect Portal Session</strong>
+      <strong id="subBrowserTitle" style="font-size:15px;">Open portal</strong>
       <button class="btn btn-ghost btn-sm" data-action="close-sub-browser-modal">✕</button>
     </div>
-    <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Sign in on the portal window, then confirm below to retain your session.</p>
+    <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Opens the portal in a new window. Handl does not sync data from this session.</p>
     <input id="subBrowserUrl" type="text" readonly style="width:100%;background:#09090b;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:12px;" />
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a id="subBrowserLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" style="flex:1;text-align:center;text-decoration:none;" data-action="open-portal-window">1. Open Login Window ↗</a>
-      <button class="btn btn-green" style="flex:1;" data-action="confirm-sub-browser">2. Confirm &amp; Save</button>
+      <a id="subBrowserLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" style="flex:1;text-align:center;text-decoration:none;" data-action="open-portal-window">Open portal ↗</a>
+      <button class="btn btn-green" style="flex:1;" data-action="confirm-sub-browser">Mark session kept</button>
     </div>
   </div>
 </div>
@@ -1942,7 +1958,7 @@ const HANDL_ACTIONS = {
   'sign-in': (el, e) => { if (e) e.preventDefault(); signIn(); },
   'verify-email': () => verifyEmail(),
   'open-checkout': () => openCheckout(),
-  'billing-info': () => toast('Billing is active. Use your Stripe receipt or contact support to manage.', false),
+  'billing-info': () => openBillingPortal(),
   'crm-sync-now': () => crmSyncNow(),
   'toggle-exception-only': () => toggleExceptionOnly(),
   'load-movement': () => loadMovement(),
@@ -3892,16 +3908,16 @@ async function inAppSetEnt(tenant_id, active, reason) {
   loadInAppTenants();
 }
 const DEFAULT_PLUGIN_LIST = [
-  {id:'salesforce',name:'Salesforce',category:'CRM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'hubspot',name:'HubSpot',category:'CRM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'servicetitan',name:'ServiceTitan',category:'Home Services FSM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'jobnimbus',name:'JobNimbus / AccuLynx',category:'Roofing CRM',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'roofr',name:'Roofr',category:'Roofing Proposals',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'aurora_onedraw',name:'Aurora / OneDRAW',category:'Design & Proposals',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'outlook',name:'Microsoft Outlook / Gmail',category:'Email',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'sms_whatsapp',name:'SMS / iMessage / WhatsApp',category:'Messaging',auth_mode:'No API key · device / paste',retention_days:365,connected:false},
-  {id:'finance',name:'LightReach / GoodLeap / Sunnova',category:'Financing',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
-  {id:'utilities',name:'Utilities & State Incentives',category:'Utility',auth_mode:'No API key · portal + import',retention_days:365,connected:false},
+  {id:'salesforce',name:'Salesforce',category:'CRM',auth_mode:'OAuth · read-only sync',retention_days:365,connected:false},
+  {id:'hubspot',name:'HubSpot',category:'CRM',auth_mode:'OAuth · read-only sync',retention_days:365,connected:false},
+  {id:'servicetitan',name:'ServiceTitan',category:'Home Services FSM',auth_mode:'Coming soon',retention_days:365,connected:false},
+  {id:'jobnimbus',name:'JobNimbus / AccuLynx',category:'Roofing CRM',auth_mode:'Coming soon',retention_days:365,connected:false},
+  {id:'roofr',name:'Roofr',category:'Roofing Proposals',auth_mode:'Coming soon',retention_days:365,connected:false},
+  {id:'aurora_onedraw',name:'Aurora / OneDRAW',category:'Design & Proposals',auth_mode:'Coming soon',retention_days:365,connected:false},
+  {id:'outlook',name:'Microsoft Outlook / Gmail',category:'Email',auth_mode:'Coming soon',retention_days:365,connected:false},
+  {id:'sms_whatsapp',name:'SMS / iMessage / WhatsApp',category:'Messaging',auth_mode:'Coming soon',retention_days:365,connected:false},
+  {id:'finance',name:'LightReach / GoodLeap / Sunnova',category:'Financing',auth_mode:'Coming soon',retention_days:365,connected:false},
+  {id:'utilities',name:'Utilities & State Incentives',category:'Utility',auth_mode:'Coming soon',retention_days:365,connected:false},
   {id:'agentic_model',name:'Agentic Model Adapter',category:'AI Runtime',auth_mode:'Your model key · optional',retention_days:365,connected:false}
 ];
 let __loadedPlugins = DEFAULT_PLUGIN_LIST;
@@ -3989,6 +4005,17 @@ function startDesktopSync() {
     toast('Open the Handl desktop companion for your OS, or import a CSV.', false);
   }
 }
+async function openBillingPortal() {
+  const res = await fetch('/billing/portal', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Billing portal is not available.'), true); return; }
+  if (d.url) window.open(d.url, '_blank', 'noopener');
+  else toast('Billing portal is not available.', true);
+}
 async function crmSyncNow() {
   if (requirePaywall()) return;
   toast('Syncing Salesforce / HubSpot (read-only)…', false);
@@ -4039,8 +4066,8 @@ function renderPlugins() {
       <td><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;"><input type="number" min="0" max="365" value="${esc(p.retention_days)}" id="ret-${esc(p.id)}" aria-label="Retention days for ${esc(p.id)}" style="width:52px;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:4px;padding:3px;" />d</span></td>
       <td><span class="tag ${p.needs_reauth ? 'stall' : (p.connected ? 'ok' : '')}">${p.needs_reauth ? 'Needs re-auth' : (p.connected ? 'Connected' : 'Disconnected')}</span>${p.last_import ? `<div style="font-size:10px;color:var(--muted);margin-top:3px;">Imported ${esc(p.last_import.slice(0,10))}</div>` : ''}</td>
       <td>
-        <button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':(/outlook|mail|gmail|email/i.test(p.id + ' ' + (p.name||'')) ? 'Live mail sync' : 'Live sync')}</button>
-        ${p.connected && !p.needs_reauth ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" data-action="mark-reauth" data-id="${esc(p.id)}">Session dropped?</button>` : ''}
+        ${p.auth_mode === 'Coming soon' ? '<span class="tag">Coming soon</span>' : `<button class="btn btn-sm plugin-act ${p.connected?'btn-red':'btn-green'}" data-id="${esc(p.id)}" data-connect="${!p.connected}">${p.connected?'Disconnect':(/outlook|mail|gmail|email/i.test(p.id + ' ' + (p.name||'')) ? 'Live mail sync' : 'Live sync')}</button>`}
+        ${p.connected && !p.needs_reauth && p.auth_mode !== 'Coming soon' ? `<button class="btn btn-sm btn-ghost" title="Mark if this portal session dropped" data-action="mark-reauth" data-id="${esc(p.id)}">Session dropped?</button>` : ''}
       </td>
       <td>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -4735,11 +4762,11 @@ const planTag = document.getElementById('planStatusTag');
   loadCredits();
 }
 const TOUR_STEPS = [
-  { tab: 'plugins', idx: 7, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on your CRM, Roofr, Outlook, and portals using the 2-step Guided Portal Connect.' },
+  { tab: 'plugins', idx: 7, title: '1. Connect Your Tech Stack', body: 'Start in Tech Stack & Vault. Click Connect on Salesforce or HubSpot (read-only sync), or Open portal for the rest.' },
   { tab: 'mission', idx: 0, title: '2. Select & Sign Into Your AI', body: 'Pick your AI provider (OpenAI, Anthropic, Gemini, Grok) in the top bar of Pipeline Command to power Relay, drafting, and coaching.' },
   { tab: 'mission', idx: 0, title: '3. Sync & Run Pipeline', body: 'Click ⚡ Sync & Run Pipeline to ingest your live Salesforce data and surface Stage-4 >14d stalls, Track C gaps, and Open Cases.' },
   { tab: 'queue', idx: 1, title: '4. Review & Approve Outreach', body: 'Triage drafts are handled autonomously (Disclaimer Lock ON). Open the Sign-Off Queue to review anything held back or to open approved drafts in Mail.' },
-  { tab: 'voice', idx: 6, title: '5. Mine Leads & Coach Calls', body: 'Use Opportunity Miner for dormant leads, and Voice Coaching to upload appointment clips for AI ratings and tactical tweaks.' }
+  <!--IF:voice_coach-->{ tab: 'voice', idx: 6, title: '5. Mine Leads & Coach Calls', body: 'Use Opportunity Miner for dormant leads, and Voice Coaching to upload appointment clips for AI ratings and tactical tweaks.' },<!--/IF:voice_coach-->
 ];
 let tourIdx = 0;
 function startTour() { tourIdx = 0; renderTour(); document.getElementById('tourModal').classList.remove('hidden'); }
@@ -5479,7 +5506,7 @@ refreshSessionState().then(() => {
                     {"id": "daily_digest", "title": "Daily digest", "detail": "One summary of every needs-you item: counts by type, top items with recommended actions, deep links to the one-push screens."},
                     {"id": "exception_only_mode", "title": "Exception-only mode", "detail": "When on, Movement shows the digest as the primary needs-you surface. Individual items stay reachable. Auto/policy work keeps running silently."},
                     {"id": "digest_veto", "title": "Digest veto", "detail": "Dismiss or snooze a digest item out of the prompt lane. Audited. A veto never sends."},
-                    {"id": "media_intake", "title": "Voice · photo · template intake", "detail": "Audio notes, site/bill photos, and proposal templates land as sealed PII intake → structured deal context → drafts."},
+                    {"id": "media_intake", "title": "Notes & template intake", "detail": "Pasted notes, photo text (OCR), and proposal templates land as sealed PII intake → structured deal context → drafts."},
                     {"id": "style_learning", "title": "Style learning", "detail": "Learns tone, sign-off, phrases, and timelines from your approved/edited drafts. Never invents facts."},
                     {"id": "template_fill", "title": "Template fill", "detail": "Fill uploaded proposal/estimate templates from deal context. Disclaimer lock preserved."},
                     {"id": "human_one_push_sms", "title": "Human one-push SMS", "detail": "Draft SMS, one-push approve → mock send. Audited, rate-limited, reversible only before provider handoff. Policy auto-send stays OFF."},
@@ -5601,19 +5628,20 @@ refreshSessionState().then(() => {
                 self._send_json(405, {"error": "method_not_allowed", "message": "Use POST for this endpoint."})
                 return
             if self.path == "/" or self.path.startswith("/?"):
-                body = self._html_with_nonce(
-                    INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).replace(
-                        "__SEND_AUTH_CHIP__",
-                        "Send authority ON · templates-only auto-send"
-                        if SEND_AUTHORITY_ENABLED
-                        else "Send authority OFF · one-push send",
-                    ).replace(
-                        "__AI_CREDITS_LABEL__",
-                        "Platform AI · credits enforced"
-                        if platform_ai_enabled()
-                        else "Bring your own AI key",
-                    ).replace("__AI_MODELS_JSON__", _ai_models_json())
-                )
+                html = INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).replace(
+                    "__SEND_AUTH_CHIP__",
+                    "Send authority ON · templates-only auto-send"
+                    if SEND_AUTHORITY_ENABLED
+                    else "Send authority OFF · one-push send",
+                ).replace(
+                    "__AI_CREDITS_LABEL__",
+                    "Platform AI · credits enforced"
+                    if platform_ai_enabled()
+                    else "Bring your own AI key",
+                ).replace("__AI_MODELS_JSON__", _ai_models_json())
+                # Honest UI: sections behind a flag are not rendered when it is off.
+                html = apply_feature_flags(html, runtime.kill_switch.enabled_flags(self._tenant()))
+                body = self._html_with_nonce(html)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -5630,7 +5658,7 @@ refreshSessionState().then(() => {
                     },
                     "name": "Handl — Autonomous Sales OS",
                     "short_name": "Handl OS",
-                    "description": "Autonomous sales operations: pipeline triage, sign-off queue, voice coaching.",
+                    "description": "Autonomous sales operations: pipeline triage, sign-off queue.",
                     "start_url": "/",
                     "scope": "/",
                     "display": "standalone",
@@ -6008,7 +6036,7 @@ loadTenants();
                         "id": prov.id,
                         "name": prov.name,
                         "category": prov.category,
-                        "auth_mode": "OAuth2 · 1-click · no API key" if creds.get("client_id") else "OAuth2 · admin must add client ID",
+                        "auth_mode": "OAuth2 · read-only sync" if creds.get("client_id") else "OAuth2 · admin must add client ID",
                         "configured": bool(creds.get("client_id")),
                         "connected": bool(tok and tok.status != "needs_reauth"),
                         "needs_reauth": bool(tok and tok.status == "needs_reauth"),
@@ -6987,6 +7015,43 @@ loadTenants();
                 full_key = runtime.kill_switch.rotate_api_key(tenant)
                 masked = ("handl_pub_\u2022\u2022\u2022\u2022" + full_key[-4:]) if full_key and len(full_key) > 4 else ""
                 self._send_json(200, {"public_api_key": full_key, "public_api_key_masked": masked})
+                return
+            if self.path == "/billing/portal":
+                tenant = self._tenant()
+                if not (tenant or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                if not self._require_role("owner", "manager"):
+                    return
+                secret = os.environ.get("HANDL_STRIPE_SECRET_KEY", "")
+                if not secret:
+                    self._send_json(503, {"error": "billing_not_configured", "message": "Billing portal is not configured."})
+                    return
+                customer = dbmod.load_billing_customer_for_tenant(runtime.db_path, tenant)
+                if not customer:
+                    self._send_json(404, {"error": "no_billing_customer", "message": "No Stripe customer is linked to this workspace yet."})
+                    return
+                form = {"customer": customer}
+                return_url = runtime.config.allowed_origin
+                if return_url.startswith(("http://", "https://")):
+                    form["return_url"] = return_url
+                req = urlrequest.Request(
+                    "https://api.stripe.com/v1/billing_portal/sessions",
+                    data=urlencode(form).encode("ascii"),
+                    headers={
+                        "Authorization": f"Bearer {secret}",
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "User-Agent": "HandlOS/1.0",
+                    },
+                    method="POST",
+                )
+                try:
+                    with urlrequest.urlopen(req, timeout=20) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                except (URLError, OSError, ValueError):
+                    self._send_json(502, {"error": "stripe_error", "message": "Could not open the billing portal."})
+                    return
+                self._send_json(200, {"url": payload.get("url") or ""})
                 return
             if self.path == "/billing/rotate_site_token":
                 tenant = self._tenant()
@@ -8027,29 +8092,8 @@ loadTenants();
                 return
 
             if self.path == "/voice/analyze":
-                data = self._read_json()
-                opp_id = data.get("opportunity_id", "")
-                opps = runtime.synced_opps.get(tenant, [])
-                if opps and not any(o["opportunity_id"] == opp_id for o in opps):
-                    self._send_json(404, {"error": "opportunity_not_found"})
-                    return
-                filename = data.get("filename", "appointment_clip.m4a")
-                seed = sum(ord(c) for c in filename) + len(opp_id or "")
-                scorecard = {
-                    "discovery": 6 + seed % 4,
-                    "clarity": 6 + (seed // 2) % 4,
-                    "next_step": 6 + (seed // 3) % 4,
-                    "compliance": 9,
-                }
-                score = round(sum(scorecard.values()) / 4, 1)
-                self._send_json(200, {
-                    "opportunity_id": opp_id,
-                    "filename": filename,
-                    "score": score,
-                    "scorecard": scorecard,
-                    "notes": f"Reviewed {filename} for {opp_id}: strong discovery on utility bill baseline; tighten battery/Powerwall 3 ROI pacing.",
-                    "tweak": "Pause after presenting monthly offset, confirm homeowner's primary outage concern, then tie to Powerwall 3.",
-                })
+                # Voice rating is not a real feature: no speech analysis exists.
+                self._send_json(501, {"error": "not_available", "message": "Voice coaching is not available."})
                 return
 
             if self.path == "/miner/run":

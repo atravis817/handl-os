@@ -655,6 +655,18 @@ def load_billing_customer(db_path: str, customer_id: str) -> str:
     return row[0] if row else ""
 
 
+def load_billing_customer_for_tenant(db_path: str, tenant_id: str) -> str:
+    tid = (tenant_id or "").strip().lower()
+    if not tid:
+        return ""
+    with read(db_path) as conn:
+        row = conn.execute(
+            "SELECT customer_id FROM billing_customers WHERE tenant_id=? ORDER BY updated_at DESC LIMIT 1",
+            (tid,),
+        ).fetchone()
+    return row[0] if row else ""
+
+
 def remember_webhook_event(db_path: str, event_id: str, prune_days: int = 30) -> bool:
     """Insert event_id. Returns False when it was already seen (duplicate)."""
     eid = (event_id or "").strip()

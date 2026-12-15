@@ -1973,7 +1973,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.2.2", html)
+        self.assertIn("v2.2.3", html)
 
 
 
@@ -2731,10 +2731,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.2.2")
+        self.assertEqual(res["version"], "2.2.3")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.2.2", html)
+        self.assertIn("v2.2.3", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2857,7 +2857,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.2.2")
+        self.assertEqual(m["whats_new"]["version"], "2.2.3")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -3001,7 +3001,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.2.2")
+        self.assertEqual(wn["version"], "2.2.3")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -5632,7 +5632,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.2.2",
+            "v2.2.3",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -6981,7 +6981,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.2.2",
+            "v2.2.3",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
@@ -7381,13 +7381,14 @@ class TestPhase2CspDelegatedHandlers(HttpTestBase):
             "relay",
             "pipeline",
             "miner",
-            "voice",
             "plugins",
             "audit",
             "account",
         ):
             self.assertIn(f'id="tab-{tab}"', html, f"missing tab pane {tab}")
             self.assertIn(f'data-tab="{tab}"', html, f"missing nav for {tab}")
+        # Voice coaching is flag-gated (off by default) — not rendered unconditionally.
+        self.assertNotIn('id="tab-voice"', html)
 
     def test_server_cta_action_is_allowlisted_name_not_js(self) -> None:
         cookie = self._login_fresh("csp-cta@example.com")
@@ -9152,6 +9153,105 @@ class TestExtensionBearerImport(HttpTestBase):
         )
         with urllib.request.urlopen(req) as resp:
             self.assertNotEqual(resp.headers.get("Access-Control-Allow-Origin"), "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+
+
+class TestHonestUiPhase6(HttpTestBase):
+    """Feature-flagged voice tab, 501 voice endpoint, billing portal, honest labels."""
+
+    def test_voice_tab_not_rendered_when_flag_off(self) -> None:
+        os.environ.pop("HANDL_FLAGS", None)
+        code, raw, _ = self._raw_get("/")
+        html = raw.decode("utf-8")
+        self.assertEqual(code, 200)
+        self.assertNotIn('id="tab-voice"', html)
+        self.assertNotIn('data-tab="voice"', html)
+        self.assertNotIn("<!--IF:", html)
+        self.assertNotIn("1-click", html)
+        self.assertIn("Coming soon", html)
+
+    def test_voice_tab_rendered_when_flag_on(self) -> None:
+        os.environ["HANDL_FLAGS"] = "voice_coach"
+        try:
+            code, raw, _ = self._raw_get("/")
+            html = raw.decode("utf-8")
+            self.assertEqual(code, 200)
+            self.assertIn('id="tab-voice"', html)
+            self.assertNotIn("<!--IF:", html)
+        finally:
+            os.environ.pop("HANDL_FLAGS", None)
+
+    def test_voice_analyze_returns_not_available(self) -> None:
+        cookie = self._login_fresh("voice-501@example.com")
+        code, res = self.request_error(
+            "/voice/analyze",
+            {"opportunity_id": "OPP-1", "filename": "clip.m4a"},
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(code, 501)
+        self.assertEqual(res.get("error"), "not_available")
+
+    def test_media_intake_labels_are_paste_notes(self) -> None:
+        code, raw, _ = self._raw_get("/")
+        html = raw.decode("utf-8")
+        self.assertIn("Paste notes or transcript", html)
+        self.assertNotIn("Audio notes, site photos", html)
+        self.assertNotIn("Connect Portal Session", html)
+
+    def test_billing_portal_creates_stripe_session(self) -> None:
+        import db as dbmod
+        import server as server_mod
+        from orgs import personal_org_id
+
+        os.environ["HANDL_STRIPE_SECRET_KEY"] = "sk_test_secret_phase6"
+        cookie = self._login_fresh("billing-portal@example.com")
+        org_id = personal_org_id("billing-portal@example.com")
+        dbmod.save_billing_customer(self.runtime.db_path, "cus_PHASE6", org_id)
+        captured = {}
+
+        class FakeResp:
+            def read(self):
+                return json.dumps({"url": "https://billing.stripe.com/p/session_test_1"}).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            if not str(getattr(req, "full_url", "")).startswith("https://api.stripe.com"):
+                return orig(req, timeout=timeout)
+            captured["url"] = req.full_url
+            captured["data"] = req.data.decode("utf-8")
+            captured["auth"] = req.headers.get("Authorization") or ""
+            return FakeResp()
+
+        orig = server_mod.urlrequest.urlopen
+        server_mod.urlrequest.urlopen = fake_urlopen
+        try:
+            code, res, _ = self.request("/billing/portal", {}, headers={"Cookie": cookie})
+        finally:
+            server_mod.urlrequest.urlopen = orig
+            os.environ.pop("HANDL_STRIPE_SECRET_KEY", None)
+        self.assertEqual(code, 200)
+        self.assertEqual(res.get("url"), "https://billing.stripe.com/p/session_test_1")
+        self.assertEqual(captured["url"], "https://api.stripe.com/v1/billing_portal/sessions")
+        self.assertIn("customer=cus_PHASE6", captured["data"])
+        self.assertIn("Bearer sk_test_secret_phase6", captured["auth"])
+
+    def test_billing_portal_without_customer_or_key(self) -> None:
+        cookie = self._login_fresh("billing-none@example.com")
+        os.environ.pop("HANDL_STRIPE_SECRET_KEY", None)
+        code, res = self.request_error("/billing/portal", {}, headers={"Cookie": cookie})
+        self.assertEqual(code, 503)
+        self.assertEqual(res.get("error"), "billing_not_configured")
+        os.environ["HANDL_STRIPE_SECRET_KEY"] = "sk_test_secret_phase6"
+        try:
+            code, res = self.request_error("/billing/portal", {}, headers={"Cookie": cookie})
+        finally:
+            os.environ.pop("HANDL_STRIPE_SECRET_KEY", None)
+        self.assertEqual(code, 404)
+        self.assertEqual(res.get("error"), "no_billing_customer")
 
 
 if __name__ == "__main__":
