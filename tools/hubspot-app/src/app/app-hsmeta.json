@@ -1,0 +1,37 @@
+{
+  "uid": "handl_os_app",
+  "type": "app",
+  "config": {
+    "description": "Handl OS \u2014 you sell, Handl the rest.",
+    "name": "Handl OS",
+    "distribution": "private",
+    "auth": {
+      "type": "oauth",
+      "redirectUrls": [
+        "https://handl-os-production.up.railway.app/oauth/callback"
+      ],
+      "requiredScopes": [
+        "oauth",
+        "crm.objects.contacts.read",
+        "crm.objects.deals.read",
+        "crm.schemas.deals.read",
+        "crm.objects.tickets.read"
+      ],
+      "optionalScopes": [],
+      "conditionallyRequiredScopes": []
+    },
+    "permittedUrls": {
+      "fetch": [
+        "https://api.hubapi.com"
+      ],
+      "iframe": [],
+      "img": []
+    },
+    "support": {
+      "supportEmail": "${HANDL_CONTACT_EMAIL}",
+      "documentationUrl": "https://example.com/docs",
+      "supportUrl": "https://example.com/support",
+      "supportPhone": "+18005555555"
+    }
+  }
+}
