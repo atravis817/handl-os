@@ -5816,11 +5816,22 @@ refreshSessionState().then(() => {
                 return
             if self.path == "/owner":
                 user = (self._session_user() or "").strip().lower()
-                if not user or not ct_eq(user, runtime.config.admin_email.lower()):
+                if not user:
+                    # Signed-out: bounce to the app (no auth surface to probe).
                     self.send_response(302)
                     self.send_header("Location", "/")
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
+                    return
+                if not ct_eq(user, runtime.config.admin_email.lower()):
+                    # Authenticated non-admin: explicit forbid (acceptance 403).
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Cache-Control", "no-store")
+                    body = b'{"error":"forbidden","message":"Owner Command Center is admin only."}'
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
                 from backup import warn_if_no_s3 as _warn_s3
                 _bw = _warn_s3()

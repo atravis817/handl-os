@@ -799,6 +799,31 @@ class TestHardening(HttpTestBase):
         resp.read()
         self.assertEqual(resp.status, 302)
 
+    def test_owner_page_forbids_authenticated_non_admin(self) -> None:
+        # Acceptance: non-admin authenticated access must be 403 (not a silent 302).
+        import http.client
+        cookie = self._login_fresh("owner-nobody@example.com")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
+        conn.request("GET", "/owner", headers={"Cookie": cookie.split(";")[0]})
+        resp = conn.getresponse()
+        body = resp.read()
+        self.assertEqual(resp.status, 403)
+        self.assertIn(b"forbidden", body)
+
+    def test_owner_page_allows_admin_session(self) -> None:
+        import http.client
+        code, res, hdrs = self.request(
+            "/auth/login", {"email": "admin@handl.os", "password": "admin-pass-123"}
+        )
+        self.assertEqual(code, 200)
+        cookie = (hdrs.get("Set-Cookie") or "").split(";")[0]
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
+        conn.request("GET", "/owner", headers={"Cookie": cookie})
+        resp = conn.getresponse()
+        body = resp.read()
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"Owner Command Center", body)
+
     def test_admin_token_is_not_the_override_or_password(self) -> None:
         code, _ = self.request_error(
             "/auth/signup",
@@ -7077,8 +7102,14 @@ class TestPhase2QuickHardening(unittest.TestCase):
             )
             if "pip install bandit pip-audit" in text:
                 self.assertTrue(invokes_pip_audit, "installed pip-audit must be run")
-        self.assertIn("bandit -q -r handl_backend", text)
-        self.assertIn("-ll", text)
+        self.assertIn("pip install bandit", text)
+        self.assertIn("scripts/bandit_check.py", text)
+        # bandit_check enforces the medium+ threshold against the justified baseline.
+        root = Path(__file__).resolve().parents[1]
+        check_src = (root / "scripts" / "bandit_check.py").read_text(encoding="utf-8")
+        self.assertIn('"-ll"', check_src)
+        self.assertIn("bandit_baseline.json", check_src)
+        self.assertTrue((root / "scripts" / "bandit_baseline.json").is_file())
 
 
 class TestSealedCredentialsAtRest(TempDirMixin, unittest.TestCase):
