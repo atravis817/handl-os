@@ -20,16 +20,16 @@ from auth_store import data_dir
 
 
 DEFAULT_PLUGINS = [
-    {"id": "salesforce", "name": "Salesforce", "category": "CRM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "hubspot", "name": "HubSpot", "category": "CRM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "servicetitan", "name": "ServiceTitan", "category": "Home Services FSM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "jobnimbus", "name": "JobNimbus / AccuLynx", "category": "Roofing CRM", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "roofr", "name": "Roofr", "category": "Roofing Proposals", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "aurora_onedraw", "name": "Aurora / OneDRAW", "category": "Design & Proposals", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "outlook", "name": "Microsoft Outlook / Gmail", "category": "Email", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "sms_whatsapp", "name": "SMS / iMessage / WhatsApp", "category": "Messaging", "auth_mode": "No API key · device / paste", "retention_days": 365, "connected": False},
-    {"id": "finance", "name": "LightReach / GoodLeap / Sunnova", "category": "Financing", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": False},
-    {"id": "utilities", "name": "Utilities & State Incentives", "category": "Utility", "auth_mode": "No API key · portal + import", "retention_days": 365, "connected": True},
+    {"id": "salesforce", "name": "Salesforce", "category": "CRM", "auth_mode": "OAuth \u00b7 read-only sync", "retention_days": 365, "connected": False},
+    {"id": "hubspot", "name": "HubSpot", "category": "CRM", "auth_mode": "OAuth · read-only sync", "retention_days": 365, "connected": False},
+    {"id": "servicetitan", "name": "ServiceTitan", "category": "Home Services FSM", "auth_mode": "Coming soon", "retention_days": 365, "connected": False},
+    {"id": "jobnimbus", "name": "JobNimbus / AccuLynx", "category": "Roofing CRM", "auth_mode": "Coming soon", "retention_days": 365, "connected": False},
+    {"id": "roofr", "name": "Roofr", "category": "Roofing Proposals", "auth_mode": "Coming soon", "retention_days": 365, "connected": False},
+    {"id": "aurora_onedraw", "name": "Aurora / OneDRAW", "category": "Design & Proposals", "auth_mode": "Coming soon", "retention_days": 365, "connected": False},
+    {"id": "outlook", "name": "Microsoft Outlook / Gmail", "category": "Email", "auth_mode": "Coming soon", "retention_days": 365, "connected": False},
+    {"id": "sms_whatsapp", "name": "SMS / iMessage / WhatsApp", "category": "Messaging", "auth_mode": "Coming soon", "retention_days": 365, "connected": False},
+    {"id": "finance", "name": "LightReach / GoodLeap / Sunnova", "category": "Financing", "auth_mode": "Coming soon", "retention_days": 365, "connected": False},
+    {"id": "utilities", "name": "Utilities & State Incentives", "category": "Utility", "auth_mode": "Coming soon", "retention_days": 365, "connected": True},
     {"id": "agentic_model", "name": "Agentic Model Adapter", "category": "AI Runtime", "auth_mode": "Your model key · optional", "retention_days": 365, "connected": True},
 ]
 
