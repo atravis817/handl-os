@@ -26,6 +26,7 @@ from entitlement import (
 
 INVITE_TTL_SECONDS = 7 * 24 * 3600
 DEFAULT_PACK = "solar_residential"
+DEFAULT_DIGEST_HOUR = 8
 
 
 def personal_org_id(email: str) -> str:
@@ -62,6 +63,7 @@ class OrgStore:
                 created_at REAL NOT NULL
             )"""
         )
+        dbmod.ensure_column(self._conn, "organizations", "digest_hour", f"INTEGER DEFAULT {DEFAULT_DIGEST_HOUR}")
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS org_members (
                 org_id TEXT NOT NULL,
@@ -239,6 +241,62 @@ class OrgStore:
         )
         self._conn.commit()
         return {"org_id": org_id, "industry_pack": resolved, "actor": (actor or "").strip().lower()}
+
+    def get_digest_hour(self, org_id: str) -> int:
+        """Local-ish hour (0-23, UTC in the scheduler) when the daily digest email fires."""
+        org_id = (org_id or "").strip()
+        if not org_id:
+            return DEFAULT_DIGEST_HOUR
+        row = self._conn.execute(
+            "SELECT digest_hour FROM organizations WHERE id=?", (org_id,)
+        ).fetchone()
+        try:
+            hour = int(row[0]) if row and row[0] is not None else DEFAULT_DIGEST_HOUR
+        except (TypeError, ValueError):
+            return DEFAULT_DIGEST_HOUR
+        return hour if 0 <= hour <= 23 else DEFAULT_DIGEST_HOUR
+
+    def set_digest_hour(self, org_id: str, hour: int) -> Dict[str, Any]:
+        """Persist the org's daily digest hour. Caller enforces owner role + audit."""
+        org_id = (org_id or "").strip()
+        if not org_id:
+            raise ValueError("org_id_required")
+        try:
+            h = int(hour)
+        except (TypeError, ValueError):
+            raise ValueError("invalid_digest_hour")
+        if h < 0 or h > 23:
+            raise ValueError("invalid_digest_hour")
+        row = self._conn.execute("SELECT id FROM organizations WHERE id=?", (org_id,)).fetchone()
+        if not row:
+            raise ValueError("org_not_found")
+        self._conn.execute(
+            "UPDATE organizations SET digest_hour=? WHERE id=?", (h, org_id)
+        )
+        self._conn.commit()
+        return {"org_id": org_id, "digest_hour": h}
+
+    def list_orgs(self) -> List[Dict[str, Any]]:
+        """All orgs with their digest hour — the scheduler's tenant roster."""
+        rows = self._conn.execute(
+            "SELECT id, name, industry_pack, created_at, digest_hour FROM organizations ORDER BY created_at, id"
+        ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            try:
+                hour = int(row[4]) if row[4] is not None else DEFAULT_DIGEST_HOUR
+            except (TypeError, ValueError):
+                hour = DEFAULT_DIGEST_HOUR
+            if hour < 0 or hour > 23:
+                hour = DEFAULT_DIGEST_HOUR
+            out.append({
+                "id": row[0],
+                "name": row[1] or "",
+                "industry_pack": row[2] or DEFAULT_PACK,
+                "created_at": row[3],
+                "digest_hour": hour,
+            })
+        return out
 
     # ---- members / roles ----
 
@@ -478,6 +536,7 @@ def migrate_email_tenants_to_orgs(conn: sqlite3.Connection) -> Dict[str, Any]:
             created_at REAL NOT NULL
         )"""
     )
+    dbmod.ensure_column(conn, "organizations", "digest_hour", f"INTEGER DEFAULT {DEFAULT_DIGEST_HOUR}")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS org_members (
             org_id TEXT NOT NULL,

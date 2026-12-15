@@ -9582,6 +9582,9 @@ def run_server(host: str = "", port: int = 0) -> None:
     schedule_daily_backup()
     # Startup + periodic retention sweep: deletes expired media/PII and audits.
     schedule_media_purge(runtime.media_intake)
+    # Phase 5: scheduler daemon — due sequence steps, daily digest email, nudge chain.
+    from scheduler import Scheduler
+    Scheduler.from_runtime(runtime).start()
     server = ThreadingHTTPServer((bind_host, bind_port), create_handler(runtime))
     server.daemon_threads = True
     print(f"Handl headless backend listening on http://{bind_host}:{bind_port}")

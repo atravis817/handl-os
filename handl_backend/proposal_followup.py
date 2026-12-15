@@ -1029,6 +1029,34 @@ class ProposalFollowupStore:
         self._log(tenant_id, drafts[0]["id"], "PF_CHAINED_NUDGE_DRAFT")
         return self.get(tenant_id, drafts[0]["id"])
 
+    def chain_pending_nudges(self, tenant_id: str, *, style_sign_off: str = "") -> List[Dict[str, Any]]:
+        """Run the 3-day nudge chain: every SENT record with no chained child gets one.
+
+        Idempotent — a record that already has a chained nudge is skipped. The
+        nudge is a draft only and is never auto-sent.
+        """
+        tid = (tenant_id or "").strip()
+        if not tid:
+            return []
+        records = self.list(tid, mode="live") + self.list(tid, mode="sandbox")
+        parents = {r.get("chained_from") for r in records if r.get("chained_from")}
+        created: List[Dict[str, Any]] = []
+        for rec in records:
+            if (rec.get("status") or "") != STATUS_SENT:
+                continue
+            rid = rec.get("id") or ""
+            if not rid or rid in parents:
+                continue
+            child = self.chain_nudge(
+                tid, rec,
+                style_sign_off=style_sign_off,
+                sandbox=bool(rec.get("sandbox")),
+            )
+            if child:
+                parents.add(child.get("id") or "")
+                created.append(child)
+        return created
+
 
 # ---- human one-push: approve that email, then send (never policy auto-send) ----
 

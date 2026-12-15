@@ -230,6 +230,61 @@ def build_digest(
     }
 
 
+def digest_email_subject(digest: Dict[str, Any], *, now: Optional[float] = None) -> str:
+    """Subject line for the daily exception digest email."""
+    counts = (digest or {}).get("counts") or {}
+    total = int(counts.get("total") or 0)
+    day = (digest or {}).get("generated_day") or ""
+    if not day:
+        ts = float(now if now is not None else _now())
+        day = datetime.fromtimestamp(ts, tz=timezone.utc).date().isoformat()
+    if total <= 0:
+        return f"Handl daily digest {day} — nothing needs you"
+    return f"Handl daily exception digest {day} — {total} need you"
+
+
+def digest_email_text(digest: Dict[str, Any]) -> str:
+    """Plain-text body for the daily exception digest email. No new send paths."""
+    d = digest or {}
+    counts = d.get("counts") or {}
+    totals = d.get("totals") or {}
+    lines: List[str] = []
+    lines.append("Handl daily exception digest")
+    lines.append(f"Generated: {d.get('generated_day') or (d.get('generated_at') or '')[:10]}")
+    lines.append("")
+    total = int(counts.get("total") or 0)
+    if total <= 0:
+        lines.append("Nothing needs you today. Streams stay clean.")
+    else:
+        lines.append(f"{total} item(s) need you.")
+        lines.append("")
+        by_type = d.get("by_type") or {}
+        for key in d.get("type_order") or DIGEST_TYPE_ORDER:
+            bucket = by_type.get(key) or {}
+            label = bucket.get("label") or DIGEST_TYPE_LABELS.get(key, key)
+            rows = bucket.get("items") or []
+            count = int(bucket.get("count") or 0)
+            if count <= 0:
+                continue
+            lines.append(f"{label}: {count}")
+            for row in rows:
+                title = (row.get("title") or row.get("id") or "").strip()
+                action = (row.get("recommended_action") or row.get("action") or "").strip()
+                suffix = f" — {action}" if action else ""
+                lines.append(f"  - {title}{suffix}")
+            if count > len(rows):
+                lines.append(f"  … and {count - len(rows)} more")
+            lines.append("")
+    lines.append(
+        f"Prompt lane: {totals.get('prompt_lane', total)} · "
+        f"vetoed: {totals.get('vetoed', 0)} · "
+        f"queue: {totals.get('needs_you_queue', total)}"
+    )
+    lines.append("Counts match the live needs-you queue after active vetoes. A veto never sends.")
+    lines.append("Open Handl for the one-push screens.")
+    return "\n".join(lines)
+
+
 def _veto_active(veto: Dict[str, Any], now: float) -> bool:
     if not veto:
         return False

@@ -8341,5 +8341,164 @@ class TestTemplateSkeletonPins(TempDirMixin, unittest.TestCase):
         self.assertFalse(ok)
 
 
+# Phase 5 — scheduler: due sequence steps, daily digest email, 3-day nudge chain.
+class TestScheduler(TempDirMixin, unittest.TestCase):
+    def _db(self, name: str) -> str:
+        return os.path.join(self._tmp, name)
+
+    def _org(self, db_name: str, email: str = "sched-owner@example.com"):
+        from orgs import OrgStore
+
+        orgs = OrgStore(db_path=self._db(db_name))
+        org_id = orgs.ensure_personal_org(email, "Sched Owner")
+        return orgs, org_id, email
+
+    def _sample_digest(self, day: str = "2026-12-14") -> dict:
+        return {
+            "generated_day": day,
+            "generated_at": day + "T08:00:00+00:00",
+            "counts": {"total": 1, "pending_drafts": 1},
+            "by_type": {
+                "pending_drafts": {
+                    "label": "Pending drafts",
+                    "count": 1,
+                    "items": [{"id": "q1", "title": "Follow up with Alex", "recommended_action": "Approve draft"}],
+                }
+            },
+            "items": [{"id": "q1", "title": "Follow up with Alex", "recommended_action": "Approve draft"}],
+            "totals": {"needs_you_queue": 1, "prompt_lane": 1, "vetoed": 0},
+            "type_order": ["pending_drafts"],
+            "type_labels": {"pending_drafts": "Pending drafts"},
+        }
+
+    def test_tick_advances_due_sequence_steps(self) -> None:
+        from approval_queue import ApprovalQueue
+        from scheduler import Scheduler
+        from sequences import SequenceEngine
+
+        dbp = self._db("sched-seq.db")
+        eng = SequenceEngine(db_path=dbp)
+        queue = ApprovalQueue(db_path=dbp)
+        orgs, org_id, _ = self._org("sched-seq.db")
+        seq = eng.create_sequence(
+            org_id,
+            "sched cadence",
+            steps=[{"kind": "draft", "delay_days": 0, "task_type": "followup_touch"}],
+        )
+        enr = eng.enroll(org_id, seq["id"], "OPP-SCHED-1")
+        # Pin the step due far in the past so any injected clock sees it due.
+        eng._conn.execute(
+            "UPDATE sequence_steps SET due_at = '2020-01-01T00:00:00+00:00' WHERE tenant_id = ?",
+            (org_id,),
+        )
+        eng._conn.commit()
+        ts = 1_800_000_000.0  # fixed injected clock
+        sched = Scheduler(
+            db_path=dbp, sequences=eng, queue=queue, orgs=orgs, clock=lambda: ts,
+        )
+        out = sched.tick()
+        self.assertTrue(out["ran"])
+        self.assertEqual(out["advanced"], 1)
+        steps = eng.list_steps(org_id, enr["id"])
+        self.assertEqual(steps[0]["status"], "done")
+        self.assertEqual(len(queue.list_items(org_id)), 1)
+        # Same minute: whole tick is idempotent through scheduler_runs.
+        out2 = sched.tick()
+        self.assertFalse(out2["ran"])
+        self.assertIn("tick:2027-01-15T08:00", out2["skipped"])
+        # A later minute runs again but has nothing left to advance.
+        out3 = sched.tick(now=ts + 120)
+        self.assertTrue(out3["ran"])
+        self.assertEqual(out3["advanced"], 0)
+        self.assertEqual(len(queue.list_items(org_id)), 1)
+
+    def test_digest_email_fires_at_configured_hour(self) -> None:
+        from datetime import datetime, timezone
+        from delivery_providers import MockEmailProvider
+        from scheduler import Scheduler
+
+        dbp = self._db("sched-digest.db")
+        orgs, org_id, email = self._org("sched-digest.db")
+        mock = MockEmailProvider()
+        digest = self._sample_digest()
+        sched = Scheduler(
+            db_path=dbp,
+            orgs=orgs,
+            email_provider=mock,
+            digest_payload_fn=lambda tid: {"digest": digest},
+            clock=lambda: 0.0,
+        )
+        early = datetime(2026, 12, 14, 6, 5, tzinfo=timezone.utc).timestamp()
+        at_hour = datetime(2026, 12, 14, 8, 5, tzinfo=timezone.utc).timestamp()
+        later = datetime(2026, 12, 14, 15, 5, tzinfo=timezone.utc).timestamp()
+        # Configured for 08:00; nothing fires before then.
+        orgs.set_digest_hour(org_id, 8)
+        out_early = sched.tick(now=early)
+        self.assertTrue(out_early["ran"])
+        self.assertEqual(out_early["digests"], 0)
+        self.assertEqual(mock.sent, [])
+        # At/after the configured hour the digest email fires once.
+        out = sched.tick(now=at_hour)
+        self.assertEqual(out["digests"], 1)
+        self.assertEqual(len(mock.sent), 1)
+        self.assertEqual(mock.sent[0]["to"], [email])
+        self.assertIn("digest", mock.sent[0]["subject"].lower())
+        self.assertTrue(mock.sent[0]["body_len"] > 0)
+        # Later ticks the same day do not re-send.
+        out_later = sched.tick(now=later)
+        self.assertEqual(out_later["digests"], 0)
+        self.assertEqual(len(mock.sent), 1)
+
+    def test_nudge_chain_runs_for_sent_without_child(self) -> None:
+        from approval_queue import ApprovalQueue
+        from proposal_followup import ProposalFollowupStore
+        from scheduler import Scheduler
+        from sequences import SequenceEngine
+
+        dbp = self._db("sched-nudge.db")
+        orgs, org_id, _ = self._org("sched-nudge.db")
+        store = ProposalFollowupStore(db_path=dbp)
+        res = store.create(org_id, pf_payload())
+        draft_id = res["drafts"][0]["id"]
+        store.approve(org_id, draft_id, actor="owner")
+        store.mark_sent(org_id, draft_id, actor="owner", provider="mock_email", provider_id="email_1")
+        self.assertEqual(
+            [r for r in store.list(org_id) if r.get("task_type") == "proposal_nudge"], []
+        )
+        ts = 1_800_000_000.0
+        sched = Scheduler(
+            db_path=dbp,
+            sequences=SequenceEngine(db_path=dbp),
+            queue=ApprovalQueue(db_path=dbp),
+            proposal_followups=store,
+            orgs=orgs,
+            clock=lambda: ts,
+        )
+        out = sched.tick()
+        self.assertTrue(out["ran"])
+        self.assertEqual(out["nudges"], 1)
+        nudges = [r for r in store.list(org_id) if r.get("task_type") == "proposal_nudge"]
+        self.assertEqual(len(nudges), 1)
+        self.assertEqual(nudges[0]["chained_from"], draft_id)
+        self.assertEqual(nudges[0]["status"], "DRAFT")
+        # Idempotent: a later tick does not chain a second nudge.
+        out2 = sched.tick(now=ts + 120)
+        self.assertTrue(out2["ran"])
+        self.assertEqual(out2["nudges"], 0)
+        self.assertEqual(
+            len([r for r in store.list(org_id) if r.get("task_type") == "proposal_nudge"]), 1
+        )
+
+    def test_scheduler_disabled_with_env(self) -> None:
+        from scheduler import Scheduler
+
+        os.environ["HANDL_SCHEDULER"] = "0"
+        try:
+            sched = Scheduler(db_path=self._db("sched-off.db"))
+            self.assertIsNone(sched.start())
+        finally:
+            os.environ.pop("HANDL_SCHEDULER", None)
+
+
 if __name__ == "__main__":
     unittest.main()
