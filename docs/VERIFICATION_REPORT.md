@@ -103,7 +103,7 @@ THIRD_PARTY, HANDOFF_FOR_ACQUIRER, CHANGELOG, .env.example, LICENSE.
   docs/legal/PRIVACY_POLICY.md (dealer=controller, HANDL=data processor,
   no-sale/no-training commitments), docs/legal/TERMS_OF_SERVICE.md,
   docs/legal/MUTUAL_NDA.md, docs/legal/ASSET_PURCHASE_AGREEMENT.md (skeleton).
-- Remaining owner actions on this gate: sign the authorship statement; run or
+- Remaining owner actions on this gate: (signature DONE 2026-12-14); run or
   delegate the USPTO TESS search; confirm which domain(s) are held; have
   counsel review the privacy/ToS/APA/NDA drafts; third-party terms review
   (Salesforce/HubSpot app terms, Twilio/Resend acceptable use).

@@ -29,10 +29,17 @@
    removed from the working tree and the published git history (verified
    2026-12-14; see docs/VERIFICATION_REPORT.md, Gate 1).
 
-## Signature block
+## Signature block — EXECUTED
 
-    Owner: ______________________________  Date: ____________
-    Printed name: _______________________
+    I, Alan Travis, have read the Authorship & Ownership Statement
+    (docs/legal/AUTHORSHIP_STATEMENT.md) and sign it. I am the sole owner of
+    HANDL OS and confirm the statements above are true.
 
-_Draft prepared 2026-12-14. Not legal advice — have counsel review before use
-in a transaction._
+    Signed: Alan Travis
+    Date: 2026-12-14
+    Method: electronic signature — owner attestation via project record
+    ("I am the sole owner of this development", "this is all on my own
+    volition", item event e491 "I sign", name confirmed in chat 2026-12-14).
+
+_Draft prepared 2026-12-14; executed 2026-12-14. Not legal advice — have
+counsel review before use in a transaction._
