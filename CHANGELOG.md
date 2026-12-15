@@ -3,6 +3,10 @@
 All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
 `handl_backend/server.py`.
 
+## v2.2.4 (2026-12-15)
+- Mission Control becomes one calm daily surface (UI-12): single needs-you
+  lane as the only prompt surface, one-push actions inline, calmer hero chips.
+
 ## v2.2.3 (2026-12-14)
 - Honest UI pass: flag-gated Voice Coaching tab (`voice_coach`; `/voice/analyze`
   is not a real scorer), real Stripe billing portal.
@@ -22,6 +26,11 @@ All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
 
 ## v2.2.1 (2026-12-14)
 - Session context (user_email, org_id, role) + org invites + industry-pack API.
+- Multi-seat orgs store + tenant migration (email→org_id, with backup file).
+- Industry packs + org tables + last-owner self-lockout guard.
+- Shared SQLite db layer with migrations, durable runtime state, threaded HTTP.
+- IntegrationManager JSON sidecars → SQLite (one-time import).
+- Optional S3-compatible off-box backup (stdlib SigV4).
 - Phase 4 residual org-key mismatches fixed (8 failures → green).
 - `delivery_providers` (Resend/Twilio) fail-closed + attachment honesty
   (`provider_not_configured` never silently falls back to mock in production).
