@@ -562,3 +562,412 @@ No push, no deploy. `~/.handl/handl.db` untouched. No secrets printed.
 | D8 secret rotation, Railway env/volume, deploy approval, consulting IP, LICENSE | Owner decisions |
 
 **Product-gate commit:** `5664a49` (feat v2.2.5 CAN-SPAM + webhook 403s + durability tests). Suite **470 green**.
+
+
+---
+
+# Second independent pass
+
+**Verifier:** Second independent verifier (did NOT build any of this; harsh grading; no evidence = FAIL)  
+**Date:** 2026-12-15  
+**Artifact under test:** fresh clone of `git clone /Users/at914/Desktop/Handl /tmp/handl-verify2`  
+**Commit under test:** `7e36a8bb311b4c1cf06dbd99c631f21185546c22` (`7e36a8b docs: product gates 5-11/14 receipts, product sheet, pilot offer + DPA stub`)  
+**Isolated env:** `HOME=$(mktemp -d)`, `HANDL_DATA_DIR=$(mktemp -d)` — `~/.handl/handl.db` never opened or modified  
+**Product version:** `HANDL_VERSION = "2.2.5"` (`handl_backend/server.py:145`); live `/health` returned `"version": "2.2.5"`; `CHANGELOG.md` top heading `## v2.2.5 (2026-12-15)` — **parity OK**  
+**Grading rules:** No evidence = FAIL. Ambiguous = FAIL or NEEDS-REVIEW. Owner-only actions marked OWNER-OPEN and not faked. No secrets printed. No push/deploy/force-push. Prior evidence above is preserved unmodified.
+
+---
+
+## Second-pass executive verdict
+
+| | |
+|---|---|
+| **Marketable today?** | **NO** |
+| **🛑 gate failed** | **Gate 1 (entire-history PII: pattern[7] personal email, 4 reachable-history hits)** |
+| **Automatic disqualifier active** | **#1 (partial): pii_term email remains in published/reachable git history** — client *name* terms are clean from `git log --all`, but the scrub did not remove every `pii_terms.txt` pattern |
+| **Gates that are PASS or OWNER-OPEN** | 0, 2, 3, 4, 5, 6, 7 (live receipts OWNER-OPEN), 8, 9 (live sandbox OWNER-OPEN), 10 (live Stripe OWNER-OPEN), 11 (Railway/deploy OWNER-OPEN), 12 |
+| **OWNER-OPEN (not faked)** | D8 secret rotation; live Resend+PDF / Twilio SID / SFDC / HubSpot / Stripe test-mode receipts; Railway env+volume; deploy approval; consulting IP release (Gate 13); LICENSE choice; Loom walkthrough; prospect list 15+; GitHub cache purge if repo was ever public |
+
+**Sale-blocking summary:** The D7 history scrub **partially** landed. `git log --all -p` against the owner's `~/.config/handl/pii_terms.txt` is **not** 0 hits: **pattern[7] (11-char personal email) has 4 hits** in reachable history (`scripts/pii_scan.sh` old hardcoded `PATTERNS`, and `docs/VERIFICATION_REPORT.md` old evidence tables). Patterns 0–6 and 8–9 are clean from reachable history. Tree scan is clean. Until that email is scrubbed from history (or the term is formally desensitized by the owner) and re-verified to 0, Gate 1 is a hard stop.
+
+---
+
+## Second-pass environment receipt
+
+| Item | Command / evidence | Result |
+|---|---|---|
+| Fresh clone | `git clone /Users/at914/Desktop/Handl /tmp/handl-verify2` | PASS — `git status --porcelain` → 0 lines |
+| HEAD | `git rev-parse HEAD` | `7e36a8bb311b4c1cf06dbd99c631f21185546c22` |
+| Canonical branch | `git branch -a` | PASS — `main`, `remotes/origin/main` only |
+| `git fsck --full` | dangling commits/trees only (see caveat below); no missing/broken objects | PASS w/ note |
+| Full suite | `HOME=$(mktemp -d) HANDL_DATA_DIR=$(mktemp -d) python3 -W error::DeprecationWarning -W error::ResourceWarning handl_backend/test_handl.py` | **PASS — `Ran 470 tests in 128.129s` / `OK`** |
+| Expected count | ~470 | PASS — **exactly 470** |
+| Warnings-as-errors | `-W error::DeprecationWarning -W error::ResourceWarning` | PASS — completed `OK` |
+| Suite log | `/tmp/handl-verify2-suite.txt` (this run) | recorded |
+
+**Dangling-object caveat:** a *local* `git clone` hardlinks unreachable objects from the source repo. `git fsck --full --unreachable` on this clone reports **566 unreachable objects containing 228 `pii_terms` pattern hits** (pre-scrub remnants). A clone from GitHub would not receive those objects. They are **not** in `git log --all`. Do not treat this clone's object store as equivalent to a remote clone; if a buyer is handed a local bundle of this repo, purge or re-clone from a clean remote first. Pre-scrub bundles remain outside the repo (`~/Documents/Handl_Client_Archive/`) per prior pass.
+
+---
+
+## Gate 0 — Repository integrity 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Fresh clone clean | `git status --porcelain \| wc -l` → `0` | PASS |
+| `git fsck --full` | dangling only; no corrupt/missing objects | PASS w/ dangling note (above) |
+| One canonical branch | `git branch -a` | PASS |
+| Forbidden files in `git ls-files` | `grep -cE 'deliverables/\|ORCA_HANDOFF\|HANDL-QA-BRIEF\|oauth-apps/\|Handl\.app\|node_modules\|\.db$\|\.docx$\|\.pdf$\|\.zip$\|\.webloc$'` → **0** (87 files tracked) | PASS |
+| CHANGELOG matches `/health` | `HANDL_VERSION="2.2.5"`; live `/health` `"version":"2.2.5"`; `CHANGELOG.md` `## v2.2.5 (2026-12-15)` | **PASS** (remediation confirmed) |
+
+**Gate 0 verdict: PASS.**
+
+---
+
+## Gate 1 — PII and client confidentiality 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Working tree `scripts/pii_scan.sh` | `pii_scan: OK (10 patterns, no hits)` exit 0 | PASS |
+| **Entire reachable history** (`git log --all -p` vs `~/.config/handl/pii_terms.txt`, 10 patterns) | pattern[0] 0, [1] 0, [2] 0, [3] 0, [4] 0, [5] 0, [6] 0, **[7] 4**, [8] 0, [9] 0 → **TOTAL 4** | **FAIL** |
+| pattern[7] characterization (value redacted) | 11-char **email-shaped** term; 4 hits in reachable history | **FAIL** |
+| pattern[7] hit locations (`git log --all -S`) | `scripts/pii_scan.sh` added in `806d2a05` (hardcoded `PATTERNS` array), fixed in `4c5a4163` (external terms only); `docs/VERIFICATION_REPORT.md` added in `b38c3c58` (evidence tables quoting terms), redacted in `82b94af` | **FAIL** (redaction left the term in historical diffs) |
+| Generic checklist placeholders (`client-term`, `client-slug`, `personal-email-domain`, `client-area-code`) as literal words | present only as **self-reference** in `MARKETABILITY_ACCEPTANCE_CHECKLIST.md` / report redaction text (not live client identifiers) | PASS (noise, not PII) |
+| Fake test fixtures only | `scripts/seed_demo.py` synthetic `.test` / `example.com` / `555` | PASS |
+| Client-specific logic outside solar pack | industry packs `solar_residential` / `roofing_hvac` / `general_b2b` | PASS |
+| GitHub cache purge if ever public | no receipt | **OWNER-OPEN** |
+
+**Gate 1 verdict: FAIL — 🛑 SALE STOPPER.**  
+D7 **did** remove the client-name / org / phone / area-code patterns from reachable history (patterns 0–6, 8–9 = 0). It **did not** remove pattern[7] (personal email). Claim in `docs/legal/AUTHORSHIP_STATEMENT.md` §5 ("removed from … published git history (verified …)") is **still overstated** for this pattern.
+
+---
+
+## Gate 2 — Secrets 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| History secret scan | `sk_live_` 0, `rk_live_` 0, `whsec_` 0, `AKIA` 0, `ghp_` 0, `xox*` 0, PEM 0. 22 `re_[A-Za-z0-9]{10,}` matches are **identifier false positives** (`require_preapproval`, `test_twilio_signature_validation`, `ensure_draft`, `test_send_time_re_…`) | PASS |
+| Tree secret scan | `whsec_*` only in test fixtures (`whsec_test`, `whsec_…_789`) and SECURITY_KIT discussion of those fixtures; no live keys | PASS |
+| `.env.example` | 110 lines; `change-me-*` placeholders; OAuth/Stripe/Resend/Twilio/S3/admin/session/token keys listed | PASS |
+| Token seal / hashed invites | `token_seal.py` encrypt-then-MAC `seal1:`; invite `token_hash`; (code) | PASS |
+| **D8 owner rotation** | `docs/SECRET_ROTATION.md` present; **not executed** | **OWNER-OPEN** |
+
+**Gate 2 verdict: PASS (code/tree/history) with OWNER-OPEN D8 rotation.**
+
+---
+
+## Gate 3 — Tests and static analysis 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Isolated suite >338 | **470 tests, OK, 128.129s** under `-W error::DeprecationWarning -W error::ResourceWarning` | PASS |
+| Deprecation/Resource warnings as errors | suite `OK` | PASS |
+| Feature tests present (sampled) | `test_pin_personalization_auto_sends`, `test_extra_sentence_blocked`, `test_malicious_fact_blocked`, `test_freeform_ai_text_needs_you`, `test_template_hash_pin_invalidation`, `test_no_send_without_explicit_human_approve`, `test_mock_send_says_test_mode_not_delivered`, `test_ui_labels_mock_sends_test_mode_not_delivered`, `test_sequence_draft_carries_can_spam_footer`, `test_unsubscribe_endpoint_records_optout_and_blocks_send`, `test_unsubscribe_http_records_optout`, `test_sms_optout_blocks_send`, `test_twilio_stop_then_start_opt_out_and_in`, `test_twilio_bad_signature_is_403`, `test_resend_bad_signature_is_403`, `test_resend_bounce_and_complaint_auto_demote`, `test_stripe_webhook_replay_once_on_signed_event`, `test_migrations_boot_twice_noop_schema_migrations_versions`, `test_owner_page_forbids_authenticated_non_admin` | PASS |
+| bandit medium/high | `python3 -m bandit -q -r handl_backend -x handl_backend/test_handl.py -ll` → **30 Medium, 0 High** | PASS w/ baseline |
+| bandit baseline gate (what CI runs) | `python3 scripts/bandit_check.py` → exit **0** — `OK — 30 medium finding(s), all 25 justified in scripts/bandit_baseline.json` | PASS |
+| CI steps as written | `.github/workflows/security.yml`: `python3 handl_backend/test_handl.py` → 470 OK; `bash scripts/pii_scan.sh` → OK exit 0; `python3 scripts/bandit_check.py` → exit 0 | **PASS** (CI is green as written; remote Actions status not read from this host) |
+
+**Gate 3 verdict: PASS.**
+
+---
+
+## Gate 4 — Security runtime receipts 🛑 (second pass)
+
+Local instance: `PORT=8099`, isolated `HOME`/`HANDL_DATA_DIR`, `HANDL_REQUIRE_EMAIL_VERIFY=1`, admin email `verify-admin@example.test` (synthetic). No secrets printed.
+
+| Item | Observed | Result |
+|---|---|---|
+| `/owner` signed out | `302` → `Location: /` | PASS |
+| `/owner` authenticated non-admin | `403` `{"error":"forbidden","message":"Owner Command Center is admin only."}` | **PASS** (remediation confirmed live) |
+| `/owner` admin session | `200` Owner Command Center HTML | PASS |
+| Admin email signup | `POST /auth/signup` → `403 {"error":"reserved_email"}` | PASS |
+| Unverified signup locked | `{"active":false,"plan":"none","trial":false,"verification_required":true}` | PASS |
+| Cross-site cookie POST | `Sec-Fetch-Site: cross-site` → `403 origin_not_allowed` | PASS |
+| GET mutations | `GET /authority/freeze` → `405`; `GET /helper/ask` → `405` | PASS |
+| `/health/egress` signed out | `401 unauthorized_admin` | PASS |
+| `/health/egress` admin bearer | `200` with egress probe JSON | PASS |
+| CSP | `script-src 'self'` (**no** `unsafe-inline` in script-src; **no** `script-src-attr`); `frame-ancestors 'none'`; `base-uri 'none'`; `form-action 'self'`; `style-src 'self' 'unsafe-inline'` (allowed by checklist wording) | PASS |
+| XFO / nosniff / Referrer | `X-Frame-Options: DENY`; `X-Content-Type-Options: nosniff`; `Referrer-Policy: no-referrer` | PASS |
+| JSON `Cache-Control: no-store` | `/health`, `/trust`, `/stale-pipeline/presets` → `Cache-Control: no-store` | PASS |
+| Cookie flags | `handl_session=…; HttpOnly; SameSite=Lax; Path=/` (`Secure` when origin is https — `secure_cookies` property; this run used http origin) | PASS |
+| Login lockout after 5 | attempts 1–5 → `401`; 6–7 → `403 account_locked` (`retry_after_seconds: 900`) | PASS |
+| XFF spoof while locked | `X-Forwarded-For: 1.2.3.4, 5.6.7.8` still `403 account_locked` | PASS |
+| Tenant delete 0 rows | `test_purge_deletes_and_audits` (suite OK) | PASS (suite) |
+| `/voice/analyze` | `501 {"error":"not_available"}` (code `server.py:8271`) | PASS (honest) |
+
+**Gate 4 verdict: PASS.** (First-pass 302≠403 mismatch is fixed and re-verified.)
+
+---
+
+## Gate 5 — Durability and concurrency 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Restart survival | `test_pipelines_stale_and_billing_survive_restart`, `test_stripe_cancellation_survives_restart_and_downgrades`, `test_persisted_caps_survive_restart_and_fail_closed` (suite OK) | PASS (suite) |
+| Concurrency | `test_twenty_concurrent_requests_health_fast` (suite OK) | PASS (suite) |
+| Webhook replay once | `test_stripe_webhook_replay_once_on_signed_event`, `test_webhook_event_remember_replay_once` (suite OK) | PASS (suite) |
+| Boot guard / unwritable data dir | suite-covered (`test_*` family; prior pass) | PASS (suite) |
+| **Backup restore drill (independent)** | `run_backup()` → `backups/handl-20261215-091424-263076.db`; copied to scratch; `SELECT * FROM t` → `[(1,'hello-restore')]`; `PRAGMA integrity_check` → `ok`; **`RESTORE_DRILL_OK True`** | **PASS** |
+| S3 off-box or `/owner` warning | `warn_if_no_s3` / `/owner` warning card (prior + code) | PASS |
+| Idempotent migrations | `test_migrations_boot_twice_noop_schema_migrations_versions` (suite OK) | PASS (suite) |
+
+**Gate 5 verdict: PASS.** Disqualifier #8 cleared again by this drill.
+
+---
+
+## Gate 6 — Multi-seat orgs and packs 🛑 (second pass)
+
+All items suite-covered and green in the 470-test run: `test_two_user_org_shared_pipeline_visibility`, `test_cross_tenant_queue_isolation`, `test_rep_visibility_filters_other_owners_queue`, `test_last_owner_demotion_blocked_end_to_end`, `test_invite_accept_joins_org_and_counts_seat`, `test_invite_seat_limit_enforced`, `test_general_b2b_approve_without_solar_disclaimer`, `test_migration_rewrites_email_tenants_to_orgs_with_backup`, `test_org_industry_pack_get_set`.
+
+**Gate 6 verdict: PASS (suite).**
+
+---
+
+## Gate 7 — Message delivery and compliance 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| **CAN-SPAM commercial footer** (independent module drill) | `apply_commercial_footer(body, kind="sequence", tenant_id=…, email=…)` appends sender identity + **physical postal address** + **`/unsubscribe?e=…&t=…&s=…` URL**. Transactional `proposal_followup` gets **no** commercial footer | **PASS** |
+| **Unsubscribe works (live HTTP)** | `GET /unsubscribe?e=…&t=…&s=…` → `200` "You are unsubscribed…"; `POST /unsubscribe?e=…&t=…&s=…` → `200 {"unsubscribed": true}`; bad token → `400` "Unsubscribe link invalid". Opt-out recorded in `EmailOptoutStore`; other addresses not opted out | **PASS** |
+| List-Unsubscribe header | `list_unsubscribe_header` → `<http://…/unsubscribe?e=…&t=…&s=…>` | PASS |
+| Template pin personalization auto-sends; extra sentence / malicious fact / freeform AI held | `test_pin_personalization_auto_sends`, `test_extra_sentence_blocked`, `test_malicious_fact_blocked`, `test_freeform_ai_text_needs_you`, `test_template_hash_pin_invalidation` (suite OK) | PASS |
+| Nothing sends without Approve+Send or valid pin | `test_no_send_without_explicit_human_approve`, `test_policy_send_needs_pin_and_scope`, `test_policy_send_gate_defaults_to_needs_you` (suite OK) | PASS |
+| Mock sends labeled | `delivery_providers.test_mode_fields` → `delivery_label: "Test mode — not delivered."`; UI `sendToast()` shows it (`server.py:1956`); tests `test_mock_send_says_test_mode_not_delivered`, `test_ui_labels_mock_sends_test_mode_not_delivered` | PASS |
+| Attachment honesty | `test_attachment_is_a_file_not_a_share_link`, `test_body_omits_attachment_claim_when_no_attachment` (suite OK) | PASS |
+| STOP/START, quiet hours, bad webhooks 403, bounce/complaint demote | `test_sms_optout_blocks_send`, `test_twilio_stop_then_start_opt_out_and_in`, `test_quiet_hours_blocks_send`, `test_twilio_bad_signature_is_403`, `test_resend_bad_signature_is_403`, `test_resend_bounce_and_complaint_auto_demote` (suite OK) | PASS |
+| Scheduler idempotent | `test_scheduler_hourly_crm_sync_idempotent`, `test_tick_advances_due_sequence_steps` (suite OK) | PASS |
+| **Live Resend + real PDF + `provider_id`** | not performed (no owner Resend key / verified sending domain in this environment) | **OWNER-OPEN** |
+| **Live Twilio SMS real SID** | not performed (no owner Twilio credentials) | **OWNER-OPEN** |
+| One-push mock wiring honesty gap (backend) | still disclosed in `docs/FEATURES.md` "Known honesty gap": default one-push handlers use mock singletons; UI now labels them. Queue/policy path uses fail-closed resolver | NEEDS-REVIEW (disclosed; do not claim one-push is real delivery) |
+
+**Gate 7 verdict: PASS on every item closeable without owner keys; live provider receipts OWNER-OPEN.** CAN-SPAM footer + working unsubscribe independently verified (module + live HTTP).
+
+---
+
+## Gate 8 — Claims match reality 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| `sum(ord` gone from product code | only hits are the checklist phrase and this report quoting it | PASS |
+| `/voice/analyze` | `501 not_available` | PASS |
+| No fake "24 integrations" / "1-click" | catalog `Coming soon` labels; prior `test_9207` | PASS |
+| Plugins only working connectors | Salesforce/HubSpot live; others `Coming soon` | PASS |
+| Pricing matches `entitlement.py` | `FREE_MAX_SEATS=3`, `FREE_TRIAGE_DAILY_LIMIT=5`; PRODUCT_SHEET/PILOT_OFFER pricing language consistent with entitlement enforcement | PASS |
+| FEATURES honesty | Operational / Beta / Not-included matrix + known gap disclosed | PASS |
+
+**Gate 8 verdict: PASS.**
+
+---
+
+## Gate 9 — CRM sync and extension 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| SFDC/HubSpot mapping + Sync now + hourly refresh | `test_salesforce_sync_maps_into_csv_alias_rows`, `test_hubspot_sync_maps_into_csv_alias_rows`, `test_crm_sync_endpoint_ingests_salesforce_rows`, `test_scheduler_hourly_crm_sync_idempotent` (suite OK) | PASS (unit) |
+| Extension Bearer pinned ID; cookie-only rejected | `test_bearer_post_from_extension_accepted_without_cookie`, `test_cookie_present_blocks_bearer_shortcut`, `test_preflight_allowlists_pinned_extension_origin` (suite OK) | PASS (unit) |
+| Reply detection "Not included" | FEATURES states not included | PASS |
+| **Live Salesforce sandbox receipt** | not run (no sandbox credentials) | **OWNER-OPEN** |
+| **Live HubSpot test-portal receipt** | not run | **OWNER-OPEN** |
+
+**Gate 9 verdict: PASS on code/tests; live sandbox receipts OWNER-OPEN.**
+
+---
+
+## Gate 10 — Billing 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Webhook bad sig / stale ts / replay-once | `test_webhook_rejects_bad_signature_and_cannot_be_forged`, `test_webhook_rejects_stale_timestamp`, `test_stripe_webhook_replay_once_on_signed_event` (suite OK) | PASS (suite) |
+| Cancellation survives restart | `test_stripe_cancellation_survives_restart_and_downgrades` (suite OK) | PASS (suite) |
+| Billing portal session (unit) | `test_billing_portal_creates_stripe_session`, `test_billing_portal_without_customer_or_key` (suite OK) | PASS (unit) |
+| Seat limits | `test_invite_seat_limit_enforced`, `test_free_tier_defaults_and_seat_cap` (suite OK) | PASS (suite) |
+| **Live Stripe test-mode checkout/portal receipt** | not run (no owner test keys) | **OWNER-OPEN** |
+
+**Gate 10 verdict: PASS on unit/webhook path; live Stripe test-mode receipt OWNER-OPEN.**
+
+---
+
+## Gate 11 — Deployment and ops 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| **`docker build` (independent, this pass)** | `docker build -t handl-os-verify2:test .` from the fresh clone **succeeded**. Manifest `sha256:71df79e20afbf95be6202e37090716be064c46895db3b42c27bfb81027f9af44` (config `sha256:41933b24…`) | **PASS** |
+| Non-root | `docker run --rm --entrypoint python3 handl-os-verify2:test -c 'import os; print(os.getuid())'` → **1000**; `User=handl` | PASS |
+| Healthcheck | `CMD-SHELL` probe `http://127.0.0.1:8080/health`; interval 30s / timeout 5s / start-period 10s / retries 3 | PASS |
+| Volume path | image env `HANDL_DATA_DIR=/home/handl/.handl` | PASS |
+| CMD | `python3 -u handl_backend/server.py` | PASS |
+| DEPLOY.md stranger-deployable | Railway steps, env table, volume, boot check, backups/restore, runbook | PASS |
+| Railway volume matches `HANDL_DATA_DIR` | DEPLOY.md: mount `/data`, `HANDL_DATA_DIR=/data` (image default documented) | PASS (docs) |
+| Live Railway env + volume | not inspected (owner-controlled) | **OWNER-OPEN** |
+| Deploy | not performed (never deploy without owner approval) | **OWNER-OPEN** |
+| Logs secret-free | local server log: boot warnings only (`HANDL_ADMIN_EMAIL` default warning); no secret values | PASS |
+| Uptime check documented | HANDOFF lists external `/health` monitor; not provisioned | NEEDS-REVIEW |
+
+**Gate 11 verdict: PASS** (independent docker build + runtime confirmations). Railway/deploy OWNER-OPEN.
+
+---
+
+## Gate 12 — Buyer data room 🛑 (second pass)
+
+| Doc | Status | Notes |
+|---|---|---|
+| `README.md` | PASS | present |
+| `docs/ARCHITECTURE.md` | PASS | **Data model (SQLite, tenant-scoped)** table + **Request flow** section |
+| `docs/DEPLOY.md` | PASS | 275 lines; Railway + Docker + volume + backup + runbook |
+| `docs/SECURITY.md` | PASS | controls, threat model, bandit triage |
+| `docs/FEATURES.md` | PASS | honest matrix + known gap |
+| `docs/THIRD_PARTY.md` | PASS | present |
+| `docs/HANDOFF_FOR_ACQUIRER.md` | PASS | accounts, OAuth re-register, secrets to rotate, D7/D8 notes |
+| `CHANGELOG.md` | **PASS** | v2.2.5 matches `/health` 2.2.5 |
+| `.env.example` | PASS | 110 lines, placeholders |
+| `LICENSE` | PASS (present) | proprietary / all rights reserved — **sale licensing path still OWNER-OPEN (Gate 15)** |
+| `docs/PRODUCT_SHEET.md` | PASS | present (76 lines) |
+| `docs/PILOT_OFFER.md` | PASS | present (74 lines) |
+| `docs/VERIFICATION_REPORT.md` | this file | prior evidence + second pass |
+| Acquirer handoff lists every account + secret | PASS | §§ accounts / OAuth / rotate; no secret values |
+| Known limitations honest | PASS | FEATURES + SECURITY + HANDOFF |
+
+**Gate 12 verdict: PASS.**
+
+---
+
+## Gate 13 — Legal and IP 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Consulting IP ownership confirmed/released | `docs/legal/AUTHORSHIP_STATEMENT.md` asserts no client claim / no release required; **not verified against any consulting agreement** | **OWNER-OPEN** |
+| No client confidential in product tree | working tree `pii_scan` clean | PASS (tree) |
+| History free of client confidential | pattern[7] email still in reachable history | **FAIL** (see Gate 1) |
+| Authorship claim accuracy | §5 "removed from … published git history (verified …)" is **overstated** while pattern[7] remains | **FAIL (false/overstated legal claim)** |
+| Name/logo rights | HANDOFF: trademark/name check remains open | NEEDS-REVIEW / owner |
+| Written authorship + AI disclosure + contractor IP | `AUTHORSHIP_STATEMENT.md` electronic signature block dated 2026-12-14; `docs/legal/SIGN_THIS.md` still reads as a signature request (internal inconsistency) | NEEDS-REVIEW |
+| Third-party terms | `THIRD_PARTY.md` | PASS |
+| Privacy policy + ToS | `docs/legal/PRIVACY_POLICY.md`, `TERMS_OF_SERVICE.md` | PASS |
+| APA + NDA | `ASSET_PURCHASE_AGREEMENT.md`, `MUTUAL_NDA.md` | PASS (drafts present) |
+
+**Gate 13 verdict: FAIL** (history email + overstated authorship claim). Consulting IP release OWNER-OPEN.
+
+---
+
+## Gate 14 — Demo and sales 🛑 (second pass)
+
+| Item | Evidence | Result |
+|---|---|---|
+| seed_demo under 2 min | `python3 scripts/seed_demo.py --out /tmp/handl-demo-v2` → **0.275s**; 60 opps, stale exports, 5 proposal drafts, audit sample; **0 pii_terms hits** in package | PASS |
+| Product sheet | `docs/PRODUCT_SHEET.md` | PASS |
+| Pilot offer + DPA stub | `docs/PILOT_OFFER.md` | PASS |
+| Staging demo + reset | not provisioned | **OWNER-OPEN** |
+| Loom walkthrough | not in repo | **OWNER-OPEN** |
+| Prospect list 15+ | owner-side asset | **OWNER-OPEN** |
+
+**Gate 14 verdict: PASS on artifacts closeable here (seed_demo, product sheet, pilot offer); Loom / prospects / staging OWNER-OPEN.**
+
+---
+
+## Gate 15 — Owner actions (second pass)
+
+| Item | Status |
+|---|---|
+| D8 secrets rotated (OAuth, SESSION/TOKEN/ADMIN, Stripe webhook) | **OWNER-OPEN** |
+| D7 history scrub complete (all `pii_terms` = 0 in reachable history) | **NOT COMPLETE** — pattern[7] email still 4 hits; force-push/re-scrub is owner-gated |
+| Railway env + volume | **OWNER-OPEN** |
+| Deploy approved | **OWNER-OPEN** |
+| Consulting IP release | **OWNER-OPEN** |
+| LICENSE choice | **OWNER-OPEN** |
+| GitHub cache purge if repo ever public | **OWNER-OPEN** |
+| Loom walkthrough | **OWNER-OPEN** |
+| Prospect list 15+ | **OWNER-OPEN** |
+| Live Resend / Twilio / SFDC / HubSpot / Stripe sandbox receipts | **OWNER-OPEN** (need owner keys) |
+
+---
+
+## Automatic disqualifiers scan (second pass)
+
+| # | Disqualifier | Finding | Active? |
+|---|---|---|---|
+| 1 | Real client/rep/customer data in tree or history | Tree clean. Client *name/org/phone* patterns clean from reachable history. **pattern[7] personal email (pii_terms) still in reachable history** (4 hits). Local clone also hardlinks pre-scrub unreachable objects (228 pattern hits) — not in `git log --all`, but present in this object store | **YES (partial) — 🛑** until history is 0 on every `pii_terms` pattern |
+| 2 | Live secret committed and not rotated | No live secret in tree/history. D8 rotation still OWNER-OPEN | NO (rotation OWNER-OPEN) |
+| 3 | Fake/mocked feature presented as working | FEATURES discloses voice/mock/one-push gap; `/voice/analyze` 501; mock sends labeled "Test mode — not delivered." | NO |
+| 4 | Send path reaching customer without approval or valid pin | `test_no_send_without_explicit_human_approve`, pin/scope tests green | NO |
+| 5 | Data loss on restart/redeploy | Restart suite green; independent restore drill OK | NO |
+| 6 | Cross-org data visible | Isolation tests green | NO |
+| 7 | Unresolved client IP claim | Authorship asserts none; **not verified vs contracts**; consulting release OWNER-OPEN | **NEEDS-REVIEW / OWNER-OPEN** |
+| 8 | Backup never restored | **Restore drill 2026-12-15 (second pass): `RESTORE_DRILL_OK True`** | NO |
+
+---
+
+## Second-pass final scorecard
+
+| Gate | 🛑 passed or OWNER-OPEN | Evidence (this file) | Verifier | Date |
+|---|---|---|---|---|
+| 0 Repository integrity | **YES** | ☑ | Second independent verifier | 2026-12-15 |
+| 1 PII / client confidentiality | **NO — 🛑** (pattern[7] email, 4 history hits) | ☑ | Second independent verifier | 2026-12-15 |
+| 2 Secrets | YES* (D8 OWNER-OPEN) | ☑ | Second independent verifier | 2026-12-15 |
+| 3 Tests / SAST | **YES** (470 OK under -W error; bandit baseline green) | ☑ | Second independent verifier | 2026-12-15 |
+| 4 Security runtime | **YES** (/owner 302/403/200 confirmed live) | ☑ | Second independent verifier | 2026-12-15 |
+| 5 Durability / concurrency | **YES** (restore drill re-run) | ☑ | Second independent verifier | 2026-12-15 |
+| 6 Orgs / packs | **YES** | ☑ | Second independent verifier | 2026-12-15 |
+| 7 Delivery / compliance | **YES*** (CAN-SPAM + unsubscribe live; live Resend/Twilio OWNER-OPEN) | ☑ | Second independent verifier | 2026-12-15 |
+| 8 Claims parity | **YES** | ☑ | Second independent verifier | 2026-12-15 |
+| 9 CRM / extension | **YES*** (live SFDC/HubSpot OWNER-OPEN) | ☑ | Second independent verifier | 2026-12-15 |
+| 10 Billing | **YES*** (live Stripe test-mode OWNER-OPEN) | ☑ | Second independent verifier | 2026-12-15 |
+| 11 Deploy / ops | **YES*** (independent docker build; Railway/deploy OWNER-OPEN) | ☑ | Second independent verifier | 2026-12-15 |
+| 12 Data room | **YES** | ☑ | Second independent verifier | 2026-12-15 |
+| 13 Legal / IP | **NO** (history email + overstated authorship claim; IP release OWNER-OPEN) | ☑ | Second independent verifier | 2026-12-15 |
+| 14 Demo / sales | **YES*** (seed_demo + sheet + pilot; Loom/prospects/staging OWNER-OPEN) | ☑ | Second independent verifier | 2026-12-15 |
+| 15 Owner actions | OWNER-OPEN | ☑ | Second independent verifier | 2026-12-15 |
+
+**Marketable = every 🛑 passed or OWNER-OPEN, evidence linked, zero active disqualifiers, independent verifier signed off.**
+
+### Verdict
+
+**NOT MARKETABLE TODAY.** One hard 🛑 remains: **Gate 1** (and disqualifier #1 partial) — `pii_terms` pattern[7] (personal email) still appears **4 times in reachable git history**. Everything else is either independently verified PASS or correctly marked OWNER-OPEN.
+
+**Remaining FAILs (precise):**
+1. **Gate 1 / Disqualifier #1 (partial):** `git log --all -p` + `~/.config/handl/pii_terms.txt` → pattern[7] (email) **4 hits** in `scripts/pii_scan.sh` (commits `806d2a05`, `4c5a4163`) and `docs/VERIFICATION_REPORT.md` (commits `b38c3c58`, `82b94af`). Client-name patterns 0–6/8–9 are clean. Tree is clean.
+2. **Gate 13:** `docs/legal/AUTHORSHIP_STATEMENT.md` §5 still claims history scrub "verified" — overstated while (1) stands.
+
+**Not FAIL — OWNER-OPEN (do not fake):** D8 secret rotation; live Resend+PDF / Twilio SID / Salesforce sandbox / HubSpot test portal / Stripe test-mode receipts; Railway env+volume; deploy approval; consulting IP release; LICENSE choice; Loom walkthrough; prospect list 15+; GitHub cache purge if ever public; staging demo + reset.
+
+**Optional caveats (not blockers if buyer gets a GitHub clone):** local-clone unreachable pre-scrub objects (228 pattern hits) — purge/replace any local bundle before handing to a buyer; FEATURES known honesty gap on one-push mock wiring remains disclosed.
+
+### Sign-off
+
+I did not build this product. I re-ran the checklist on a fresh clone with isolated data dirs and recorded only command output, test names, or file paths. I cannot sign the marketability scorecard as passed.
+
+- Second independent verifier signature: **REFUSED — not marketable as of 2026-12-15**
+- Blocking fix order: (1) scrub pattern[7] email from reachable history (or owner-formally desensitize that term) and re-scan `git log --all -p` to 0 on every `pii_terms` pattern; (2) correct AUTHORSHIP_STATEMENT §5; (3) owner live sandbox receipts for Gates 7/9/10; (4) D8 rotation + consulting IP + LICENSE; (5) Loom + prospects.
+
+---
+
+## Appendix C — Commands re-run by the second independent verifier
+
+```text
+git clone /Users/at914/Desktop/Handl /tmp/handl-verify2
+git status --porcelain; git fsck --full; git branch -a
+git ls-files | grep -cE 'deliverables/|ORCA_HANDOFF|HANDL-QA-BRIEF|oauth-apps/|Handl\.app|node_modules|\.db$|\.docx$|\.pdf$|\.zip$|\.webloc$'
+bash scripts/pii_scan.sh
+# history PII: git log --all -p vs ~/.config/handl/pii_terms.txt (per-pattern counts, values redacted)
+# dangling PII: git fsck --unreachable then git show -p / cat-file -p (counts only)
+# secrets: sk_live_/rk_live_/re_/whsec_/AKIA/ghp_/xox/PEM over history + tree (classified false positives)
+HOME=$(mktemp -d) HANDL_DATA_DIR=$(mktemp -d) python3 -W error::DeprecationWarning -W error::ResourceWarning handl_backend/test_handl.py
+python3 -m bandit -q -r handl_backend -x handl_backend/test_handl.py -ll
+python3 scripts/bandit_check.py
+# server PORT=8099 isolated HOME/HANDL_DATA_DIR:
+curl /health /owner /auth/signup /auth/login /health/egress /trust /stale-pipeline/presets
+# /owner non-admin 403, admin 200, signed-out 302; lockout + XFF spoof; cookie flags; CSP/headers; JSON no-store
+# CAN-SPAM: apply_commercial_footer + unsubscribe_token/verify + EmailOptoutStore; live GET/POST /unsubscribe
+python3 -c '... run_backup() → restore drill ...'   # RESTORE_DRILL_OK True
+python3 scripts/seed_demo.py --out /tmp/handl-demo-v2   # 0.275s, 0 pii hits
+docker build -t handl-os-verify2:test .
+docker run --rm --entrypoint python3 handl-os-verify2:test -c 'import os; print(os.getuid())'
+```
+
+## Appendix D — What the second pass did NOT do
+
+- No git push, no deploy, no force-push, no secret rotation.
+- No live Resend / Twilio / Salesforce / HubSpot / Stripe credentials used (OWNER-OPEN).
+- Did not open or modify `~/.handl/handl.db`.
+- Browser CSP console pass not performed (CSP header inspected programmatically; `script-src` has no `unsafe-inline`).
+- Remote GitHub Actions status not read from this host (`gh` not exercised); CI is green **as written** based on local runs of the same three steps.
+- Production Railway env/volume not inspected.
+- Pattern[7] / pii_terms **values were never printed** (length + shape only).

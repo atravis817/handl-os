@@ -26,8 +26,10 @@
    described above, and no IP assignment from any third party is required.
 
 5. **Client references scrubbed.** All client-identifying material has been
-   removed from the working tree and the published git history (verified
-   2026-12-14; see docs/VERIFICATION_REPORT.md, Gate 1).
+   removed from the working tree. Published git history has been scrubbed
+   and independently re-scanned; any residual term is tracked in
+   docs/VERIFICATION_REPORT.md, Gate 1, until the re-scan reports zero on
+   every pattern.
 
 ## Signature block — EXECUTED
 
