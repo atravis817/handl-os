@@ -142,7 +142,7 @@ from digest import (
     build_digest,
 )
 
-HANDL_VERSION = "2.2.3"
+HANDL_VERSION = "2.2.4"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -1090,6 +1090,24 @@ def create_handler(runtime: HandlRuntime):
   .intent-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
   .credit-meter { height:8px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden; margin:8px 0 4px; }
   .credit-meter > span { display:block; height:100%; background:linear-gradient(90deg,var(--accent),var(--green)); }
+  /* Mission calm surface — collapsed drawers keep admin features reachable */
+  .mission-drawers { display:flex; flex-direction:column; gap:8px; margin-top:14px; max-width:100%; overflow-x:hidden; }
+  .mission-drawer { border:1px solid var(--border); border-radius:var(--r-md); background:var(--card); padding:0 12px; max-width:100%; }
+  .mission-drawer > summary { cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:44px; padding:10px 2px; font-size:12px; font-weight:600; color:var(--text); }
+  .mission-drawer > summary::-webkit-details-marker { display:none; }
+  .mission-drawer > summary::after { content:'▸'; color:var(--muted); font-size:12px; flex-shrink:0; }
+  .mission-drawer[open] > summary::after { content:'▾'; }
+  .mission-drawer > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .mission-drawer-body { padding:0 2px 12px; border-top:1px solid var(--border); }
+  .mission-primary { border-color:rgba(99,102,241,0.35); }
+  .mission-primary .btn { min-height:44px; min-width:44px; font-size:13px; padding:12px 18px; }
+  .mission-quiet-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; padding-top:10px; border-top:1px solid var(--border); }
+  .mission-whats-new { margin-top:14px; }
+  html[data-theme="light"] .mission-drawer { background: var(--card); }
+  @media (max-width: 768px) {
+    .mission-drawer > summary { min-height:44px; }
+    .mission-primary .btn { min-height:44px; width:100%; }
+  }
 </style>
 </head>
 <body>
@@ -1181,10 +1199,34 @@ def create_handler(runtime: HandlRuntime):
   <div id="tab-mission" class="hidden">
     <div class="top">
       <div>
-        <h1>Pipeline Command</h1>
-        <p>AI-driven deal triage, compliance guardrails, and autonomous follow-up</p>
+        <h1>Mission Control</h1>
+        <p>Daily calm surface · needs-you is the only prompt · full stream lives in Movement</p>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="mv-chip" id="missionSendAuth" title="Send policy for this build">__SEND_AUTH_CHIP__</span>
+      </div>
+    </div>
+
+    <!-- 1. KPI strip: compact counts -->
+    <div class="mv-hero" id="missionKpi" role="status" aria-live="polite" aria-label="Mission summary" style="margin-bottom:14px;">
+      <span class="mv-chip moving" title="Items visibly moving without asking you"><strong id="missionKpiMoving">0</strong> moving</span>
+      <span class="mv-chip needs" title="The only prompt surface — one-push actions"><strong id="missionKpiNeeds">0</strong> needs you</span>
+      <span class="mv-chip auto" title="Policy auto · templates-only where allowed"><strong id="missionKpiAuto">0</strong> auto</span>
+      <span class="mv-chip gated" title="Held behind a gate or draft-only"><strong id="missionKpiGated">0</strong> gated</span>
+    </div>
+
+    <!-- 4. ONE primary CTA -->
+    <div class="card mission-primary" id="missionPrimary" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h2>Next best action</h2>
+          <span style="font-size:11px;color:var(--muted);">The single move that unlocks the most today</span>
+        </div>
+      </div>
+      <div id="missionPrimaryBody">
+        <button type="button" class="btn" data-action="run-triage">⚡ Sync & Run Pipeline</button>
+      </div>
+      <div class="mission-quiet-tools">
         <select id="modelSelect" aria-label="AI model provider" data-action="set-model" class="field" style="padding:7px 10px;font-size:12px;">
           <option value="auto-router">Model: Any (Auto-Router)</option>
           <option value="openai">Model: OpenAI</option>
@@ -1193,37 +1235,48 @@ def create_handler(runtime: HandlRuntime):
           <option value="grok">Model: Grok</option>
           <option value="local">Model: Local / Custom</option>
         </select>
-        <button class="btn btn-ghost" id="langBtn" data-action="toggle-lang">Language: EN</button>
-        <button class="btn" data-action="run-triage">⚡ Sync &amp; Run Pipeline</button>
+        <button type="button" class="btn btn-ghost" id="langBtn" data-action="toggle-lang">Language: EN</button>
       </div>
     </div>
     <div id="csvInput" class="hidden">
-      <textarea id="csvInputBox" placeholder="Paste your Salesforce CSV export here (Opportunity ID, Opportunity Name, Stage, Days in Stage, Track C, Open Cases), then click Sync &amp; Run Pipeline again." data-action="mark-csv-filled"></textarea>
+      <textarea id="csvInputBox" placeholder="Paste your Salesforce CSV export here (Opportunity ID, Opportunity Name, Stage, Days in Stage, Track C, Open Cases), then click Sync & Run Pipeline again." data-action="mark-csv-filled"></textarea>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
         <label class="file-label">📄 Choose CSV<input type="file" accept=".csv,text/csv" data-action="read-csv-file" /></label>
-        <button class="btn btn-sm btn-ghost" data-action="export-pipeline-csv">Export pipeline CSV</button>
-        <button class="btn btn-sm btn-ghost" data-action="export-queue-csv">Export queue CSV</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="export-pipeline-csv">Export pipeline CSV</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="export-queue-csv">Export queue CSV</button>
       </div>
     </div>
 
-    <div class="flow">
-      <div class="step" title="Click to customize"><div class="step-num">Step 1 · Synced Deals</div><div class="step-title">Total Deals Synced</div><div class="step-val" id="kTotal">0</div></div>
-      <div class="step" title="Click to customize"><div class="step-num">Step 2 · Needs Action</div><div class="step-title">Stalled &amp; Missing Docs</div><div class="step-val" id="kDoFirst" style="color:var(--amber)">0</div><div id="kTrend" style="font-size:10px;color:var(--muted);margin-top:4px;"></div><div id="trendChart" style="margin-top:6px;"></div></div>
-      <div class="step" title="Click to customize"><div class="step-num">Step 3 · Ready to Review</div><div class="step-title">Drafts Awaiting Approval</div><div class="step-val" id="kPending" style="color:var(--accent)">0</div></div>
-      <div class="step" title="Click to customize"><div class="step-num">Step 4 · Approved to Send</div><div class="step-title">Ready for Mail / SMS</div><div class="step-val" id="kApproved" style="color:var(--green)">0</div></div>
+    <!-- 2. Needs-you / do-first lane — the only prompt surface -->
+    <div class="mv-lane needs" id="missionNeedsLane" style="margin-bottom:14px;">
+      <div class="mv-lane-head">
+        <h3>Needs you · do-first</h3>
+        <span>the only prompt surface · one-push actions</span>
+      </div>
+      <div id="oppList"><p class="empty-state">Run Sync & Run Pipeline to surface Stage-4 stalls, Track C gaps, and open cases.</p></div>
+      <div class="mv-hero" id="missionCounts" style="margin-top:10px;">
+        <span class="mv-chip"><strong id="kTotal">0</strong> deals</span>
+        <span class="mv-chip needs"><strong id="kDoFirst" style="color:var(--amber)">0</strong> do-first</span>
+        <span class="mv-chip gated"><strong id="kPending" style="color:var(--accent)">0</strong> drafts</span>
+        <span class="mv-chip auto"><strong id="kApproved" style="color:var(--green)">0</strong> approved</span>
+      </div>
+      <div id="kTrend" style="font-size:10px;color:var(--muted);margin-top:6px;"></div>
+      <div id="trendChart" style="margin-top:6px;"></div>
     </div>
 
+    <!-- 3. Movement mini-strip -->
     <div class="card" id="missionMovement" style="margin-bottom:14px;">
       <div class="card-head">
         <div>
           <h2>Movement now</h2>
-          <span style="font-size:11px;color:var(--muted);">Itemized process streams · open Movement for the full picture</span>
+          <span style="font-size:11px;color:var(--muted);">Tiny stream chips · open Movement for the full picture</span>
         </div>
-        <button class="btn btn-sm btn-ghost" data-action="show-tab" data-tab="movement">Open Movement</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="show-tab" data-tab="movement">Open Movement</button>
       </div>
       <div id="movementStrip" class="mv-hero" style="margin-top:4px;"><span class="mv-chip">Loading movement…</span></div>
     </div>
-    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;" data-action="show-tab" data-tab="plugins">
+
+    <div class="card" id="missionSyncBanner" style="margin-bottom:14px;border-color:rgba(99,102,241,0.35);cursor:pointer;padding-top:12px;padding-bottom:12px;" data-action="show-tab" data-tab="plugins">
       <div style="display:flex;align-items:center;gap:10px;">
         <span style="font-size:18px;">🔄</span>
         <div style="flex:1;">
@@ -1234,161 +1287,156 @@ def create_handler(runtime: HandlRuntime):
       </div>
     </div>
 
-    <div class="card" id="missionChecklist" style="margin-bottom:14px;">
-      <div class="card-head">
-        <div>
-          <h2>Guided setup checklist</h2>
-          <span style="font-size:11px;color:var(--muted);">Five steps to a working sales OS</span>
+    <!-- Collapsed admin / secondary surfaces (features preserved, not deleted) -->
+    <div class="mission-drawers">
+      <details class="mission-drawer" id="missionChecklist">
+        <summary>Guided setup checklist</summary>
+        <div class="mission-drawer-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0;">
+            <span style="font-size:11px;color:var(--muted);">Five steps to a working sales OS</span>
+            <span class="tag" id="checklistProgress">0 / 5</span>
+          </div>
+          <div id="checklistBody"><p class="empty-state">Loading checklist…</p></div>
         </div>
-        <span class="tag" id="checklistProgress">0 / 5</span>
-      </div>
-      <div id="checklistBody"><p class="empty-state">Loading checklist…</p></div>
+      </details>
+
+      <details class="mission-drawer" id="missionAdoption">
+        <summary>Adoption coach</summary>
+        <div class="mission-drawer-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0;">
+            <span style="font-size:11px;color:var(--muted);">Setup completeness · next best action</span>
+            <span class="tag" id="adoptionScoreTag">—</span>
+          </div>
+          <div class="credit-meter" style="height:10px;"><span id="adoptionScoreBar" style="width:0%"></span></div>
+          <div id="adoptionNext" style="margin-top:10px;font-size:12px;color:var(--muted);">Loading…</div>
+          <div id="adoptionSteps" style="margin-top:10px;"></div>
+        </div>
+      </details>
+
+      <details class="mission-drawer" id="missionSequences">
+        <summary>Sequences & cadences</summary>
+        <div class="mission-drawer-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0;flex-wrap:wrap;gap:6px;">
+            <span style="font-size:11px;color:var(--muted);">Multi-step follow-up: draft + task + delay · stop on reply</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm btn-ghost" data-action="load-sequences">Refresh</button>
+              <button type="button" class="btn btn-sm" data-action="advance-sequences">Run due steps</button>
+            </div>
+          </div>
+          <div id="sequencesList"><p class="empty-state">No sequences yet. Create one below or use the Welcome cadence.</p></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+            <select id="seqPick" class="field" style="min-width:170px;" aria-label="Sequence"><option value="">Welcome cadence</option></select>
+            <input id="seqOpp" class="field" placeholder="Opportunity ID (e.g. OPP-001)" style="flex:1;min-width:150px;" />
+            <input id="seqEmail" class="field" placeholder="Contact email (optional)" style="flex:1;min-width:150px;" />
+            <button type="button" class="btn btn-sm" data-action="enroll-sequence">Enroll</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-action="open-intake-form">Open intake form</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="mission-drawer" id="missionAgents">
+        <summary>Named agents</summary>
+        <div class="mission-drawer-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0;flex-wrap:wrap;gap:6px;">
+            <span style="font-size:11px;color:var(--muted);">Miner · Triage · Relay · Closer · Hygiene — every write goes through the Sign-Off Queue</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-action="load-agents">Refresh</button>
+          </div>
+          <div id="agentsList"><p class="empty-state">Loading agents…</p></div>
+        </div>
+      </details>
+
+      <details class="mission-drawer" id="missionStalePipeline">
+        <summary>Stale pipeline report</summary>
+        <div class="mission-drawer-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0;flex-wrap:wrap;gap:6px;">
+            <span style="font-size:11px;color:var(--muted);">Read-only · stale by Last Activity (not Last Modified) · blank-activity list · per-rep .xlsx/PDF</span>
+            <span class="tag" id="staleStateTag">Idle</span>
+          </div>
+          <div id="staleLocked" class="hidden"></div>
+          <div id="staleControls">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+              <select id="stalePreset" class="field" style="flex:1;min-width:180px;" aria-label="Stale report filter preset"></select>
+              <button type="button" class="btn btn-sm btn-ghost" data-action="load-stale-presets">Refresh presets</button>
+            </div>
+            <textarea id="staleCsv" placeholder="Paste a Salesforce Opportunity export with Last Activity, Owner, Stage, Created Date, Billing State and optional primary-contact columns. Read-only; nothing is written back." style="height:74px;"></textarea>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+              <label class="file-label">📄 Opportunity CSV<input type="file" accept=".csv,text/csv" data-action="read-stale-csv" /></label>
+              <label class="file-label">👤 Contact Roles CSV (optional)<input type="file" accept=".csv,text/csv" data-action="read-stale-contacts-csv" /></label>
+              <span style="font-size:11px;color:var(--muted);">Primary contact joins fill name, phone, mobile, email, mailing address.</span>
+            </div>
+            <textarea id="staleContactsCsv" placeholder="Optional second CSV: Contact Roles / primary contacts keyed by Opportunity ID. Primary = True wins." style="height:54px;margin-top:8px;"></textarea>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px;">
+              <label style="font-size:11px;color:var(--muted);">Stages (comma separated)<input id="staleStages" class="field" style="width:100%;margin-top:4px;" value="1 Appointment Set, 2 Quote Preparation, 3 Contract Preparation" /></label>
+              <label style="font-size:11px;color:var(--muted);">Stale threshold (days)<input id="staleDays" class="field" type="number" min="1" max="3650" style="width:100%;margin-top:4px;" value="90" /></label>
+              <label style="font-size:11px;color:var(--muted);">Created on or after<input id="staleAfter" class="field" type="date" style="width:100%;margin-top:4px;" value="2026-01-01" /></label>
+              <label style="font-size:11px;color:var(--muted);">States<input id="staleStates" class="field" style="width:100%;margin-top:4px;" value="NY, NJ" /></label>
+              <label style="font-size:11px;color:var(--muted);">As of date (optional)<input id="staleAsOf" class="field" type="date" style="width:100%;margin-top:4px;" /></label>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:10px;">
+              <label style="font-size:11px;color:var(--muted);">Team roster — rep names (paste one per line or comma separated)<textarea id="staleOwners" placeholder="Alice Rep&#10;Bob Rep" style="height:58px;margin-top:4px;"></textarea></label>
+              <label style="font-size:11px;color:var(--muted);">Exclude managers / VPs<textarea id="staleExclude" placeholder="Dana Manager&#10;Vic VP" style="height:58px;margin-top:4px;"></textarea></label>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+              <input id="staleVoice" class="field" style="flex:1;min-width:200px;" placeholder="Relay / voice command: add stage 3 · exclude Dana Manager · 60 days · NY only" />
+              <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="apply-stale-voice">Apply & re-run</button>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+              <button type="button" class="btn btn-sm stale-pro-action" data-action="generate-stale-report">Generate report</button>
+              <select id="staleExportRep" class="field" style="min-width:140px;" aria-label="Export one rep"></select>
+              <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="xlsx">Export .xlsx</button>
+              <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="pdf">Export PDF</button>
+              <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="handoff-stale-report">Draft-only handoff</button>
+              <input id="stalePresetName" class="field" style="flex:1;min-width:130px;" placeholder="Save current filters as preset" />
+              <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="save-stale-preset">Save preset</button>
+              <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="delete-stale-preset">Delete preset</button>
+            </div>
+            <div id="staleSummary" style="margin-top:12px;"><p class="empty-state">Upload a Salesforce opportunity CSV to build a read-only stale list. Last Activity decides stale; Last Modified only changes on system updates.</p></div>
+            <div id="staleReps" style="margin-top:8px;"></div>
+            <div id="staleRows" style="margin-top:8px;overflow-x:auto;"></div>
+            <div id="staleBlank" style="margin-top:10px;"></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="mission-drawer" id="missionSecondChance">
+        <summary>Second chance</summary>
+        <div class="mission-drawer-body">
+          <div style="font-size:11px;color:var(--muted);margin:8px 0;">Dormant · unbooked</div>
+          <div id="secondChanceList"><p class="empty-state">No second-chance leads right now. Dormant and unbooked intake leads show up here.</p></div>
+        </div>
+      </details>
+
+      <details class="mission-drawer" id="missionDelivery">
+        <summary>Delivery handoff</summary>
+        <div class="mission-drawer-body">
+          <div style="font-size:11px;color:var(--muted);margin:8px 0;">Permit · survey · install · PTO</div>
+          <div id="deliveryBoard"><p class="empty-state">Won deals open a delivery checklist here.</p></div>
+        </div>
+      </details>
+
+      <details class="mission-drawer" id="missionMoreLists">
+        <summary>Cold deals · next actions · recent approvals</summary>
+        <div class="mission-drawer-body">
+          <h2 style="font-size:13px;margin:10px 0 6px;">Cold & stalled deals</h2>
+          <div id="coldStalledList"><p class="empty-state">No cold or stalled deals yet. Run a pipeline sync to see heat cues.</p></div>
+          <h2 style="font-size:13px;margin:10px 0 6px;">Next actions</h2>
+          <div id="nextActionsList"><p class="empty-state">Actions appear after triage scores your pipeline.</p></div>
+          <h2 style="font-size:13px;margin:10px 0 6px;">Recent approvals</h2>
+          <div id="recentApprovals"><p class="empty-state">No approvals yet. Review drafts in the Sign-Off Queue.</p></div>
+        </div>
+      </details>
     </div>
 
-    <div class="card" id="missionAdoption" style="margin-bottom:14px;">
-      <div class="card-head">
-        <div>
-          <h2>Adoption coach</h2>
-          <span style="font-size:11px;color:var(--muted);">Setup completeness · next best action</span>
-        </div>
-        <span class="tag" id="adoptionScoreTag">—</span>
-      </div>
-      <div class="credit-meter" style="height:10px;"><span id="adoptionScoreBar" style="width:0%"></span></div>
-      <div id="adoptionNext" style="margin-top:10px;font-size:12px;color:var(--muted);">Loading…</div>
-      <div id="adoptionSteps" style="margin-top:10px;"></div>
-    </div>
-
-    <div class="card" id="missionWhatsNew" style="margin-bottom:14px;">
+    <!-- What's New: footer, dismissible -->
+    <div class="card mission-whats-new" id="missionWhatsNew">
       <div class="card-head">
         <div>
           <h2>What's New</h2>
           <span style="font-size:11px;color:var(--muted);" id="whatsNewVersion">v__HANDL_VERSION__</span>
         </div>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="dismiss-whats-new">Dismiss</button>
       </div>
       <div id="whatsNewBody"><p class="empty-state">Loading release notes…</p></div>
-    </div>
-
-    <div class="card" id="missionAgents" style="margin-bottom:14px;">
-      <div class="card-head">
-        <div>
-          <h2>Named agents</h2>
-          <span style="font-size:11px;color:var(--muted);">Miner · Triage · Relay · Closer · Hygiene — every write goes through the Sign-Off Queue</span>
-        </div>
-        <button class="btn btn-sm btn-ghost" data-action="load-agents">Refresh</button>
-      </div>
-      <div id="agentsList"><p class="empty-state">Loading agents…</p></div>
-    </div>
-
-    <div class="card" id="missionSequences" style="margin-bottom:14px;">
-      <div class="card-head">
-        <div>
-          <h2>Sequences & cadences</h2>
-          <span style="font-size:11px;color:var(--muted);">Multi-step follow-up: draft + task + delay · stop on reply</span>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn btn-sm btn-ghost" data-action="load-sequences">Refresh</button>
-          <button class="btn btn-sm" data-action="advance-sequences">Run due steps</button>
-        </div>
-      </div>
-      <div id="sequencesList"><p class="empty-state">No sequences yet. Create one below or use the Welcome cadence.</p></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
-        <select id="seqPick" class="field" style="min-width:170px;" aria-label="Sequence"><option value="">Welcome cadence</option></select>
-        <input id="seqOpp" class="field" placeholder="Opportunity ID (e.g. OPP-001)" style="flex:1;min-width:150px;" />
-        <input id="seqEmail" class="field" placeholder="Contact email (optional)" style="flex:1;min-width:150px;" />
-        <button class="btn btn-sm" data-action="enroll-sequence">Enroll</button>
-        <button class="btn btn-sm btn-ghost" data-action="open-intake-form">Open intake form</button>
-      </div>
-    </div>
-
-    <div class="card" id="missionStalePipeline" style="margin-bottom:14px;">
-      <div class="card-head">
-        <div>
-          <h2>Stale pipeline report</h2>
-          <span style="font-size:11px;color:var(--muted);">Read-only · stale by Last Activity (not Last Modified) · blank-activity list · per-rep .xlsx/PDF</span>
-        </div>
-        <span class="tag" id="staleStateTag">Idle</span>
-      </div>
-      <div id="staleLocked" class="hidden"></div>
-      <div id="staleControls">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-          <select id="stalePreset" class="field" style="flex:1;min-width:180px;" aria-label="Stale report filter preset"></select>
-          <button type="button" class="btn btn-sm btn-ghost" data-action="load-stale-presets">Refresh presets</button>
-        </div>
-        <textarea id="staleCsv" placeholder="Paste a Salesforce Opportunity export with Last Activity, Owner, Stage, Created Date, Billing State and optional primary-contact columns. Read-only; nothing is written back." style="height:74px;"></textarea>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
-          <label class="file-label">📄 Opportunity CSV<input type="file" accept=".csv,text/csv" data-action="read-stale-csv" /></label>
-          <label class="file-label">👤 Contact Roles CSV (optional)<input type="file" accept=".csv,text/csv" data-action="read-stale-contacts-csv" /></label>
-          <span style="font-size:11px;color:var(--muted);">Primary contact joins fill name, phone, mobile, email, mailing address.</span>
-        </div>
-        <textarea id="staleContactsCsv" placeholder="Optional second CSV: Contact Roles / primary contacts keyed by Opportunity ID. Primary = True wins." style="height:54px;margin-top:8px;"></textarea>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px;">
-          <label style="font-size:11px;color:var(--muted);">Stages (comma separated)<input id="staleStages" class="field" style="width:100%;margin-top:4px;" value="1 Appointment Set, 2 Quote Preparation, 3 Contract Preparation" /></label>
-          <label style="font-size:11px;color:var(--muted);">Stale threshold (days)<input id="staleDays" class="field" type="number" min="1" max="3650" style="width:100%;margin-top:4px;" value="90" /></label>
-          <label style="font-size:11px;color:var(--muted);">Created on or after<input id="staleAfter" class="field" type="date" style="width:100%;margin-top:4px;" value="2026-01-01" /></label>
-          <label style="font-size:11px;color:var(--muted);">States<input id="staleStates" class="field" style="width:100%;margin-top:4px;" value="NY, NJ" /></label>
-          <label style="font-size:11px;color:var(--muted);">As of date (optional)<input id="staleAsOf" class="field" type="date" style="width:100%;margin-top:4px;" /></label>
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:10px;">
-          <label style="font-size:11px;color:var(--muted);">Team roster — rep names (paste one per line or comma separated)<textarea id="staleOwners" placeholder="Alice Rep&#10;Bob Rep" style="height:58px;margin-top:4px;"></textarea></label>
-          <label style="font-size:11px;color:var(--muted);">Exclude managers / VPs<textarea id="staleExclude" placeholder="Dana Manager&#10;Vic VP" style="height:58px;margin-top:4px;"></textarea></label>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
-          <input id="staleVoice" class="field" style="flex:1;min-width:200px;" placeholder="Relay / voice command: add stage 3 · exclude Dana Manager · 60 days · NY only" />
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="apply-stale-voice">Apply &amp; re-run</button>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
-          <button type="button" class="btn btn-sm stale-pro-action" data-action="generate-stale-report">Generate report</button>
-          <select id="staleExportRep" class="field" style="min-width:140px;" aria-label="Export one rep"></select>
-          <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="xlsx">Export .xlsx</button>
-          <button type="button" class="btn btn-sm btn-ghost stale-export stale-pro-action" data-format="pdf">Export PDF</button>
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="handoff-stale-report">Draft-only handoff</button>
-          <input id="stalePresetName" class="field" style="flex:1;min-width:130px;" placeholder="Save current filters as preset" />
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="save-stale-preset">Save preset</button>
-          <button type="button" class="btn btn-sm btn-ghost stale-pro-action" data-action="delete-stale-preset">Delete preset</button>
-        </div>
-        <div id="staleSummary" style="margin-top:12px;"><p class="empty-state">Upload a Salesforce opportunity CSV to build a read-only stale list. Last Activity decides stale; Last Modified only changes on system updates.</p></div>
-        <div id="staleReps" style="margin-top:8px;"></div>
-        <div id="staleRows" style="margin-top:8px;overflow-x:auto;"></div>
-        <div id="staleBlank" style="margin-top:10px;"></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2>Do-first queue</h2>
-          <span style="font-size:11px;color:var(--muted);">Criteria: Stage 4 > 14d · Track C Missing Docs · Open Cases > 0</span>
-        </div>
-        <span style="font-size:11px;color:var(--muted);">Deterministic Rules</span>
-      </div>
-      <div id="oppList"><p class="empty-state">Run Sync & Run Pipeline to surface Stage-4 stalls, Track C gaps, and open cases.</p></div>
-    </div>
-
-    <div class="grid" style="margin-top:14px;">
-      <div class="card">
-        <div class="card-head"><h2>Cold & stalled deals</h2><span style="font-size:11px;color:var(--muted);">Heat cues</span></div>
-        <div id="coldStalledList"><p class="empty-state">No cold or stalled deals yet. Run a pipeline sync to see heat cues.</p></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>Next actions</h2><span style="font-size:11px;color:var(--muted);">Top moves</span></div>
-        <div id="nextActionsList"><p class="empty-state">Actions appear after triage scores your pipeline.</p></div>
-      </div>
-    </div>
-
-    <div class="grid" style="margin-top:14px;">
-      <div class="card" id="missionSecondChance">
-        <div class="card-head"><h2>Second chance</h2><span style="font-size:11px;color:var(--muted);">Dormant · unbooked</span></div>
-        <div id="secondChanceList"><p class="empty-state">No second-chance leads right now. Dormant and unbooked intake leads show up here.</p></div>
-      </div>
-      <div class="card" id="missionDelivery">
-        <div class="card-head"><h2>Delivery handoff</h2><span style="font-size:11px;color:var(--muted);">Permit · survey · install · PTO</span></div>
-        <div id="deliveryBoard"><p class="empty-state">Won deals open a delivery checklist here.</p></div>
-      </div>
-    </div>
-
-    <div class="card" style="margin-top:14px;">
-      <div class="card-head"><h2>Recent approvals</h2><span style="font-size:11px;color:var(--muted);">Approve · edit · reject trail</span></div>
-      <div id="recentApprovals"><p class="empty-state">No approvals yet. Review drafts in the Sign-Off Queue.</p></div>
     </div>
   </div>
 
@@ -1924,7 +1972,14 @@ const HANDL_ACTIONS = {
   'show-mission-sequences': () => {
     showTab('mission', navBtn('mission'));
     const s = document.getElementById('missionSequences');
-    if (s) s.scrollIntoView();
+    if (s) {
+      if (typeof s.open !== 'undefined') s.open = true;
+      s.scrollIntoView();
+    }
+  },
+  'dismiss-whats-new': () => {
+    const w = document.getElementById('missionWhatsNew');
+    if (w) w.classList.add('hidden');
   },
   'open-csv-input': () => {
     showTab('mission', navBtn('mission'));
@@ -2432,8 +2487,16 @@ function renderAdoption(ad) {
   const score = ad.score || 0;
   if (tag) tag.textContent = score + ' / 100';
   if (bar) bar.style.width = score + '%';
+  const na = ad.next_action;
+  const primary = document.getElementById('missionPrimaryBody');
+  if (primary) {
+    primary.innerHTML = na && na.cta
+      ? '<button type="button" class="btn" data-action="' + esc(String(na.cta_action || 'run-triage')) + '">' + esc(na.cta) + '</button>' +
+        '<div style="margin-top:8px;font-size:12px;color:var(--muted);">' + esc(na.prescription || '') + '</div>'
+      : '<button type="button" class="btn" data-action="run-triage">Sync & Run Pipeline</button>' +
+        '<div style="margin-top:8px;font-size:12px;color:var(--muted);">Setup complete — keep the pipeline moving.</div>';
+  }
   if (next) {
-    const na = ad.next_action;
     next.innerHTML = na
       ? '<strong style="color:var(--text);">Next: ' + esc(na.prescription) + '</strong><div style="margin-top:4px;">' + esc(na.detail) + '</div>' +
         (na.cta ? '<button class="btn btn-sm" style="margin-top:8px;" data-action="' + esc(String(na.cta_action || '')) + '">' + esc(na.cta) + '</button>' : '')
@@ -3301,10 +3364,25 @@ async function loadMovement() {
 }
 function renderMovementStrip(data) {
   const box = document.getElementById('movementStrip');
-  if (!box) return;
   const d = data || window.__movement || {};
   const needs = (d.needs_you || []).length;
   const moving = (d.moving || []).length;
+  let auto = 0, gated = 0;
+  (d.items || []).forEach(i => {
+    if (i.authority_state === 'auto') auto++;
+    else if (i.authority_state === 'gated') gated++;
+  });
+  const sum = d.summary || {};
+  if (typeof sum.auto === 'number') auto = sum.auto;
+  if (typeof sum.gated === 'number') gated = sum.gated;
+  const setMissionKpi = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+  setMissionKpi('missionKpiMoving', moving);
+  setMissionKpi('missionKpiNeeds', needs);
+  setMissionKpi('missionKpiAuto', auto);
+  setMissionKpi('missionKpiGated', gated);
+  const msa = document.getElementById('missionSendAuth');
+  if (msa) msa.textContent = mvSendAuthLabel(Boolean(sum.send_authority_enabled));
+  if (!box) return;
   const streams = d.streams || [];
   const chips = streams.slice(0, 6).map(g =>
     '<span class="mv-chip"><strong>' + g.count + '</strong> ' + mvEsc(g.label) + '</span>'

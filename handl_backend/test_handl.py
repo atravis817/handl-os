@@ -1973,7 +1973,45 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.2.3", html)
+        self.assertIn("v2.2.4", html)
+
+    def test_mission_is_calm_daily_surface(self) -> None:
+        """UI-12: Mission is one daily surface — KPI strip, needs-you lane, movement chips, one CTA."""
+        code, body, _ = self._raw_get("/")
+        html = body.decode("utf-8")
+        self.assertEqual(code, 200)
+        # The four calm-surface anchors.
+        for needle in (
+            "id=\"missionKpi\"",
+            "id=\"missionPrimaryBody\"",
+            "id=\"missionNeedsLane\"",
+            "id=\"missionMovement\"",
+            "id=\"movementStrip\"",
+            "id=\"missionSendAuth\"",
+        ):
+            self.assertIn(needle, html, f"missing {needle}")
+        # Admin / secondary surfaces are collapsed drawers, not open cards.
+        for drawer_id in (
+            "missionChecklist",
+            "missionAdoption",
+            "missionSequences",
+            "missionAgents",
+            "missionStalePipeline",
+            "missionSecondChance",
+            "missionDelivery",
+        ):
+            self.assertIn(f'<details class="mission-drawer" id="{drawer_id}">', html, f"{drawer_id} not a collapsed drawer")
+        # What's New is a dismissible footer, not a full card wall.
+        self.assertIn('data-action="dismiss-whats-new"', html)
+        self.assertIn('id="missionWhatsNew"', html)
+        # Honest send-auth label still present (templates-only chip stays truthful).
+        self.assertTrue(
+            ("Send authority OFF" in html) or ("Send authority ON · templates-only auto-send" in html),
+            "send-auth honesty chip missing",
+        )
+        # data-action convention preserved (no inline onclick).
+        self.assertNotIn("onclick=", html)
+        self.assertIn("HANDL_ACTIONS", html)
 
 
 
@@ -2731,10 +2769,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_2_0_0(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.2.3")
+        self.assertEqual(res["version"], "2.2.4")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.2.3", html)
+        self.assertIn("v2.2.4", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2857,7 +2895,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.2.3")
+        self.assertEqual(m["whats_new"]["version"], "2.2.4")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -3001,7 +3039,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.2.3")
+        self.assertEqual(wn["version"], "2.2.4")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -5632,7 +5670,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.2.3",
+            "v2.2.4",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -6981,7 +7019,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.2.3",
+            "v2.2.4",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
