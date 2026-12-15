@@ -11,10 +11,14 @@ from typing import Dict, List
 from auth_store import data_dir
 
 
-REQUIRED_DISCLAIMER_MARKERS = (
-    "subject to site survey",
-    "sujetos a inspección del sitio",
-)
+def _disclaimer_markers(pack=None):
+    try:
+        from industry_packs import disclaimer_markers
+        return disclaimer_markers(pack)
+    except ImportError:
+        return ("subject to site survey", "sujetos a inspección del sitio")
+
+REQUIRED_DISCLAIMER_MARKERS = _disclaimer_markers()
 
 
 def audit_category(action: str) -> str:
@@ -350,10 +354,11 @@ class ApprovalQueue:
         self._log("", ticket_id, "FEEDBACK_RESOLVED")
         return {"id": ticket_id, "status": "resolved", "resolved_at": resolved_at}
 
-    def approve(self, tenant_id: str, item_id: str, autonomous: bool = False) -> QueueItem:
+    def approve(self, tenant_id: str, item_id: str, autonomous: bool = False, pack: str = "") -> QueueItem:
         item = self._get(tenant_id, item_id)
+        markers = _disclaimer_markers(pack) if pack else REQUIRED_DISCLAIMER_MARKERS
         lowered = item.draft_text.lower()
-        if not any(marker in lowered for marker in REQUIRED_DISCLAIMER_MARKERS):
+        if not any(marker in lowered for marker in markers):
             self._log(tenant_id, item_id, "BLOCKED_MISSING_DISCLAIMER")
             raise ValueError("COMPLIANCE_BLOCK: Mandatory proposal/estimate disclaimer is missing.")
         item.status = "APPROVED"

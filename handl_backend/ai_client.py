@@ -44,11 +44,15 @@ class HttpModelAdapter:
             return self._fallback.generate_draft(task_type, context, language)
         name = context.get("customer_name", "the homeowner")
         lang_line = "Reply in Spanish." if language == "es" else "Reply in English."
-        system = (
-            "You write short, warm solar-sales follow-up emails. "
-            "Always end with: Estimates are preliminary and subject to site survey, utility, and AHJ approval. "
-            + lang_line
-        )
+        try:
+            from industry_packs import system_prompt as _sp
+            system = _sp(context.get("industry_pack", ""), language)
+        except ImportError:
+            system = (
+                "You write short, warm solar-sales follow-up emails. "
+                "Always end with: Estimates are preliminary and subject to site survey, utility, and AHJ approval. "
+                + lang_line
+            )
         prompt = (
             f"Write a concise follow-up email for task '{task_type}' to {name}. "
             "No subject line. Two or three sentences."

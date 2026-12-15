@@ -4924,7 +4924,7 @@ refreshSessionState().then(() => {
             enroll_attr = " checked" if auto_enroll_checked else ""
             return """<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
-<title>Handl — Get a solar quote</title>
+<title>Handl — __INTAKE_TITLE__</title>
 <style>
   body{margin:0;background:#09090b;color:#fafafa;font-family:-apple-system,Inter,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;}
   .card{background:#121217;border:1px solid rgba(255,255,255,0.08);border-radius:16px;padding:28px;width:100%;max-width:420px;}
@@ -4937,7 +4937,7 @@ refreshSessionState().then(() => {
   .err{display:none;margin-top:14px;padding:12px;border-radius:8px;background:rgba(239,68,68,0.12);color:#ef4444;font-size:13px;}
 </style></head><body>
 <div class="card">
-  <h1>Get your solar quote</h1>
+  <h1>__INTAKE_HEADING__</h1>
   <p class="sub">Tell us a little about your project. We will follow up within one business day.</p>
   <form id="intakeForm" method="post" action="/intake">
     <label for="name">Name</label>
@@ -5011,7 +5011,7 @@ refreshSessionState().then(() => {
   });
 })();
 </script>
-</body></html>""".replace("__AUTO_ENROLL_ATTR__", enroll_attr)
+</body></html>""".replace("__INTAKE_TITLE__", __import__("industry_packs").intake_title()).replace("__INTAKE_HEADING__", __import__("industry_packs").intake_heading()).replace("__AUTO_ENROLL_ATTR__", enroll_attr)
 
         def _origin_allowed(self) -> bool:
             if self.headers.get("Sec-Fetch-Site", "") == "cross-site":
@@ -5339,7 +5339,7 @@ refreshSessionState().then(() => {
             smtp_host = os.environ.get("HANDL_SMTP_HOST", "")
             smtp_password = os.environ.get("HANDL_SMTP_PASSWORD", "")
             from_addr = os.environ.get("HANDL_SMTP_FROM", "onboarding@resend.dev")
-            subject = "Update on your solar project"
+            subject = __import__("industry_packs").outbound_subject()
             if smtp_host.endswith("resend.com") and smtp_password.startswith("re_"):
                 try:
                     payload = json.dumps({
@@ -5376,7 +5376,7 @@ refreshSessionState().then(() => {
             # so the pipeline can actually move. Production sets SMTP/Resend above.
             try:
                 mock = runtime.email_provider.send(
-                    [to_email], "Update on your solar project", body_text,
+                    [to_email], __import__("industry_packs").outbound_subject(), body_text,
                     metadata={"tenant_id": tenant, "path": "outreach"},
                 )
                 if mock.get("ok"):
@@ -8874,6 +8874,35 @@ loadTenants();
                         "message": f"role must be one of: {', '.join(VALID_ROLES)}",
                     })
                     return
+                # Self-lockout guard: last owner cannot demote themselves.
+                if role != "owner":
+                    current_role = runtime.kill_switch.get_role(tenant)
+                    if current_role == "owner":
+                        owner_count = 0
+                        try:
+                            import db as _dbmod
+                            with _dbmod.read(runtime.db_path) as _c:
+                                rows = _c.execute("SELECT user_email FROM org_members WHERE role='owner'").fetchall()
+                                owner_count = len(rows)
+                        except Exception:
+                            owner_count = 0
+                        # Block only when this user is the sole owner in org_members.
+                        if owner_count == 1:
+                            sole = False
+                            try:
+                                with _dbmod.read(runtime.db_path) as _c:
+                                    row = _c.execute(
+                                        "SELECT user_email FROM org_members WHERE role='owner' LIMIT 1"
+                                    ).fetchone()
+                                    sole = bool(row and row[0].strip().lower() == tenant.strip().lower())
+                            except Exception:
+                                sole = False
+                            if sole:
+                                self._send_json(409, {
+                                    "error": "last_owner_cannot_demote",
+                                    "message": "You are the last owner. Promote another member to owner before changing your role.",
+                                })
+                                return
                 saved = runtime.kill_switch.set_role(tenant, role)
                 runtime.auth.set_user_role(tenant, saved)
                 runtime.queue._log(tenant, "role", f"ROLE_SET:{saved}")

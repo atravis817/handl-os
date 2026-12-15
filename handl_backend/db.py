@@ -417,6 +417,38 @@ def _m002_runtime_persistence(conn: sqlite3.Connection) -> None:
     )
 
 
+@migration(3)
+def _m003_organizations(conn: sqlite3.Connection) -> None:
+    """Multi-seat orgs: organizations, org_members, org_invites."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS organizations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            industry_pack TEXT DEFAULT 'solar_residential',
+            created_at REAL NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS org_members (
+            org_id TEXT NOT NULL,
+            user_email TEXT NOT NULL,
+            role TEXT DEFAULT 'rep',
+            invited_by TEXT DEFAULT '',
+            joined_at REAL NOT NULL,
+            PRIMARY KEY (org_id, user_email)
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS org_invites (
+            token_hash TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            email TEXT NOT NULL,
+            role TEXT DEFAULT 'rep',
+            expires_at REAL NOT NULL
+        )"""
+    )
+
+
 # ---------------------------------------------------------------------------
 # Runtime persistence helpers (pipelines, stale, admin, billing, webhooks)
 # ---------------------------------------------------------------------------

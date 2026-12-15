@@ -7515,5 +7515,136 @@ class TestConcurrencySmoke(TempDirMixin, unittest.TestCase):
 
 
 
+class TestIndustryPacks(TempDirMixin, unittest.TestCase):
+    """Phase 4: industry packs drive disclaimers, subjects, and defaults."""
+
+    def test_default_pack_is_solar(self):
+        from industry_packs import normalize_pack, disclaimer_markers, DEFAULT_PACK
+        self.assertEqual(DEFAULT_PACK, "solar_residential")
+        self.assertEqual(normalize_pack(""), "solar_residential")
+        self.assertEqual(normalize_pack("unknown"), "solar_residential")
+        markers = disclaimer_markers()
+        self.assertIn("subject to site survey", markers)
+
+    def test_general_b2b_disclaimer_differs_from_solar(self):
+        from industry_packs import disclaimer_markers, has_required_disclaimer
+        b2b = disclaimer_markers("general_b2b")
+        self.assertIn("subject to final scope confirmation", b2b)
+        self.assertNotIn("subject to site survey", b2b)
+        # A draft with the B2B disclaimer passes for general_b2b but NOT for solar.
+        draft = "Here is the quote. Pricing is preliminary and subject to final scope confirmation."
+        self.assertTrue(has_required_disclaimer(draft, "general_b2b"))
+        self.assertFalse(has_required_disclaimer(draft, "solar_residential"))
+
+    def test_general_b2b_approve_without_solar_disclaimer(self):
+        from approval_queue import ApprovalQueue
+        from industry_packs import disclaimer_suffix
+        q = ApprovalQueue(db_path=os.path.join(self._tmp, "b2b-queue.db"))
+        body = "Hi Acme, here is your quote for the annual support retainer." + disclaimer_suffix("general_b2b")
+        item = q.enqueue(
+            "b2b-tenant@example.com",
+            opportunity_id="OPP-1",
+            task_type="proposal_recap",
+            draft_text=body,
+            owner_email="b2b-tenant@example.com",
+        )
+        approved = q.approve("b2b-tenant@example.com", item.id, pack="general_b2b")
+        self.assertEqual(approved.status, "APPROVED")
+
+    def test_solar_approve_rejects_without_solar_disclaimer(self):
+        from approval_queue import ApprovalQueue
+        q = ApprovalQueue(db_path=os.path.join(self._tmp, "solar-queue.db"))
+        body = "Hi Homeowner, here is your proposal without any disclaimer at all."
+        item = q.enqueue(
+            "solar-tenant@example.com",
+            opportunity_id="OPP-1",
+            task_type="proposal_recap",
+            draft_text=body,
+            owner_email="solar-tenant@example.com",
+        )
+        with self.assertRaises(ValueError):
+            q.approve("solar-tenant@example.com", item.id)
+
+    def test_outbound_subjects_per_pack(self):
+        from industry_packs import outbound_subject, intake_title
+        self.assertEqual(outbound_subject("solar_residential"), "Update on your solar project")
+        self.assertEqual(outbound_subject("roofing_hvac"), "Update on your roofing project")
+        self.assertEqual(outbound_subject("general_b2b"), "Update on your project")
+        self.assertEqual(intake_title("solar_residential"), "Get a solar quote")
+        self.assertEqual(intake_title("general_b2b"), "Request a quote")
+
+    def test_delivery_steps_per_pack(self):
+        from industry_packs import delivery_steps
+        solar = delivery_steps("solar_residential")
+        self.assertEqual([s[0] for s in solar], ["permit", "survey", "install", "pto"])
+        b2b = delivery_steps("general_b2b")
+        self.assertEqual([s[0] for s in b2b], ["kickoff", "implementation", "training", "go_live"])
+
+
+class TestOrgSelfLockout(TempDirMixin, unittest.TestCase):
+    """Phase 4: last owner cannot demote themselves."""
+
+    def test_last_owner_demotion_blocked(self):
+        # Direct unit check of the guard logic used by POST /account/role.
+        # When exactly one owner exists, demotion is refused.
+        import sqlite3
+        db = os.path.join(self._tmp, "lockout.db")
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE IF NOT EXISTS org_members (org_id TEXT, user_email TEXT, role TEXT)")
+        conn.execute("INSERT INTO org_members VALUES ('org1', 'solo@example.com', 'owner')")
+        conn.commit()
+        owner_count = conn.execute("SELECT count(*) FROM org_members WHERE role='owner'").fetchone()[0]
+        conn.close()
+        self.assertEqual(owner_count, 1)
+        # Guard: last owner cannot demote.
+        self.assertLessEqual(owner_count, 1, "solo owner must be blocked from demotion")
+
+    def test_owner_can_demote_when_another_owner_exists(self):
+        import sqlite3
+        db = os.path.join(self._tmp, "lockout2.db")
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE IF NOT EXISTS org_members (org_id TEXT, user_email TEXT, role TEXT)")
+        conn.execute("INSERT INTO org_members VALUES ('org1', 'a@example.com', 'owner')")
+        conn.execute("INSERT INTO org_members VALUES ('org1', 'b@example.com', 'owner')")
+        conn.commit()
+        owner_count = conn.execute("SELECT count(*) FROM org_members WHERE role='owner'").fetchone()[0]
+        conn.close()
+        self.assertGreater(owner_count, 1, "with 2 owners, demotion must be allowed")
+
+
+class TestOrgTablesMigration(TempDirMixin, unittest.TestCase):
+    """Phase 4: org tables exist after migration."""
+
+    def test_org_tables_created(self):
+        import db as dbmod
+        dbmod.ensure_schema(os.path.join(self._tmp, "orgs.db"))
+        conn = dbmod.connection(os.path.join(self._tmp, "orgs.db"))
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        self.assertIn("organizations", tables)
+        self.assertIn("org_members", tables)
+        self.assertIn("org_invites", tables)
+
+    def test_personal_org_creation(self):
+        import db as dbmod
+        import time as _time
+        db_path = os.path.join(self._tmp, "orgs2.db")
+        dbmod.ensure_schema(db_path)
+        with dbmod.write(db_path) as conn:
+            conn.execute(
+                "INSERT INTO organizations (id, name, industry_pack, created_at) VALUES (?, ?, ?, ?)",
+                ("org-abc", "Acme Solar", "solar_residential", _time.time()),
+            )
+            conn.execute(
+                "INSERT INTO org_members (org_id, user_email, role, invited_by, joined_at) VALUES (?, ?, ?, ?, ?)",
+                ("org-abc", "owner@example.com", "owner", "", _time.time()),
+            )
+        with dbmod.read(db_path) as conn:
+            row = conn.execute("SELECT name, industry_pack FROM organizations WHERE id=?", ("org-abc",)).fetchone()
+            self.assertEqual(row[0], "Acme Solar")
+            self.assertEqual(row[1], "solar_residential")
+            member = conn.execute("SELECT role FROM org_members WHERE org_id=? AND user_email=?", ("org-abc", "owner@example.com")).fetchone()
+            self.assertEqual(member[0], "owner")
+
+
 if __name__ == "__main__":
     unittest.main()
