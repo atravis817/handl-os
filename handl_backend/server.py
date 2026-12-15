@@ -61,12 +61,15 @@ from intake_agent import VirtualIntakeAgent
 from mail_intake import fetch_local_inbox
 from ai_client import HttpModelAdapter, adapter_for
 from oauth_client import (
+    LOGIN_PROVIDER_IDS,
     OAUTH_PROVIDERS,
     PROVIDER_BY_ID,
     OAuthStore,
     OAuthToken,
     build_authorize_url,
+    build_login_authorize_url,
     exchange_code,
+    fetch_identity,
     new_pkce,
 )
 from model_adapter import DefaultTemplateAdapter
@@ -1824,6 +1827,15 @@ def create_handler(runtime: HandlRuntime):
       <button type="button" class="btn btn-ghost btn-sm" id="authCloseBtn" aria-label="Close sign in">✕</button>
     </div>
     <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">You sell. Handl the rest.</p>
+    <div id="oauthLoginBtns" style="display:flex;flex-direction:column;gap:8px;margin:0 0 12px;">
+      <button type="button" class="btn btn-ghost" id="googleLoginBtn" data-action="oauth-login" data-provider="google" disabled style="width:100%;" title="Not configured yet">Coming soon</button>
+      <button type="button" class="btn btn-ghost" id="microsoftLoginBtn" data-action="oauth-login" data-provider="microsoft" disabled style="width:100%;" title="Not configured yet">Coming soon</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin:0 0 12px;">
+      <span style="flex:1;height:1px;background:var(--border);"></span>
+      <span style="font-size:11px;color:var(--muted);">or use email</span>
+      <span style="flex:1;height:1px;background:var(--border);"></span>
+    </div>
     <form id="authForm" autocomplete="on" data-action="sign-in">
       <input id="loginEmail" type="email" name="email" autocomplete="username" placeholder="Work email (e.g. alex@company.com)" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
       <input id="loginPass" type="password" name="password" autocomplete="current-password" placeholder="Password" style="width:100%;background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;margin-bottom:10px;" />
@@ -2007,6 +2019,7 @@ const HANDL_ACTIONS = {
   'open-auth-modal': () => {
     const m = document.getElementById('authModal');
     if (m) m.classList.remove('hidden');
+    loadOAuthLoginButtons();
   },
   'start-tour': () => startTour(),
   'end-tour': () => endTour(),
@@ -2020,6 +2033,9 @@ const HANDL_ACTIONS = {
   'sign-up': () => signUp(),
   'sign-in': (el, e) => { if (e) e.preventDefault(); signIn(); },
   'verify-email': () => verifyEmail(),
+  'oauth-login': (el) => startOAuthLogin(el),
+  'disconnect-login': (el) => disconnectLoginMethod(el.dataset.provider || ''),
+  'set-login-password': () => setLoginPassword(),
   'open-checkout': () => openCheckout(),
   'billing-info': () => openBillingPortal(),
   'crm-sync-now': () => crmSyncNow(),
@@ -2572,15 +2588,33 @@ async function loadSecurity() {
   }
   const sso = d.sso || {};
   const tfa = d.two_factor || {};
+  const methods = d.login_methods || [];
+  const hasPw = !!d.has_password;
+  const methodChips = methods.length
+    ? methods.map((m) => {
+        if (m.provider === 'password') return '<span class="tag ok">Password</span>';
+        return '<span class="tag">' + esc(m.provider) + '</span> <button class="btn btn-ghost btn-sm" data-action="disconnect-login" data-provider="' + esc(m.provider) + '">Disconnect ' + esc(m.provider) + '</button>';
+      }).join(' ')
+    : '<span class="tag">none</span>';
+  const needPassword = !hasPw;
   panel.innerHTML = `
     <div class="row"><div><strong>SSO (SAML/OIDC)</strong><br><span>${esc(sso.note || '')}</span></div>
       <span class="tag ${d.sso_required ? 'ok' : ''}">${d.sso_required ? 'Required flag ON' : 'Not required'}</span></div>
     <div class="row"><div><strong>Two-factor auth</strong><br><span>${esc(tfa.note || '')}</span></div>
       <span class="tag">${esc(tfa.status || 'not_implemented')}</span></div>
+    <div class="row"><div><strong>Sign-in methods</strong><br><span>${needPassword ? 'No password set — set one before disconnecting your only OAuth method.' : 'Email/password plus any connected OAuth sign-in methods.'}</span>
+      <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${methodChips}</div>
+      <div id="setPasswordRow" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;${needPassword ? '' : 'display:none;'}">
+        <input id="newLoginPass" type="password" autocomplete="new-password" placeholder="New password (12+ chars)" style="background:#09090b;color:#fff;border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;min-width:180px;" />
+        <button class="btn btn-sm" data-action="set-login-password">Set password</button>
+      </div></div>
+      <span class="tag">${hasPw ? 'Password on' : 'Password off'}</span></div>
     <div class="row"><div><strong>Sessions</strong><br><span>Active sessions: ${esc(String(d.active_sessions || 0))} · failed-login lockout ${esc(String(d.failed_login_lock_seconds || 900))}s after 5 failures · session TTL ${esc(String(d.session_ttl_days || 7))}d</span></div>
       <span class="tag ok">Controls live</span></div>
     <div class="row"><div><strong>Your role</strong><br><span>Visibility: rep and field-tech see own or unassigned deals; manager and owner see all.</span></div>
       <span class="tag">${esc(d.role || 'owner')}</span></div>`;
+  const pwRow = document.getElementById('setPasswordRow');
+  if (pwRow) pwRow.style.display = needPassword ? 'flex' : 'none';
 }
 async function logoutAllSessions() {
   const res = await fetch('/auth/logout_all', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
@@ -4400,6 +4434,65 @@ async function runMiner() {
     : '<p class="empty-state">No dormant leads matched those parameters. Lower Min Days Dormant or include more stages.</p>';
   loadQueue();
 }
+async function loadOAuthLoginButtons() {
+  // Honest UI: buttons stay "Coming soon" until the server says a client id is configured.
+  try {
+    const res = await fetch('/auth/oauth/providers');
+    const d = await readJson(res);
+    if (!res.ok || !d.providers) return;
+    d.providers.forEach((p) => {
+      const btn = document.getElementById(p.id + 'LoginBtn');
+      if (!btn) return;
+      btn.textContent = p.action_label || 'Coming soon';
+      btn.disabled = !p.configured;
+      btn.title = p.configured ? ('Sign in with ' + p.name) : 'Not configured yet';
+    });
+  } catch (e) { /* keep Coming soon */ }
+}
+async function startOAuthLogin(el) {
+  const provider = (el && el.dataset && el.dataset.provider) || '';
+  if (!provider || el.disabled) return;
+  try {
+    const res = await fetch('/auth/oauth/start?provider=' + encodeURIComponent(provider), { method: 'GET' });
+    const d = await readJson(res);
+    if (!res.ok) { toast(friendlyError(d, 'Could not start sign in.'), true); return; }
+    if (d.authorize_url) window.location.href = d.authorize_url;
+  } catch (e) {
+    toast('Could not start sign in.', true);
+  }
+}
+async function disconnectLoginMethod(provider) {
+  if (!provider) return;
+  if (!confirm('Disconnect ' + provider + ' sign-in? You will sign in with another method.')) return;
+  const res = await fetch('/auth/disconnect_login', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({provider}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) {
+    toast(friendlyError(d, 'Could not disconnect that sign-in method.'), true);
+    loadSecurity();
+    return;
+  }
+  toast(d.message || 'Sign-in method disconnected.', false);
+  loadSecurity();
+}
+async function setLoginPassword() {
+  const input = document.getElementById('newLoginPass');
+  const password = (input && input.value) || '';
+  if (password.length < 12) { toast('Choose a password of at least 12 characters.', true); return; }
+  const res = await fetch('/auth/set_password', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({password}),
+  });
+  const d = await readJson(res);
+  if (!res.ok) { toast(friendlyError(d, 'Could not set password.'), true); return; }
+  if (input) input.value = '';
+  toast(d.message || 'Password set.', false);
+  loadSecurity();
+}
 async function signIn() {
   const email = document.getElementById('loginEmail').value.trim();
   const password = document.getElementById('loginPass').value;
@@ -4662,7 +4755,8 @@ function closeFeedback() {
 async function refreshSessionState() {
   const res = await fetch('/billing/status');
   const st = await readJson(res);
-  const who = localStorage.getItem('handl_user') || '';
+  const who = localStorage.getItem('handl_user') || st.email || '';
+  if (st.email) { try { localStorage.setItem('handl_user', st.email); } catch (e) {} }
   const signedIn = !!who && res.ok && !!st.tenant_id;
   window.__handlActive = !!(signedIn && st.active);
   const pill = document.getElementById('subPill');
@@ -5070,8 +5164,10 @@ if (__relayPref === 'collapsed' || (__narrow && __relayPref !== 'open')) collaps
 else document.getElementById('relayBar').style.display = 'none';
 if (!localStorage.getItem('handl_user')) {
   document.getElementById('authModal').classList.remove('hidden');
+  loadOAuthLoginButtons();
 }
 refreshSessionState().then(() => {
+  loadOAuthLoginButtons();
   showTab('movement', navBtn('movement'));
   if (localStorage.getItem('handl_user') && !localStorage.getItem('handl_tour_done')) startTour();
 });
@@ -5270,11 +5366,14 @@ refreshSessionState().then(() => {
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_html(self, code: int, html: str) -> None:
+        def _send_html(self, code: int, html: str, extra_headers: Dict[str, str] = None) -> None:
             body = html.encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -5471,6 +5570,98 @@ refreshSessionState().then(() => {
             if runtime.config.secure_cookies:
                 cookie += "; Secure"
             return cookie
+
+        def _oauth_login_page(self, ok: bool, email: str = "", message: str = "") -> str:
+            """Landing page for /auth/oauth/callback. Sets handl_user, then returns to the app."""
+            if ok:
+                safe_email = json.dumps(email or "")
+                return (
+                    "<!doctype html><html><head><meta charset='utf-8'>"
+                    "<meta http-equiv='refresh' content='1;url=/'>"
+                    "<title>Signed in to Handl</title></head>"
+                    "<body style='font-family:sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;'>"
+                    "<h1>Signed in</h1>"
+                    "<p>You are signed in. Returning to Handl OS…</p>"
+                    "<p><a href='/'>Continue to Handl OS</a></p>"
+                    f"<script>try{{localStorage.setItem('handl_user', {safe_email});}}catch(e){{}}</script>"
+                    "</body></html>"
+                )
+            from html import escape as _esc
+            return (
+                "<!doctype html><html><head><meta charset='utf-8'><title>Sign in failed</title></head>"
+                "<body style='font-family:sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;'>"
+                f"<h1>Sign in failed</h1><p>{_esc(message or 'Sign in did not complete. Close this tab and try again.')}</p>"
+                "<p><a href='/'>Back to Handl OS</a></p></body></html>"
+            )
+
+        def _handle_oauth_login_callback(self) -> None:
+            """OAuth LOGIN callback: PKCE + single-use state, link/create by verified email."""
+            qs = parse_qs(urlparse(self.path).query)
+            code = (qs.get("code") or [""])[0]
+            state = (qs.get("state") or [""])[0]
+            pending = runtime.oauth.pop_pending(state) if state else None
+            if not code or not pending or pending.get("kind") != "login":
+                self._send_html(400, self._oauth_login_page(False, message="Sign in did not complete. Close this tab and try again."))
+                return
+            pid = (pending.get("provider") or "").strip().lower()
+            if pid not in LOGIN_PROVIDER_IDS:
+                self._send_html(400, self._oauth_login_page(False, message="Unknown sign-in provider."))
+                return
+            creds = runtime.oauth.get_app_credentials(pid)
+            try:
+                tok = exchange_code(
+                    PROVIDER_BY_ID[pid],
+                    creds.get("client_id", ""),
+                    creds.get("client_secret", ""),
+                    code,
+                    pending.get("redirect", ""),
+                    pending.get("verifier", ""),
+                )
+            except Exception:
+                self._send_html(400, self._oauth_login_page(False, message="Sign in did not complete. Close this tab and try again."))
+                return
+            identity = {}
+            try:
+                identity = fetch_identity(pid, tok.get("access_token", "") or "")
+            except Exception:
+                identity = {}
+            email = (identity.get("email") or "").strip().lower()
+            if not email or not identity.get("email_verified"):
+                self._send_html(400, self._oauth_login_page(False, message="Your provider did not share a verified email. Allow email access and try again."))
+                return
+            # HSEC-01: the admin identity is config-only; OAuth must never take it over.
+            if email == runtime.config.admin_email.strip().lower():
+                self._send_html(403, self._oauth_login_page(False, message="That email address is reserved."))
+                return
+            subject = identity.get("subject") or ""
+            created = runtime.auth.get_user(email) is None
+            if created:
+                if not runtime.auth.create_user_oauth(email):
+                    self._send_html(400, self._oauth_login_page(False, message="Could not create your account. Try again."))
+                    return
+                org_id = runtime.orgs.ensure_personal_org(email)
+                runtime.orgs.promote_email_tenant(email, org_id)
+                pre_granted = runtime.kill_switch.check(org_id)
+                runtime.kill_switch.set_role(org_id, "owner")
+                runtime.auth.set_user_role(email, "owner")
+                runtime.auth.link_login_method(email, pid, subject)
+                # Provider-verified email == the post-verify state of password signup.
+                if not pre_granted.active:
+                    runtime.kill_switch.start_trial(org_id, TRIAL_DAYS)
+                    runtime.queue._log(org_id, "trial", f"TRIAL_STARTED:{TRIAL_DAYS}d")
+                runtime.queue._log(org_id, org_id, "USER_SIGNUP_OAUTH")
+            else:
+                runtime.auth.link_login_method(email, pid, subject)
+                org_id = runtime.orgs.resolve_tenant(email, ensure=True)
+                runtime.queue._log(org_id or email, org_id or email, "USER_LOGIN_OAUTH")
+            runtime.auth.clear_login_failures(email)
+            session_id = runtime.auth.rotate_session(email)
+            self._send_html(
+                200,
+                self._oauth_login_page(True, email=email),
+                {"Set-Cookie": self._set_session_cookie(session_id)},
+            )
+            return
 
         def _require_admin(self) -> bool:
             header = self.headers.get("Authorization", "")
@@ -6192,6 +6383,59 @@ loadTenants();
                 result["last_delivery_error"] = _LAST_DELIVERY_ERROR
                 self._send_json(200, result)
                 return
+            if self.path == "/auth/oauth/providers":
+                # Honest UI: only claim "Sign in with ..." when a client id is configured.
+                items = []
+                for pid in LOGIN_PROVIDER_IDS:
+                    name = "Google" if pid == "google" else "Microsoft"
+                    creds = runtime.oauth.get_app_credentials(pid)
+                    configured = bool(creds.get("client_id"))
+                    items.append({
+                        "id": pid,
+                        "name": name,
+                        "configured": configured,
+                        "action_label": f"Sign in with {name}" if configured else "Coming soon",
+                    })
+                self._send_json(200, {"providers": items})
+                return
+
+            if self.path.split("?")[0] == "/auth/oauth/start":
+                qs = parse_qs(urlparse(self.path).query)
+                pid = (qs.get("provider") or [""])[0].strip().lower()
+                if pid not in LOGIN_PROVIDER_IDS:
+                    self._send_json(404, {"error": "unknown_provider", "message": "Unknown sign-in provider."})
+                    return
+                creds = runtime.oauth.get_app_credentials(pid)
+                if not creds.get("client_id"):
+                    self._send_json(400, {
+                        "error": "oauth_app_not_configured",
+                        "message": "Sign in with this provider is not configured yet.",
+                    })
+                    return
+                if not runtime.rate.allow(f"oauth_login_start:{self._client_key()}", 20, 300):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many sign-in attempts. Try again later."})
+                    return
+                host = os.environ.get("HANDL_PUBLIC_ORIGIN", "").strip()
+                if not host or host == "*":
+                    host = runtime.config.allowed_origin.rstrip("/")
+                redirect = host + "/auth/oauth/callback"
+                state = secrets.token_urlsafe(24)
+                pkce = new_pkce()
+                # Single-use state: pop_pending consumes it. Kind separates login from data sync.
+                runtime.oauth.save_pending(state, {
+                    "kind": "login",
+                    "provider": pid,
+                    "verifier": pkce["verifier"],
+                    "redirect": redirect,
+                })
+                url = build_login_authorize_url(pid, creds["client_id"], redirect, state, pkce)
+                self._send_json(200, {"authorize_url": url, "state": state})
+                return
+
+            if self.path.split("?")[0] == "/auth/oauth/callback":
+                self._handle_oauth_login_callback()
+                return
+
             tenant = self._tenant()
             if self.path == "/oauth/providers":
                 items = []
@@ -6524,6 +6768,7 @@ loadTenants();
                 if not self._require_role("owner", "manager"):
                     return
                 sec = runtime.kill_switch.security_flags(tenant)
+                user_email = self._session_context().get("user_email") or ""
                 self._send_json(200, {
                     **sec,
                     "role": self._user_role(),
@@ -6531,6 +6776,8 @@ loadTenants();
                     "active_sessions": runtime.auth.count_sessions(tenant),
                     "failed_login_lock_seconds": 15 * 60,
                     "session_ttl_days": 7,
+                    "login_methods": runtime.auth.list_login_methods(user_email) if user_email else [],
+                    "has_password": runtime.auth.has_password(user_email) if user_email else False,
                 })
                 return
             if self.path == "/whatsnew":
@@ -7259,6 +7506,72 @@ loadTenants();
                     "revoked_sessions": revoked,
                     "message": "Every session for this account has been signed out.",
                 }, {"Set-Cookie": self._clear_session_cookie()})
+                return
+
+            if self.path == "/auth/disconnect_login":
+                user = self._session_user()
+                if not (user or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                provider = (data.get("provider") or "").strip().lower()
+                if provider not in LOGIN_PROVIDER_IDS:
+                    self._send_json(400, {"error": "invalid_request", "message": "provider must be google or microsoft."})
+                    return
+                methods = runtime.auth.list_login_methods(user)
+                remaining = [m for m in methods if m.get("provider") != provider]
+                if not remaining:
+                    # Only method and no password: force set password first so the user is never locked out.
+                    self._send_json(409, {
+                        "error": "set_password_first",
+                        "message": "Set a password before disconnecting your only sign-in method.",
+                        "login_methods": methods,
+                        "has_password": runtime.auth.has_password(user),
+                    })
+                    return
+                unlinked = runtime.auth.unlink_login_method(user, provider)
+                runtime.queue._log(tenant, "session", f"LOGIN_METHOD_DISCONNECTED:{provider}")
+                self._send_json(200, {
+                    "disconnected": provider if unlinked else "",
+                    "login_methods": runtime.auth.list_login_methods(user),
+                    "has_password": runtime.auth.has_password(user),
+                    "message": (
+                        "Disconnected. Sign in with your password or another method."
+                        if unlinked else "That sign-in method was not linked."
+                    ),
+                })
+                return
+
+            if self.path == "/auth/set_password":
+                user = self._session_user()
+                if not (user or "").strip():
+                    self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                    return
+                try:
+                    data = self._read_json()
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                password = data.get("password") or ""
+                if len(password) < MIN_PASSWORD_LENGTH:
+                    self._send_json(400, {"error": "weak_password", "message": "Password must be at least 12 characters."})
+                    return
+                if not runtime.rate.allow(f"set_password:{user}", 10, 3600):
+                    self._send_json(429, {"error": "rate_limited", "message": "Too many password changes. Try again later."})
+                    return
+                # Self-service: keep the current session so the user stays signed in.
+                runtime.auth.set_password(user, password, revoke_sessions=False)
+                runtime.queue._log(tenant, "session", "PASSWORD_SET")
+                self._send_json(200, {
+                    "ok": True,
+                    "has_password": True,
+                    "login_methods": runtime.auth.list_login_methods(user),
+                    "message": "Password set. You can sign in with email and password now.",
+                })
                 return
 
             if self.path == "/billing/webhook":
