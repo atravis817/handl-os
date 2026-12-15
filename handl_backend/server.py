@@ -612,6 +612,103 @@ class HandlRuntime:
         }
 
 
+
+def purge_tenant_everywhere(runtime: "HandlRuntime", tenant_id: str) -> int:
+    """Delete every row/sidecar for a tenant across the shared SQLite DB and JSON files.
+
+    Covers every table with a tenant_id column plus auth rows keyed by email.
+    """
+    import sqlite3 as _sqlite3
+    tid = (tenant_id or "").strip().lower()
+    if not tid:
+        return 0
+    removed = 0
+    db_path = getattr(runtime, "db_path", "") or str(data_dir() / "handl.db")
+    conn = _sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        tables = [
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        for table in tables:
+            cols = [c[1] for c in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+            if "tenant_id" in cols:
+                cur = conn.execute(
+                    f"DELETE FROM {table} WHERE lower(trim(tenant_id)) = ?", (tid,)
+                )
+                removed += cur.rowcount or 0
+            if table in ("users", "sessions", "verify_codes", "login_attempts") and "email" in cols:
+                cur = conn.execute(
+                    f"DELETE FROM {table} WHERE lower(trim(email)) = ?", (tid,)
+                )
+                removed += cur.rowcount or 0
+        conn.commit()
+    finally:
+        conn.close()
+    # Auth store in-memory + dedicated tables.
+    try:
+        runtime.auth.delete_user(tid)
+    except Exception:
+        pass
+    try:
+        runtime.queue.purge_tenant(tid)
+    except Exception:
+        pass
+    try:
+        runtime.kill_switch.delete_tenant(tid)
+    except Exception:
+        pass
+    # Drop in-memory runtime caches.
+    for attr in (
+        "model_config", "pipelines", "last_brief", "brief_history", "synced_opps",
+        "pipelines_sbx", "last_brief_sbx", "synced_opps_sbx", "stale_reports",
+        "stale_csvs", "stale_contacts",
+    ):
+        bag = getattr(runtime, attr, None)
+        if isinstance(bag, dict):
+            bag.pop(tid, None)
+    # Integration key sidecar (integration_keys.json).
+    try:
+        integ = getattr(runtime, "integrations", None)
+        if integ is not None and hasattr(integ, "_keys"):
+            if tid in integ._keys:
+                del integ._keys[tid]
+            if "__legacy__" in integ._keys:
+                # legacy flat map is not tenant-scoped; leave shared plugin keys
+                pass
+            if hasattr(integ, "_save_keys"):
+                integ._save_keys()
+    except Exception:
+        pass
+    # JSON sidecars under the data dir that mention this tenant.
+    try:
+        ddir = data_dir()
+        for sidecar in ddir.glob("*.json"):
+            try:
+                import json as _json
+                raw = _json.loads(sidecar.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            changed = False
+            if isinstance(raw, dict) and tid in raw:
+                del raw[tid]
+                changed = True
+            if isinstance(raw, dict):
+                for k, v in list(raw.items()):
+                    if isinstance(v, dict) and tid in v:
+                        del v[tid]
+                        changed = True
+            if changed:
+                sidecar.write_text(_json.dumps(raw), encoding="utf-8")
+                removed += 1
+    except Exception:
+        pass
+    return removed
+
+
 def create_handler(runtime: HandlRuntime):
     INDEX_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -5102,6 +5199,19 @@ refreshSessionState().then(() => {
             return "dev" if runtime.config.dev_mode else "admin"
 
         def do_GET(self) -> None:
+            # Mutations are POST-only. GET must never write.
+            _mutating = (
+                "/helper/ask",
+                "/authority/freeze",
+                "/authority/policy",
+                "/authority/rung/raise",
+                "/authority/template/approve",
+                "/authority/template/revoke",
+                "/authority/complaint",
+            )
+            if self.path.split("?")[0] in _mutating:
+                self._send_json(405, {"error": "method_not_allowed", "message": "Use POST for this endpoint."})
+                return
             if self.path == "/" or self.path.startswith("/?"):
                 body = self._html_with_nonce(
                     INDEX_HTML.replace("__HANDL_VERSION__", HANDL_VERSION).replace(
@@ -5397,6 +5507,9 @@ loadTenants();
                 self._send_json(200, {"status": "ok", "service": "handl-backend", "version": HANDL_VERSION})
                 return
             if self.path == "/health/egress":
+                if not self._require_admin():
+                    self._send_unauthorized()
+                    return
                 result: Dict[str, Any] = {"smtp_host_configured": bool(os.environ.get("HANDL_SMTP_HOST"))}
                 try:
                     import socket
@@ -5485,7 +5598,7 @@ loadTenants();
                     "name": "Handl OS",
                     "trust_center_version": "2026-12",
                     "posture": {
-                        "encryption_at_rest": "AES-256 via encrypted disk + owner-only 0600 data directory",
+                        "encryption_at_rest": "encrypt-then-MAC (HMAC-SHA256 keystream + HMAC tag) plus owner-only 0600 data directory",
                         "encryption_in_transit": "TLS (HTTPS) in production with HSTS enabled",
                         "tenant_isolation": "Every query is tenant-scoped; API keys are bound to a single tenant",
                         "authentication": "Email/password with PBKDF2-HMAC-SHA256, session rotation, and login rate limits",
@@ -5552,48 +5665,6 @@ loadTenants();
                     "opportunity_ids": [o.get("opportunity_id", "") for o in state.get("synced_opps") or []],
                 })
                 return
-            if self.path == "/helper/ask":
-                data = self._read_json()
-                q = (data.get("question") or "").lower()
-                if not runtime.agents.is_paused(tenant, "relay"):
-                    runtime.agents.log_action(tenant, "relay", "ANSWERED", (data.get("question") or "")[:120])
-                    runtime.agents.record_run(tenant, "relay", "ok", "answered")
-                plugins = runtime.integrations.list_plugins(tenant)
-                connected = [p["name"] for p in plugins if p["connected"]]
-                pending = [i for i in runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"]
-                live = runtime.model_for(tenant)
-                if isinstance(live, HttpModelAdapter) and getattr(live, "ready", False):
-                    opps = runtime.synced_opps.get(tenant, [])
-                    context = (
-                        f"Plugins connected: {', '.join(connected) or 'none'}. "
-                        f"Pending drafts: {len(pending)}. "
-                        f"Opportunities: {', '.join(o.get('name','') for o in opps[:8]) or 'none'}. "
-                        "Compliance: retain site-survey and AHJ disclaimers on estimates."
-                    )
-                    try:
-                        ans = live.complete(
-                            f"Question: {data.get('question','')}\nContext: {context}",
-                            "You are Relay, Handl OS's sales-ops helper. Be brief and practical.",
-                        ).strip()[:800]
-                        self._send_json(200, {"answer": ans, "model": getattr(live, "model_id", "")})
-                        return
-                    except Exception:
-                        pass
-                if "email" in q or "inbox" in q or "mail" in q:
-                    inbox = fetch_local_inbox()
-                    msgs = inbox.get("messages", [])
-                    matches = [m for m in msgs if any(w in (m.get("subject","") + " " + m.get("sender","")).lower() for w in q.split() if len(w) > 2)]
-                    if matches:
-                        ans = "Email context matches: " + " | ".join(f"{m['subject']} (from {m['sender']})" for m in matches)
-                    else:
-                        ans = f"Checked local inbox ({len(msgs)} recent messages). No exact keyword match; {len(pending)} follow-up drafts are ready in the queue."
-                elif "stale" in q or "stuck" in q:
-                    ans = runtime.stale_answer(tenant, data)
-                else:
-                    ans = relay_rule_answer(data.get("question", ""), runtime.synced_opps.get(tenant, []), len(pending), connected, len(plugins))
-                self._send_json(200, {"answer": ans})
-                return
-
             if self.path.startswith("/oauth/callback"):
                 qs = parse_qs(urlparse(self.path).query)
                 code = (qs.get("code") or [""])[0]
@@ -5750,15 +5821,6 @@ loadTenants();
                     "send_authority_enabled": SEND_AUTHORITY_ENABLED,
                 })
                 return
-            if self.path == "/authority/policy":
-                if not self._require_role("owner", "manager"):
-                    return
-                self._send_json(200, {
-                    "config": runtime.authority.get_policy_config(tenant),
-                    "defaults": dict(DEFAULT_POLICY),
-                    "send_authority_enabled": SEND_AUTHORITY_ENABLED,
-                })
-                return
             if self.path == "/authority/audit":
                 if not self._require_role("owner", "manager"):
                     return
@@ -5799,99 +5861,6 @@ loadTenants();
                 payload["items"] = items
                 payload["count"] = len(items)
                 self._send_json(200, payload)
-                return
-            if self.path == "/authority/freeze":
-                if not self._require_role("owner"):
-                    return
-                data = self._read_json()
-                agent_id = (data.get("agent_id") or "").strip()
-                frozen = bool(data.get("frozen"))
-                reason = (data.get("reason") or "").strip()
-                if not agent_id:
-                    self._send_json(400, {"error": "invalid_request", "message": "agent_id is required."})
-                    return
-                rec = runtime.authority.set_freeze(tenant, agent_id, frozen=frozen, actor=tenant, reason=reason)
-                runtime.queue._log(tenant, agent_id, "AGENT_FROZEN" if frozen else "AGENT_UNFROZEN")
-                self._send_json(200, rec)
-                return
-            if self.path == "/authority/policy":
-                if not self._require_role("owner"):
-                    return
-                data = self._read_json()
-                try:
-                    cfg = runtime.authority.set_policy_config(tenant, data.get("config") or data, actor=tenant)
-                except (ValueError, TypeError) as exc:
-                    self._send_json(400, {"error": "invalid_policy_config", "message": str(exc)})
-                    return
-                runtime.queue._log(tenant, "policy", "AUTH_POLICY_CONFIG_SET")
-                self._send_json(200, {"config": cfg, "send_authority_enabled": SEND_AUTHORITY_ENABLED})
-                return
-            if self.path == "/authority/rung/raise":
-                if not self._require_role("owner"):
-                    return
-                data = self._read_json()
-                agent_id = (data.get("agent_id") or "").strip()
-                rung = (data.get("rung") or "draft_only").strip()
-                reason = (data.get("reason") or "").strip()
-                if not agent_id:
-                    self._send_json(400, {"error": "invalid_request", "message": "agent_id is required."})
-                    return
-                try:
-                    rec = runtime.authority.raise_rung(tenant, agent_id, rung=rung, actor=tenant, reason=reason)
-                except ValueError as exc:
-                    self._send_json(400, {"error": "rung_denied", "message": str(exc)})
-                    return
-                runtime.queue._log(tenant, agent_id, f"RUNG_RAISED:{rung}")
-                self._send_json(200, {**rec, "send_authority_enabled": SEND_AUTHORITY_ENABLED})
-                return
-            if self.path == "/authority/template/approve":
-                if not self._require_role("owner"):
-                    return
-                data = self._read_json()
-                template_id = (data.get("template_id") or data.get("task_type") or "").strip()
-                task_type = (data.get("task_type") or template_id).strip()
-                draft_text = data.get("draft_text") or ""
-                if not template_id or not draft_text:
-                    self._send_json(400, {"error": "invalid_request", "message": "template_id (or task_type) and draft_text are required."})
-                    return
-                rec = runtime.authority.approve_template_pin(tenant, template_id, task_type, draft_text, actor=tenant)
-                runtime.queue._log(tenant, template_id, "TEMPLATE_PIN_APPROVED")
-                self._send_json(200, rec)
-                return
-            if self.path == "/authority/template/revoke":
-                if not self._require_role("owner"):
-                    return
-                data = self._read_json()
-                template_id = (data.get("template_id") or "").strip()
-                reason = (data.get("reason") or "revoked").strip()
-                if not template_id:
-                    self._send_json(400, {"error": "invalid_request", "message": "template_id is required."})
-                    return
-                count = runtime.authority.revoke_template_pins(tenant, template_id, actor=tenant, reason=reason)
-                runtime.queue._log(tenant, template_id, f"TEMPLATE_PIN_REVOKED:{count}")
-                self._send_json(200, {"template_id": template_id, "revoked": count})
-                return
-            if self.path == "/authority/complaint":
-                # Concrete complaint signal (hard bounce/spam complaint/bad send mark). Owner/manager can mark.
-                if not self._require_role("owner", "manager"):
-                    return
-                data = self._read_json()
-                agent_id = (data.get("agent_id") or "closer").strip() or "closer"
-                signal = (data.get("signal") or "").strip().lower()
-                item_id = (data.get("item_id") or "").strip()
-                detail = (data.get("detail") or "").strip()
-                if signal not in COMPLAINT_SIGNALS:
-                    self._send_json(400, {"error": "invalid_signal", "message": f"signal must be one of: {sorted(COMPLAINT_SIGNALS)}"})
-                    return
-                try:
-                    rec = runtime.authority.record_complaint_signal(
-                        tenant_id=tenant, agent_id=agent_id, signal=signal, actor=tenant, item_id=item_id, detail=detail,
-                    )
-                except ValueError as exc:
-                    self._send_json(400, {"error": "invalid_request", "message": str(exc)})
-                    return
-                runtime.queue._log(tenant, item_id or agent_id, f"COMPLAINT_SIGNAL:{signal}")
-                self._send_json(200, {"ok": True, "demotion": rec, "signal": signal})
                 return
             if self.path == "/account/flags":
                 self._send_json(200, {
@@ -6686,10 +6655,8 @@ loadTenants();
                     tid = (raw or "").strip().lower()
                     if not tid:
                         continue
-                    runtime.auth.delete_user(tid)
-                    runtime.queue.purge_tenant(tid)
-                    if runtime.kill_switch.delete_tenant(tid):
-                        deleted.append(tid)
+                    purge_tenant_everywhere(runtime, tid)
+                    deleted.append(tid)
                     runtime.queue._log("admin", tid, "TENANT_DELETED")
                 self._send_json(200, {"deleted": deleted, "deleted_count": len(deleted)})
                 return
@@ -7055,6 +7022,9 @@ loadTenants();
                 self._send_json(200 if result.get("status") == "booked" else 202, result)
                 return
 
+            if not (tenant or "").strip():
+                self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
+                return
             try:
                 runtime.kill_switch.assert_active(tenant)
             except PermissionError as exc:

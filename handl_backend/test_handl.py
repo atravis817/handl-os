@@ -3933,8 +3933,9 @@ class TestStalePipelineEndpoints(HttpTestBase):
 
     def test_report_requires_sign_in(self) -> None:
         code, body = self.request_error("/stale-pipeline/report", {"csv": STALE_PIPELINE_CSV})
-        self.assertEqual(code, 402)
-        self.assertIn("subscription_not_found", body["error"])
+        # Signed-out mutations are 401 sign_in_required (not a misleading 402 paywall).
+        self.assertEqual(code, 401)
+        self.assertEqual(body.get("error"), "sign_in_required")
         code, body = self.request_error("/stale-pipeline/presets", method="GET")
         self.assertEqual(code, 401)
         self.assertEqual(body["error"], "sign_in_required")
@@ -7043,6 +7044,128 @@ class TestHashedApiAndSiteTokens(TempDirMixin, unittest.TestCase):
         # Legacy raw still authenticates via hash lookup after migration.
         self.assertEqual(ks.tenant_for_api_key("handl_pub_legacyrawtoken123"), "mig@example.com")
         self.assertEqual(ks.tenant_for_site_token("handl_site_legacyrawtoken456"), "mig@example.com")
+
+
+class TestTrustEgressAndAuthzStatus(HttpTestBase):
+    """Phase 2 items 3, 5, 10."""
+
+    def test_trust_copy_honest_crypto_and_hashed_keys(self) -> None:
+        code, res, _ = self.request("/trust", method="GET")
+        self.assertEqual(code, 200)
+        enc = res["posture"]["encryption_at_rest"]
+        self.assertIn("encrypt-then-MAC", enc)
+        self.assertIn("HMAC-SHA256", enc)
+        self.assertNotIn("AES-256", enc)
+        self.assertIn("keys hashed at rest", res["posture"]["secrets"].lower())
+
+    def test_health_egress_requires_admin_bearer(self) -> None:
+        code, body = self.request_error("/health/egress", method="GET")
+        self.assertIn(code, (401, 403), body)
+        code, res, _ = self.request(
+            "/health/egress", method="GET", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"}
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("smtp_host_configured", res)
+
+    def test_signed_out_queue_send_returns_401_not_402(self) -> None:
+        code, body = self.request_error("/queue/item-x/send", {}, method="POST")
+        self.assertEqual(code, 401, body)
+        self.assertEqual(body.get("error"), "sign_in_required")
+
+
+class TestGetMutationsRejected(HttpTestBase):
+    """Phase 2 item 7: GET must not mutate."""
+
+    def test_get_helper_and_authority_mutations_are_405(self) -> None:
+        cookie = self._login_fresh("getmut@example.com")
+        paths = (
+            "/helper/ask",
+            "/authority/freeze",
+            "/authority/policy",
+            "/authority/rung/raise",
+            "/authority/template/approve",
+            "/authority/template/revoke",
+            "/authority/complaint",
+        )
+        for path in paths:
+            code, body = self.request_error(path, method="GET", headers={"Cookie": cookie})
+            self.assertEqual(code, 405, f"GET {path} must not mutate, got {code} {body}")
+            self.assertEqual(body.get("error"), "method_not_allowed")
+
+    def test_post_still_works_for_helper_and_authority(self) -> None:
+        cookie = self._login_fresh("postok@example.com")
+        code, res = self.request_error("/helper/ask", {"question": "status?"}, headers={"Cookie": cookie})
+        self.assertIn(code, (200, 202), res)
+
+
+class TestTenantDeletePurgesEverything(HttpTestBase):
+    """Phase 2 item 8: tenant delete leaves zero rows anywhere."""
+
+    def _seed_rows(self, tid: str) -> None:
+        rt = self.runtime
+        # AI credentials, keys, tokens, queue, media, followups, oauth, authority, sequences
+        rt.save_model_config(tid, "openai", "gpt-4o-mini", "sk-seed-key")
+        rt.kill_switch.issue_api_key(tid)
+        rt.kill_switch.issue_site_token(tid)
+        rt.kill_switch.set_status(tid, True, "pro", "active")
+        rt.queue.enqueue(tid, "OPP-DEL-1", "followup_touch", "Hi there. Estimates are preliminary and subject to site survey, utility, and AHJ approval.")
+        rt.queue.save_captured_rows(tid, "test", "title", "http://x", [{"row": "a"}])
+        try:
+            rt.authority.set_freeze(tid, "closer", frozen=False, actor=tid, reason="seed")
+        except Exception:
+            pass
+        try:
+            rt.sequences.create_sequence(tid, name="seed-seq", steps=[{"day": 0, "channel": "email", "template": "x"}])
+        except Exception:
+            pass
+        try:
+            rt.media_intake.accept(tenant_id=tid, kind="audio", body="hello seed", media_b64="QQ==")
+        except Exception:
+            pass
+        try:
+            rt.integrations.set_api_key("hubspot", "pat-seed", tenant=tid)
+        except Exception:
+            pass
+
+    def _count_tenant_rows(self, tid: str) -> int:
+        import sqlite3
+        from auth_store import data_dir
+        rt = self.runtime
+        db = getattr(rt, "db_path", "") or str(data_dir() / "handl.db")
+        conn = sqlite3.connect(str(db))
+        total = 0
+        try:
+            tables = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )]
+            for table in tables:
+                cols = [c[1] for c in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+                if "tenant_id" in cols:
+                    total += conn.execute(
+                        f"SELECT count(*) FROM {table} WHERE lower(trim(tenant_id)) = ?", (tid,)
+                    ).fetchone()[0]
+                if table in ("users", "sessions", "verify_codes", "login_attempts") and "email" in cols:
+                    total += conn.execute(
+                        f"SELECT count(*) FROM {table} WHERE lower(trim(email)) = ?", (tid,)
+                    ).fetchone()[0]
+        finally:
+            conn.close()
+        return total
+
+    def test_delete_tenant_leaves_zero_rows(self) -> None:
+        tid = "doomed-purge@example.com"
+        self._seed_rows(tid)
+        self.assertGreater(self._count_tenant_rows(tid), 0)
+        code, res, _ = self.request(
+            "/admin/tenant/delete",
+            {"tenant_ids": [tid]},
+            headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["deleted_count"], 1)
+        self.assertEqual(self._count_tenant_rows(tid), 0, "tenant rows must be fully purged")
+        self.assertFalse(self.runtime.kill_switch.has_api_key(tid))
+        self.assertFalse(self.runtime.kill_switch.has_site_token(tid))
 
 
 if __name__ == "__main__":
