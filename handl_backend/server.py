@@ -33,7 +33,7 @@ from authority import (
 )
 from agents import AgentRegistry
 from adoption import AdoptionCoach, signals_from_runtime, SETUP_STEPS
-from auth_store import AuthStore, data_dir
+from auth_store import AuthStore, MIN_PASSWORD_LENGTH, data_dir
 from backup import run_backup, schedule_daily_backup
 from delivery import DeliveryChecklist, is_won_stage
 from entitlement import (
@@ -3053,7 +3053,7 @@ async function loadAudit() {
 function formatAuditTs(ts) {
   if (!ts) return '';
   const d = new Date(ts);
-  if (isNaN(d.getTime())) return String(ts).replace('T', ' ').replace(/\.\d+/, '').replace(/[+-]\d\d:\d\d$/, '');
+  if (isNaN(d.getTime())) return String(ts).replace('T', ' ').replace(/\\.\\d+/, '').replace(/[+-]\\d\\d:\\d\\d$/, '');
   return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 async function loadQueue() {
@@ -6234,7 +6234,7 @@ loadTenants();
                 if email == runtime.config.admin_email.strip().lower():
                     self._send_json(403, {"error": "reserved_email", "message": "That email address is reserved."})
                     return
-                if len(password) < 12:
+                if len(password) < MIN_PASSWORD_LENGTH:
                     self._send_json(400, {"error": "weak_password", "message": "Password must be at least 12 characters."})
                     return
                 if not runtime.rate.allow(f"signup:{email}", 5, 3600) or not runtime.rate.allow(
@@ -6778,7 +6778,7 @@ loadTenants();
                 data = self._read_json()
                 email = (data.get("email") or "").strip().lower()
                 password = data.get("password") or ""
-                if not email or len(password) < 12:
+                if not email or len(password) < MIN_PASSWORD_LENGTH:
                     self._send_json(400, {"error": "invalid_request", "message": "email and a password of 12+ characters are required."})
                     return
                 runtime.auth.set_password(email, password)

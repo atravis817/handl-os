@@ -1520,8 +1520,9 @@ class TestHsecPasswordAndOsa(unittest.TestCase):
         import auth_store
         import inspect
         import server
+        self.assertEqual(auth_store.MIN_PASSWORD_LENGTH, 12)
         src = inspect.getsource(server)
-        self.assertIn('len(password) < 12', src)
+        self.assertIn('len(password) < MIN_PASSWORD_LENGTH', src)
         self.assertIn("at least 12 characters", src)
         self.assertEqual(auth_store.PBKDF2_ITERATIONS, 600_000)
 
@@ -6002,7 +6003,8 @@ class TestQaTicketRegressions(TempDirMixin, unittest.TestCase):
 
     def test_index_chip_and_intake_nav_truthful(self) -> None:
         import server as server_mod
-        src = open(server_mod.__file__, encoding="utf-8").read()
+        with open(server_mod.__file__, encoding="utf-8") as _fh:
+            src = _fh.read()
         # 81b8b83b: intake must be in the showTab pane list so the pane unhides.
         self.assertIn("'intake'", src)
         self.assertIn("tab-intake", src)
@@ -6283,7 +6285,8 @@ class TestQaIntakeProposalFollowupHttp(HttpTestBase):
     # de1d2d9f — phone header honest + one quote expiration everywhere.
     def test_phone_header_is_contact_phone_and_opp_fallback_not_contact(self) -> None:
         import server as server_mod
-        src = open(server_mod.__file__, encoding="utf-8").read()
+        with open(server_mod.__file__, encoding="utf-8") as _fh:
+            src = _fh.read()
         # The stale table header must be Contact Phone — not a bare generic "Phone".
         self.assertIn("Contact Phone</th>", src)
         # Opportunity fallback is explicitly not-contact in the cell.
@@ -6813,6 +6816,63 @@ class TestDigestEndpoints(HttpTestBase):
             "v2.1.6",
         ):
             self.assertIn(needle, html, "missing " + needle)
+
+
+class TestPhase2QuickHardening(unittest.TestCase):
+    """Phase 2: password floor, escape hygiene, resource hygiene, CI wiring."""
+
+    def test_no_invalid_escape_sequences_in_server(self) -> None:
+        import server as server_mod
+        import warnings
+        with open(server_mod.__file__, encoding="utf-8") as fh:
+            src = fh.read()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            compile(src, server_mod.__file__, "exec")
+        invalid = [w for w in caught if "invalid escape" in str(w.message).lower()]
+        self.assertEqual(invalid, [], f"invalid escape sequences: {invalid}")
+
+    def test_index_js_regexes_keep_backslashes(self) -> None:
+        import server as server_mod
+        with open(server_mod.__file__, encoding="utf-8") as fh:
+            src = fh.read()
+        # JS regex backslashes are doubled in the Python source (no invalid escapes).
+        bs = chr(92)
+        self.assertIn("replace(/" + bs + bs + "." + bs + bs + "d+/", src)
+        self.assertIn("]" + bs + bs + "d" + bs + bs + "d:", src)
+
+    def test_test_module_reads_server_source_without_leaking_handles(self) -> None:
+        import re
+        import test_handl as th
+        with open(th.__file__, encoding="utf-8") as fh:
+            src = fh.read()
+        # Bare open(server_mod...) without a with-block is a ResourceWarning source.
+        bare = re.findall(r"^(\s*)src = open\(server_mod", src, flags=re.M)
+        self.assertEqual(bare, [])
+        self.assertGreaterEqual(src.count("with open(server_mod.__file__"), 2)
+
+    def test_min_password_length_is_twelve_and_shared(self) -> None:
+        import auth_store
+        self.assertEqual(auth_store.MIN_PASSWORD_LENGTH, 12)
+
+    def test_security_ci_has_no_uninvoked_pip_audit(self) -> None:
+        from pathlib import Path
+        wf = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "security.yml"
+        text = wf.read_text(encoding="utf-8")
+        installs_pip_audit = "pip-audit" in text and "pip install" in text and "pip-audit" in text.split("bandit")[0]
+        invokes_pip_audit = any(
+            line.strip().startswith("- run:") and "pip-audit" in line and "pip install" not in line
+            for line in text.splitlines()
+        )
+        if "pip-audit" in text:
+            self.assertTrue(
+                invokes_pip_audit or "pip install bandit pip-audit" not in text,
+                "pip-audit must be invoked or not installed",
+            )
+            if "pip install bandit pip-audit" in text:
+                self.assertTrue(invokes_pip_audit, "installed pip-audit must be run")
+        self.assertIn("bandit -q -r handl_backend", text)
+        self.assertIn("-ll", text)
 
 
 if __name__ == "__main__":
