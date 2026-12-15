@@ -80,14 +80,14 @@ within 3 business days. Never include live secrets or customer PII in a report.
 ## Bandit triage
 
 `python3 -m bandit -q -r handl_backend -x handl_backend/test_handl.py -ll`
-reports a small set of findings, all triaged (see table in git history / rerun
-receipt in VERIFICATION_REPORT.md):
+reports **30 findings** (15 B608 / 14 B310 / 1 B104), all in the same three
+triaged classes (code grew; classes did not):
 
-| Issue | Why not exploitable here |
-|---|---|
-| B608 hardcoded SQL expressions | f-strings interpolate **code-controlled identifier fragments only**; all values use `?` placeholders. Never derive identifiers from request data. |
-| B310 urlopen scheme audit | `urllib.request.urlopen` targets https provider endpoints from env config, not request input. |
-| B104 bind all interfaces | `0.0.0.0` only when `PORT` is set (container requirement). |
+| Issue | Count | Why not exploitable here |
+|---|---|---|
+| B608 hardcoded SQL expressions | 15 | f-strings interpolate **code-controlled identifier fragments only**; all values use `?` placeholders. Never derive identifiers from request data. |
+| B310 urlopen scheme audit | 14 | `urllib.request.urlopen` targets https provider endpoints from env config, not request input. |
+| B104 bind all interfaces | 1 | `0.0.0.0` only when `PORT` is set (container requirement). |
 
 A B608 whose identifier comes from request data, or a B310 whose URL does, is a
 real finding — fix it, do not extend this table.
