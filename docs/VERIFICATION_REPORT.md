@@ -96,8 +96,10 @@ THIRD_PARTY, HANDOFF_FOR_ACQUIRER, CHANGELOG, .env.example, LICENSE.
   Trademark distinctiveness of "Handl" is weak and the DNS namespace is
   crowded. Decision 2026-12-14: product name **handl-os**. Availability swept —
   handl-os.com/.app/.dev/.ai/.io all clear (no registration, no A record).
-  Register handl-os.com; setup steps in docs/DNS_SENDING_DOMAIN.md. Remaining
-  owner action: purchase the registration (~$15).
+  Register handl-os.com; setup steps in docs/DNS_SENDING_DOMAIN.md. Owner decision 2026-12-14: "the name is not as important as the
+  functions" — DROP WITHOUT THE DOMAIN. Listing runs on the Railway URL;
+  handl-os.com moves to the acquirer handoff as a post-listing acquisition
+  (~$15). Gate 7 real email stays mock until then; scorecard marks it open.
 - **Drafts prepared (counsel review required before use):**
   docs/legal/AUTHORSHIP_STATEMENT.md (signature block),
   docs/legal/PRIVACY_POLICY.md (dealer=controller, HANDL=data processor,
