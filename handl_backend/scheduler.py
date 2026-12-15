@@ -92,7 +92,11 @@ class Scheduler:
             queue=getattr(runtime, "queue", None),
             proposal_followups=getattr(runtime, "proposal_followups", None),
             orgs=getattr(runtime, "orgs", None),
-            email_provider=getattr(runtime, "email_provider", None),
+            email_provider=(
+                runtime.active_email_provider()
+                if hasattr(runtime, "active_email_provider")
+                else getattr(runtime, "email_provider", None)
+            ),
             digest_payload_fn=getattr(runtime, "digest_payload", None),
             tenant_ids_fn=_tenants,
             crm_sync_fn=getattr(runtime, "run_crm_sync", None),
@@ -130,7 +134,7 @@ class Scheduler:
     # ---- one tick ----
 
     def tick(self, now: Optional[float] = None) -> Dict[str, Any]:
-        """Run one scheduler pass under the DB write lock. Idempotent per minute."""
+        """Run one scheduler pass. Releases DB write lock during network I/O."""
         ts = float(self.now() if now is None else now)
         out: Dict[str, Any] = {
             "ran": False,
@@ -151,8 +155,10 @@ class Scheduler:
             out["ran"] = True
             out["advanced"] = self._advance_sequences(ts)
             out["nudges"] = self._run_nudge_chain(ts)
-            out["digests"] = self._send_digest_emails(ts)
-            out["crm_syncs"] = self._sync_crm(ts)
+        # Network-bound jobs run outside the global DB write lock so concurrent
+        # HTTP requests do not stall while Resend / Salesforce / HubSpot respond.
+        out["digests"] = self._send_digest_emails(ts)
+        out["crm_syncs"] = self._sync_crm(ts)
         return out
 
     # ---- jobs ----
@@ -241,7 +247,8 @@ class Scheduler:
                 continue
             if not result.get("ok"):
                 continue  # retry on a later tick; only a success is idempotent
-            self._record(key, ts, f"sent:{to}")
+            with dbmod.write(self.db_path):
+                self._record(key, ts, f"sent:{to}")
             sent += 1
         return sent
 
@@ -260,7 +267,8 @@ class Scheduler:
             except Exception:
                 continue
             ok = sum(1 for r in results if isinstance(r, dict) and r.get("ok"))
-            self._record(key, ts, f"synced:{ok}")
+            with dbmod.write(self.db_path):
+                self._record(key, ts, f"synced:{ok}")
             ran += 1
         return ran
 

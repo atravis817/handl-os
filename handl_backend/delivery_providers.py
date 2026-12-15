@@ -585,23 +585,37 @@ def verify_svix_signature(
     if abs(moment - ts) > int(tolerance_sec):
         return False
     signed = f"{msg_id}.{timestamp}.".encode("utf-8") + (body or b"")
-    mac = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).digest()
-    expected = base64.b64encode(mac).decode("ascii")
-    # Header form: "v1,<sig>[,v1,<sig>...]"
-    for part in (signature_header or "").split(","):
-        part = part.strip()
-        if not part:
+    key_candidates = [secret.encode("utf-8")]
+    if secret.startswith("whsec_") and len(secret) > 6:
+        raw_b64 = secret[6:].strip()
+        pad = "=" * ((4 - (len(raw_b64) % 4)) % 4)
+        try:
+            decoded = base64.b64decode(raw_b64 + pad)
+            if decoded and decoded not in key_candidates:
+                key_candidates.insert(0, decoded)
+        except Exception:
+            pass
+    expected_list = [
+        base64.b64encode(hmac.new(k, signed, hashlib.sha256).digest()).decode("ascii")
+        for k in key_candidates
+    ]
+    # Svix header form is space-delimited: "v1,<sig1> v1,<sig2>"
+    for token in (signature_header or "").split():
+        token = token.strip()
+        if not token:
             continue
-        if "," in part:
-            kind, _, sig = part.partition(",")
+        if token.startswith("v1,"):
+            sig = token[3:].strip()
+        elif token.startswith("v1="):
+            sig = token[3:].strip()
+        elif "," not in token:
+            sig = token
         else:
-            kind, sig = ("v1", part) if part.startswith("djB") or len(part) > 20 else ("", part)
-            if part.startswith("v1="):
-                kind, sig = "v1", part[3:]
-        if kind.strip() == "v1" and hmac.compare_digest(expected, sig.strip()):
-            return True
-        # Also accept a bare base64 signature for tests/simple senders.
-        if hmac.compare_digest(expected, part.strip().lstrip("v1,").strip()):
+            kind, _, rest = token.partition(",")
+            if kind.strip() != "v1":
+                continue
+            sig = rest.strip()
+        if sig and any(hmac.compare_digest(exp, sig) for exp in expected_list):
             return True
     return False
 
@@ -616,8 +630,8 @@ class SmsOptoutStore:
     """Per-tenant SMS opt-out registry. Checked before every send (TCPA)."""
 
     def __init__(self, db_path: str = "") -> None:
-        import sqlite3 as _sqlite3
         from pathlib import Path as _Path
+        import db as _dbmod
         self.db_path = str(db_path) if db_path else ""
         if not self.db_path:
             try:
@@ -626,7 +640,7 @@ class SmsOptoutStore:
             except Exception:
                 self.db_path = "handl.db"
         _Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = _sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = _dbmod.connection(self.db_path)
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS sms_optouts (
                 tenant_id TEXT NOT NULL,

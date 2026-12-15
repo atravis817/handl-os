@@ -1999,7 +1999,7 @@ class TestPhaseAEndpoints(HttpTestBase):
         self.assertIn("AI credits", html)
         self.assertIn("Trust center", html)
         self.assertIn("Edit before approve", html)
-        self.assertIn("v2.2.6", html)
+        self.assertIn("v2.2.7", html)
 
     def test_mission_is_calm_daily_surface(self) -> None:
         """UI-12: Mission is one daily surface — KPI strip, needs-you lane, movement chips, one CTA."""
@@ -2795,10 +2795,10 @@ class TestPhaseBVersionAndChrome(HttpTestBase):
     def test_health_and_index_show_version(self) -> None:
         code, res, _ = self.request("/health", method="GET")
         self.assertEqual(code, 200)
-        self.assertEqual(res["version"], "2.2.6")
+        self.assertEqual(res["version"], "2.2.7")
         code, body, _ = self._raw_get("/")
         html = body.decode("utf-8")
-        self.assertIn("v2.2.6", html)
+        self.assertIn("v2.2.7", html)
         self.assertIn("sandboxBanner", html)
         self.assertIn("Simulate", html)
         self.assertIn("trialBanner", html)
@@ -2921,7 +2921,7 @@ class TestTrialEndpoints(HttpTestBase):
         self.assertEqual(m["plan_tier"], "trial")
         self.assertIn("adoption", m)
         self.assertIn("whats_new", m)
-        self.assertEqual(m["whats_new"]["version"], "2.2.6")
+        self.assertEqual(m["whats_new"]["version"], "2.2.7")
 
 
 class TestFreeForFew(TempDirMixin, unittest.TestCase):
@@ -3065,7 +3065,7 @@ class TestFeatureFlagEndpoints(HttpTestBase):
         self.assertIn("whats_new", out["flags"])
         code, wn, _ = self.request("/whatsnew", method="GET", headers={"Cookie": cookie})
         self.assertEqual(code, 200)
-        self.assertEqual(wn["version"], "2.2.6")
+        self.assertEqual(wn["version"], "2.2.7")
         self.assertTrue(wn["items"])
         self.assertTrue(any("trial" in i["id"] or "Trial" in i["title"] for i in wn["items"]))
 
@@ -5735,7 +5735,7 @@ class TestIntakeHttpEndpoints(HttpTestBase):
             "Approve + Send SMS",
             "loadStyle",
             "loadIntake",
-            "v2.2.6",
+            "v2.2.7",
         ):
             self.assertIn(needle, html, f"missing {needle}")
         self.assertIn("SEND_AUTHORITY", html + " SEND_AUTHORITY_ENABLED")  # sanity: flag name present in code
@@ -7084,7 +7084,7 @@ class TestDigestEndpoints(HttpTestBase):
             "toggleExceptionOnly",
             "digestVeto",
             "Daily digest",
-            "v2.2.6",
+            "v2.2.7",
         ):
             self.assertIn(needle, html, "missing " + needle)
 
@@ -9988,6 +9988,129 @@ class TestOAuthLogin(HttpTestBase):
         self.assertEqual(code, 200)
         self.assertGreaterEqual(out.get("revoked_sessions", 0), 2)
         self.assertEqual(self.runtime.auth.get_session_email(sid), "")
+
+
+class TestFourthPassRemediation(TempDirMixin, unittest.TestCase):
+    """Regression coverage for fourth-pass independent audit fixes (v2.2.7)."""
+
+    def test_svix_whsec_base64_and_multi_signature_header(self) -> None:
+        import base64 as _b64
+        from delivery_providers import verify_svix_signature
+
+        raw_key = b"0123456789abcdef0123456789abcdef"
+        svix_secret = "whsec_" + _b64.b64encode(raw_key).decode("ascii")
+        msg_id = "msg_svix_real_1"
+        ts = "1700000000"
+        body = b'{"type":"email.bounced","data":{"id":"em_1"}}'
+        signed = f"{msg_id}.{ts}.".encode("utf-8") + body
+        real_sig = _b64.b64encode(
+            hmac.new(raw_key, signed, hashlib.sha256).digest()
+        ).decode("ascii")
+        header = f"v1,old_rotated_sig_value v1,{real_sig}"
+        self.assertTrue(
+            verify_svix_signature(svix_secret, msg_id, ts, body, header, now=1700000000)
+        )
+        self.assertFalse(
+            verify_svix_signature(svix_secret, msg_id, ts, body, "v1,forged_only", now=1700000000)
+        )
+
+    def test_purge_tenant_deletes_organizations_members_invites_and_orphan_users(self) -> None:
+        import sqlite3
+        import db as dbmod
+        from server import HandlConfig, HandlRuntime, purge_tenant_everywhere
+
+        dbp = os.path.join(self._tmp, "purge-org-complete.db")
+        cfg = HandlConfig(
+            admin_token="adm-tok-purge",
+            session_secret="sess-sec-purge-1234567890123456",
+            allowed_origin="http://localhost:9999",
+            admin_email="owner-admin@handl.os",
+            admin_password="AdminPassword123!",
+        )
+        rt = HandlRuntime(cfg, db_path=dbp)
+        email = "purge-owner@acme.test"
+        rt.auth.create_user(email, "StrongPassword123!")
+        org_id = rt.orgs.ensure_personal_org(email, "Acme Solar")
+        rt.orgs.create_invite(org_id, "purge-rep@acme.test", role="rep", invited_by=email)
+        dbmod.save_billing_customer(dbp, "cus_purge_1", org_id)
+
+        purge_tenant_everywhere(rt, org_id)
+
+        conn = sqlite3.connect(dbp)
+        try:
+            leftovers = {}
+            for (tbl,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall():
+                if tbl == "audit_log":
+                    continue
+                rows = conn.execute(f"SELECT * FROM {tbl}").fetchall()
+                hits = [
+                    r for r in rows
+                    if org_id in str(r) or email in str(r) or "purge-rep@acme.test" in str(r)
+                ]
+                if hits:
+                    leftovers[tbl] = len(hits)
+            self.assertEqual(leftovers, {})
+        finally:
+            conn.close()
+
+    def test_crm_ingest_pipeline_csv_survives_restart(self) -> None:
+        from server import HandlConfig, HandlRuntime
+
+        dbp = os.path.join(self._tmp, "crm-persist.db")
+        cfg = HandlConfig(
+            admin_token="adm-tok-crm",
+            session_secret="sess-sec-crm-1234567890123456",
+            allowed_origin="http://localhost:9999",
+            admin_email="owner-admin@handl.os",
+            admin_password="AdminPassword123!",
+        )
+        rt1 = HandlRuntime(cfg, db_path=dbp)
+        org_id = rt1.orgs.ensure_personal_org("crm-owner@acme.test", "Acme Solar")
+        csv_data = "Opportunity ID,Opportunity Name,Stage,Days in Stage\nOPP-99,Roof Solar,Stage 4,25\n"
+        rt1.ingest_pipeline_csv(org_id, csv_data)
+
+        rt2 = HandlRuntime(cfg, db_path=dbp)
+        restored = rt2.pipeline_state(org_id)
+        self.assertIn("OPP-99", restored.get("csv", ""))
+        self.assertEqual(restored.get("last_brief", {}).get("total_opportunities"), 1)
+
+    def test_active_providers_resolve_live_when_configured_and_mock_otherwise(self) -> None:
+        from server import HandlConfig, HandlRuntime
+        from delivery_providers import ResendEmailProvider, TwilioSmsProvider, MOCK_EMAIL, MOCK_SMS
+
+        dbp = os.path.join(self._tmp, "active-prov.db")
+        cfg = HandlConfig(
+            admin_token="adm-tok-prov",
+            session_secret="sess-sec-prov-1234567890123456",
+            allowed_origin="http://localhost:9999",
+            admin_email="owner-admin@handl.os",
+            admin_password="AdminPassword123!",
+        )
+        rt = HandlRuntime(cfg, db_path=dbp)
+        os.environ.pop("HANDL_RESEND_API_KEY", None)
+        os.environ.pop("HANDL_TWILIO_SID", None)
+        self.assertIs(rt.active_email_provider(), MOCK_EMAIL)
+        self.assertIs(rt.active_sms_provider(), MOCK_SMS)
+
+        os.environ["HANDL_RESEND_API_KEY"] = "re_fake_unit_test_key"
+        os.environ["HANDL_EMAIL_FROM"] = "Handl <noreply@acme.test>"
+        os.environ["HANDL_TWILIO_SID"] = "AC00000000000000000000000000000000"
+        os.environ["HANDL_TWILIO_TOKEN"] = "tw_fake_unit_token"
+        os.environ["HANDL_TWILIO_FROM"] = "+15550109999"
+        try:
+            self.assertIsInstance(rt.active_email_provider(), ResendEmailProvider)
+            self.assertIsInstance(rt.active_sms_provider(), TwilioSmsProvider)
+        finally:
+            for k in (
+                "HANDL_RESEND_API_KEY",
+                "HANDL_EMAIL_FROM",
+                "HANDL_TWILIO_SID",
+                "HANDL_TWILIO_TOKEN",
+                "HANDL_TWILIO_FROM",
+            ):
+                os.environ.pop(k, None)
 
 
 if __name__ == "__main__":

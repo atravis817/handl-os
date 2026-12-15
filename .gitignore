@@ -26,6 +26,17 @@ Handl.app/
 # OAuth client credentials live outside the repo at ~/.config/handl/oauth-apps/
 oauth-apps/
 tools/node_modules/
+tools/package.json
+tools/package-lock.json
+tools/hubspot-app/AGENTS.md
+tools/hubspot-app/CLAUDE.md
+tools/hubspot-app/HUBSPOT_PROJECTS.md
+tools/hubspot-app/hsproject.json
+tools/sf-app/sfdx-project.json
+tools/sf-connected-app/package.xml
+demo/
+handl_logo_desktop.png
+.mimocode/
 Handl Sync.command
 
 # Allow the placeholder env template (never .env itself)

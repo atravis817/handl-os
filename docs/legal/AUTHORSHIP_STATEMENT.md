@@ -33,6 +33,10 @@
 
 ## Attestation log
 
+- 2026-12-15: Owner gave signature text in the Handl room: "Alan Travis".
+  Signature block name confirmed for the authorship statement.
+
+
 - 2026-12-15: Owner chose name posture in the Handl room: **handl-os** (product
   name/domain family). "Handl" alone is not held and all obvious variants are
   registered by third parties. Proceeding on handl-os variants for domain +

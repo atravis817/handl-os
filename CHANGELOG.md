@@ -3,6 +3,22 @@
 All notable changes from v2.1.6 onward. Version marker: `HANDL_VERSION` in
 `handl_backend/server.py`.
 
+## v2.2.7 (2026-12-15)
+- Complete tenant deletion (`purge_tenant_everywhere`) now purges `organizations`,
+  `org_members`, `org_invites`, and orphaned single-org user/session/identity rows.
+- Svix/Resend webhook signature verification (`verify_svix_signature`) now
+  Base64-decodes standard `whsec_<base64>` signing keys and parses space-delimited
+  multi-signature headers per the Svix spec.
+- One-push Proposal Email, one-push SMS, and Scheduler daily digest now resolve
+  live `ResendEmailProvider` / `TwilioSmsProvider` via `active_email_provider()` /
+  `active_sms_provider()` whenever credentials are configured.
+- CRM-synced pipelines (`ingest_pipeline_csv`) now persist via
+  `save_pipeline_snapshot` across restarts; `Scheduler.tick()` releases the DB
+  write lock before outbound network sync/digest calls; `SmsOptoutStore` and
+  `HandlRuntime._conn` share `db.connection()`.
+- Added `can_spam.py` env vars to `.env.example` and aligned Intake/Security/Handoff
+  documentation with verified `v2.2.7` state.
+
 ## v2.2.6 (2026-12-15)
 - Full OAuth login (Google/Microsoft) in the auth modal: PKCE S256 + single-use
   state (replay bug fixed), account link/create by provider-verified email,

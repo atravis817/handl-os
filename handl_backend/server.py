@@ -145,7 +145,7 @@ from digest import (
     build_digest,
 )
 
-HANDL_VERSION = "2.2.6"
+HANDL_VERSION = "2.2.7"
 CHECKOUT_URL = os.environ.get("HANDL_CHECKOUT_URL", "").strip()
 _LAST_DELIVERY_ERROR = ""
 
@@ -401,21 +401,56 @@ class HandlRuntime:
         if self.agent_key:
             self.kill_switch.set_status("agent@handl", True, "pro", "active")
 
-        import sqlite3
-        self._conn = sqlite3.connect(str(db_path) if db_path else str(data_dir() / "handl.db"), check_same_thread=False)
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = dbmod.connection(str(db_path) if db_path else str(data_dir() / "handl.db"))
         self.oauth = OAuthStore(str(db_path) if db_path else "")
         # Phase 6: read-only CRM sync cursors (per org + provider).
         self.crm_cursors = crm_sync.SyncCursorStore(str(db_path) if db_path else "")
         # HSEC: seal any legacy plaintext AI credentials at rest.
         self.migrate_ai_credentials()
 
+    def active_email_provider(self) -> Any:
+        """Return custom injected provider, live Resend when configured, or default mock."""
+        if self.email_provider is not None and self.email_provider is not MOCK_EMAIL:
+            return self.email_provider
+        from delivery_providers import ResendEmailProvider
+        live = ResendEmailProvider()
+        if live.configured():
+            return live
+        return self.email_provider
+
+    def active_sms_provider(self) -> Any:
+        """Return custom injected provider, live Twilio when configured, or default mock."""
+        if self.sms_provider is not None and self.sms_provider is not MOCK_SMS:
+            return self.sms_provider
+        from delivery_providers import TwilioSmsProvider
+        live = TwilioSmsProvider()
+        if live.configured():
+            return live
+        return self.sms_provider
+
     def ingest_pipeline_csv(self, tenant: str, csv_str: str, source: str = "crm_sync") -> Dict[str, Any]:
-        """Feed synced CSV into the live pipeline state Mission/Pipeline read."""
+        """Feed synced CSV into the live pipeline state Mission/Pipeline read (and persist)."""
         brief = triage_pipeline_csv(csv_str)
-        if self.sandbox_on(tenant):
+        sbx = self.sandbox_on(tenant)
+        if sbx:
             self.pipelines_sbx[tenant] = csv_str
             self.synced_opps_sbx[tenant] = brief["do_first"]
+            self.last_brief_sbx[tenant] = {
+                "total_opportunities": brief["total_opportunities"],
+                "do_first_count": brief["do_first_count"],
+            }
+            try:
+                dbmod.save_pipeline_snapshot(
+                    self.db_path,
+                    tenant,
+                    csv_str,
+                    self.synced_opps_sbx[tenant],
+                    self.last_brief_sbx[tenant],
+                    [],
+                    sandbox=True,
+                )
+            except Exception:
+                pass
         else:
             self.pipelines[tenant] = csv_str
             self.synced_opps[tenant] = brief["do_first"]
@@ -429,6 +464,18 @@ class HandlRuntime:
                 "do_first_count": brief["do_first_count"],
             })
             del hist[:-14]
+            try:
+                dbmod.save_pipeline_snapshot(
+                    self.db_path,
+                    tenant,
+                    csv_str,
+                    self.synced_opps[tenant],
+                    self.last_brief[tenant],
+                    hist,
+                    sandbox=False,
+                )
+            except Exception:
+                pass
         try:
             self.integrations.mark_imported(source, tenant)
         except Exception:
@@ -756,23 +803,31 @@ class HandlRuntime:
 def purge_tenant_everywhere(runtime: "HandlRuntime", tenant_id: str) -> int:
     """Delete every row/sidecar for a tenant across the shared SQLite DB and JSON files.
 
-    Covers every table with a tenant_id column plus auth rows keyed by email.
+    Covers every table with a tenant_id/org_id column, organizations, and auth rows
+    for member emails belonging exclusively to the purged org.
     """
-    import sqlite3 as _sqlite3
     tid = (tenant_id or "").strip().lower()
     if not tid:
         return 0
     removed = 0
     db_path = getattr(runtime, "db_path", "") or str(data_dir() / "handl.db")
-    conn = _sqlite3.connect(str(db_path))
-    try:
-        conn.execute("PRAGMA busy_timeout=5000")
+    member_emails: List[str] = []
+    if "@" in tid:
+        member_emails.append(tid)
+    with dbmod.write(str(db_path)) as conn:
         tables = [
             r[0]
             for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         ]
+        if "org_members" in tables:
+            for (em,) in conn.execute(
+                "SELECT user_email FROM org_members WHERE lower(trim(org_id)) = ?", (tid,)
+            ).fetchall():
+                em_clean = (em or "").strip().lower()
+                if em_clean and em_clean not in member_emails:
+                    member_emails.append(em_clean)
         for table in tables:
             cols = [c[1] for c in conn.execute(f"PRAGMA table_info({table})").fetchall()]
             if "tenant_id" in cols:
@@ -780,19 +835,42 @@ def purge_tenant_everywhere(runtime: "HandlRuntime", tenant_id: str) -> int:
                     f"DELETE FROM {table} WHERE lower(trim(tenant_id)) = ?", (tid,)
                 )
                 removed += cur.rowcount or 0
-            if table in ("users", "sessions", "verify_codes", "login_attempts") and "email" in cols:
-                cur = conn.execute(
-                    f"DELETE FROM {table} WHERE lower(trim(email)) = ?", (tid,)
+        if "org_invites" in tables:
+            removed += conn.execute("DELETE FROM org_invites WHERE lower(trim(org_id)) = ?", (tid,)).rowcount or 0
+        if "org_members" in tables:
+            removed += conn.execute("DELETE FROM org_members WHERE lower(trim(org_id)) = ?", (tid,)).rowcount or 0
+        if "organizations" in tables:
+            removed += conn.execute("DELETE FROM organizations WHERE lower(trim(id)) = ?", (tid,)).rowcount or 0
+        # Purge auth/identity rows for members who have no remaining org memberships.
+        orphan_emails: List[str] = []
+        for em in member_emails:
+            still_member = False
+            if "org_members" in tables:
+                still_member = bool(
+                    conn.execute(
+                        "SELECT 1 FROM org_members WHERE lower(trim(user_email)) = ? LIMIT 1",
+                        (em,),
+                    ).fetchone()
                 )
-                removed += cur.rowcount or 0
-        conn.commit()
-    finally:
-        conn.close()
+            if not still_member:
+                orphan_emails.append(em)
+        for em in orphan_emails:
+            if "users" in tables:
+                removed += conn.execute("DELETE FROM users WHERE lower(trim(email)) = ?", (em,)).rowcount or 0
+            if "sessions" in tables:
+                removed += conn.execute("DELETE FROM sessions WHERE lower(trim(email)) = ?", (em,)).rowcount or 0
+            if "verify_codes" in tables:
+                removed += conn.execute("DELETE FROM verify_codes WHERE lower(trim(email)) = ?", (em,)).rowcount or 0
+            if "login_attempts" in tables:
+                removed += conn.execute("DELETE FROM login_attempts WHERE lower(trim(email)) = ?", (em,)).rowcount or 0
+            if "login_methods" in tables:
+                removed += conn.execute("DELETE FROM login_methods WHERE lower(trim(email)) = ?", (em,)).rowcount or 0
     # Auth store in-memory + dedicated tables.
-    try:
-        runtime.auth.delete_user(tid)
-    except Exception:
-        pass
+    for target in [tid] + orphan_emails:
+        try:
+            runtime.auth.delete_user(target)
+        except Exception:
+            pass
     try:
         runtime.queue.purge_tenant(tid)
     except Exception:
@@ -5863,7 +5941,8 @@ refreshSessionState().then(() => {
             """
             from can_spam import EmailOptoutStore, apply_commercial_footer, list_unsubscribe_header
 
-            subject = __import__("industry_packs").outbound_subject()
+            pack = runtime.orgs.get_industry_pack(tenant)
+            subject = __import__("industry_packs").outbound_subject(pack)
             optouts = EmailOptoutStore(db_path=runtime.db_path)
             if optouts.is_opted_out(tenant, to_email):
                 runtime.queue._log(tenant, to_email, "OUTREACH_BLOCKED:email_opted_out")
@@ -9542,7 +9621,7 @@ loadTenants();
                         item_id=item_id,
                         actor=actor,
                         to_phone=to_phone,
-                        provider=runtime.sms_provider,
+                        provider=runtime.active_sms_provider(),
                         agent_id=(data.get("agent_id") or "closer"),
                         rate_allow=_rate_ok,
                         chain_next=_chain,
@@ -10142,7 +10221,7 @@ loadTenants();
                             authority=runtime.authority,
                             item_id=item_id,
                             actor=(data.get("actor") or tenant or "").strip() or tenant,
-                            provider=runtime.email_provider,
+                            provider=runtime.active_email_provider(),
                             agent_id=(data.get("agent_id") or "closer"),
                             rate_allow=lambda key: runtime.rate.allow(key, 20, 3600),
                             chain_next=_pf_chain,

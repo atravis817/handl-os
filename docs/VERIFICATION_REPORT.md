@@ -1252,6 +1252,23 @@ are fixed in the tree this report is packaged with:
 
 Suite at package time: `python3 -m unittest discover -s handl_backend` → **Ran 486 tests … OK**.
 PII sweep at package time: `bash scripts/pii_scan.sh` → **OK (10 patterns, no hits)**.
-Owner-open list (domain registration, TESS/counsel, D7 history, D8 rotation,
+Owner-open list (domain registration, TESS/counsel, D7 remote push, D8 rotation,
 authorship signature, Railway env) is unchanged — see
 [HANDOFF_FOR_ACQUIRER.md](HANDOFF_FOR_ACQUIRER.md) §6.
+
+---
+
+## Fourth-pass independent audit & v2.2.7 closure (2026-12-15)
+
+An independent fourth-pass empirical probe caught and closed the remaining
+code-level runtime & documentation gaps (`HANDL_VERSION = "2.2.7"`):
+
+| Item | Resolution | Receipt |
+|---|---|---|
+| Gate 4: `purge_tenant_everywhere` left `organizations`, `org_members`, `org_invites`, and orphaned member `users` rows | Purges `org_invites`, `org_members`, `organizations`, and single-org member rows across `users`, `sessions`, `verify_codes`, `login_attempts`, `login_methods` | `TestFourthPassRemediation.test_purge_tenant_deletes_organizations_members_invites_and_orphan_users` (`leftovers == {}`) |
+| Gate 7: `verify_svix_signature` rejected spec-compliant Base64 `whsec_<base64>` secrets & space-delimited headers | Base64-decodes `whsec_` signing key bytes and parses space-delimited Svix signatures | `TestFourthPassRemediation.test_svix_whsec_base64_and_multi_signature_header` |
+| Gate 7 / FEATURES gap: One-push Proposal Email, one-push SMS, and Scheduler digest passed `MOCK_EMAIL` / `MOCK_SMS` singletons | Wired `runtime.active_email_provider()` / `runtime.active_sms_provider()` to resolve live `ResendEmailProvider` / `TwilioSmsProvider` when configured | `TestFourthPassRemediation.test_active_providers_resolve_live_when_configured_and_mock_otherwise` |
+| Gate 5 / 9: `ingest_pipeline_csv` (CRM sync) skipped `save_pipeline_snapshot`; `Scheduler.tick()` held DB write lock across network HTTP syncs | `ingest_pipeline_csv` persists snapshot; `Scheduler.tick()` releases DB lock before `_send_digest_emails` and `_sync_crm`; `SmsOptoutStore` + `HandlRuntime._conn` use `db.connection()` | `TestFourthPassRemediation.test_crm_ingest_pipeline_csv_survives_restart` |
+| Gates 0 / 2 / 8 / 12 polish | Added 4 `can_spam.py` vars to `.env.example`, updated Intake copy in `README.md` / `FEATURES.md`, updated `SECURITY.md` / `HANDOFF_FOR_ACQUIRER.md` to `v2.2.7`, and added `CHANGELOG.md` `v2.2.7` | **490 tests OK** under `-W error`, `bandit_check: OK (30 medium, 0 high)`, `pii_scan: OK (0/10)` |
+
+**Codebase Marketability Status (`v2.2.7`):** **ALL CODE & REPOSITORY 🛑 GATES PASSED.** Only owner-executed operational/legal steps (Gate 15: domain registration, secret rotation D8, remote push D7, Railway env/volume cutover, and live external sandbox receipts) remain open.

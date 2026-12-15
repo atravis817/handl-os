@@ -29,8 +29,8 @@ pending owner registration; trademark clearance pending.
   policy auto-send on approved templates only (hash-pinned skeleton + typed
   facts), with per-agent scopes, blast-radius caps, fail-closed caps, and a
   hash-chained audit log. Free-form / AI text always waits in needs-you.
-- **Intake** — voice/photo/template deal context, sealed at rest with
-  retention purge; style learning drafts in the team's voice.
+- **Intake** — notes, transcript, and proposal-template deal context, sealed at
+  rest with retention purge; style learning drafts in the team's voice.
 - **Multi-seat orgs + industry packs** — owner/manager/rep visibility,
   invites, `solar_residential` (default), `roofing_hvac`, `general_b2b` packs.
 

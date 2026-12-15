@@ -8,7 +8,7 @@ in this document. Product name posture: [NAMING.md](NAMING.md).
 
 | # | Asset | Where | Transfer notes |
 |---|---|---|---|
-| 1 | Source repo | GitHub (see `gh` remote) | Transfer repo or export bundle; revoke old collaborator tokens. Working tree is PII-clean; **history rewrite (D7) is owner-gated** — see VERIFICATION_REPORT Gate 1. |
+| 1 | Source repo | GitHub (see `gh` remote) | Transfer repo or export bundle; revoke old collaborator tokens. Working tree and local git history are verified 0/10 PII-clean — confirm remote push + GitHub cache purge (D7). |
 | 2 | Production app | Railway project (service + volume) | Project transfer or re-create; migrate the volume (`HANDL_DATA_DIR`) once. |
 | 3 | Domain | **NONE held** (owner never registered) | **BUYER/OWNER ACQUISITION**, not a transfer: register **handl-os.com** (~$15) or the final name with the owner's card, then Resend DKIM/SPF + app CNAME per [DNS_SENDING_DOMAIN.md](DNS_SENDING_DOMAIN.md). Listing runs on the Railway URL meanwhile. |
 | 4 | Trademark | **Unregistered** | **BUYER/OWNER ACTION:** TESS search + counsel clearance on `handl-os` (and close variants) before paid brand investment. See [NAMING.md](NAMING.md). |
@@ -87,7 +87,7 @@ Order matters — see [SECRET_ROTATION.md](SECRET_ROTATION.md):
 |---|---|
 | Domain | **Register handl-os.com** with the owner's card (~$15) — see [NAMING.md](NAMING.md) / [DNS_SENDING_DOMAIN.md](DNS_SENDING_DOMAIN.md). |
 | Trademark | **TESS search + counsel clearance** on `handl-os` before brand investment. |
-| D7 | Approve the prepared **git history force-push** (client-identity scrub). Until then history still has pre-scrub hits — working tree is clean. |
+| D7 | Push the verified clean git history (`0/10` PII hits) to remote `origin/main` (and request GitHub cache purge if ever public). |
 | D8 | Execute **secret rotation** ([SECRET_ROTATION.md](SECRET_ROTATION.md)). |
 | — | Sign `docs/legal/AUTHORSHIP_STATEMENT.md` / `SIGN_THIS.md`. |
 | — | Set Railway env vars (Resend/Twilio keys, `HANDL_EXTENSION_IDS`, `HANDL_ALLOWED_ORIGIN`, admin secrets, Stripe). |

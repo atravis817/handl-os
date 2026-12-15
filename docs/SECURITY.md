@@ -1,6 +1,6 @@
 # HANDL OS — Security (current state)
 
-Single accurate security document for the codebase as of **v2.2.3**
+Single accurate security document for the codebase as of **v2.2.7**
 (`handl_backend/server.py` `HANDL_VERSION`). The historical finding log is
 `/SECURITY_KIT_HANDL.md` (HSEC-01…13, dated 2026-12-11); this file supersedes it
 for "what is true now". Acceptance receipts live in
@@ -100,7 +100,7 @@ real finding — fix it, do not extend this table or the baseline.
 
 | Risk | Severity | Notes |
 |---|---|---|
-| Git history still contains pre-scrub client-identity hits | High until D7 | Working tree is clean (`scripts/pii_scan.sh`); a sanitized history is prepared and **awaits owner-approved force-push**. See VERIFICATION_REPORT Gate 1. |
+| Git history pre-scrub clones / GitHub cache | Low (D7 local history verified 0/10 hits) | Working tree, reachable history, and local reflog are verified 0/10 clean; ensure force-push to remote + GitHub cache purge if repo was ever public. |
 | Owner secret rotation not yet executed | High until D8 | Checklist in [SECRET_ROTATION.md](SECRET_ROTATION.md). Any historical exposure of admin/session/token keys is live until rotated. |
 | Rate limiter is in-memory | Medium | Resets on restart; trusted-proxy aware. Persistent auth rate limits are roadmap. |
 | Account enumeration on signup (409) | Low | Accepted for UX; unverified sessions cannot use Pro. |
