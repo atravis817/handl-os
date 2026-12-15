@@ -26,6 +26,7 @@ import db as dbmod
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -125,8 +126,124 @@ def _new_id(prefix: str) -> str:
 
 
 def template_hash(task_type: str, draft_text: str) -> str:
-    """Pin identity for a templates-only draft. Any edit changes the hash."""
-    return _sha256(_canon({"task_type": (task_type or "").strip(), "draft_text": (draft_text or "")}))
+    """Pin identity for a templates-only draft. Any edit changes the hash.
+
+    Phase 5: hashes the TEMPLATE SKELETON (text with {{placeholders}}) + task type.
+    A rendered draft is NOT hashed here — the pin is on the skeleton shape.
+    """
+    return _sha256(_canon({"task_type": (task_type or "").strip(), "skeleton": (draft_text or "")}))
+
+
+# ---- template skeleton pinning (Phase 5) ----
+# Skeletons use {{placeholder}} tokens. At send time the draft must equal
+# render(skeleton, facts) exactly — any extra sentence is blocked. Fact values
+# come from a typed allowlist with per-field validation (length, charset, numeric).
+# Malicious fact values (URL/HTML) are blocked. Free-form AI text is needs-you.
+
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z_][a-z0-9_]*)\s*\}\}")
+
+# Typed fact allowlist: name -> validation spec.
+FACT_SCHEMAS: Dict[str, Dict[str, Any]] = {
+    "customer_name": {"kind": "text", "max_len": 80},
+    "first_name": {"kind": "text", "max_len": 40},
+    "monthly_payment": {"kind": "money", "max_len": 20},
+    "system_size": {"kind": "text", "max_len": 30},
+    "annual_kwh": {"kind": "number", "max_len": 20},
+    "rep_name": {"kind": "text", "max_len": 80},
+    "company_name": {"kind": "text", "max_len": 120},
+    "survey_date": {"kind": "text", "max_len": 40},
+    "survey_time": {"kind": "text", "max_len": 20},
+    "service_type": {"kind": "text", "max_len": 60},
+    "opportunity_id": {"kind": "text", "max_len": 60},
+    "quote_number": {"kind": "text", "max_len": 40},
+    "financing_product": {"kind": "text", "max_len": 80},
+    "next_step": {"kind": "text", "max_len": 200},
+}
+
+# Characters never allowed in any fact value (markup / injection surface).
+_FORBIDDEN_FACT_CHARS = set("<>\"'`\\{}|^\x00")
+_URL_RE = re.compile(r"(https?://|www\.|javascript:|data:|<\s*script)", re.IGNORECASE)
+
+
+def extract_placeholders(skeleton: str) -> List[str]:
+    """Return the unique placeholder names in a skeleton, in order of first appearance."""
+    seen: List[str] = []
+    for m in _PLACEHOLDER_RE.finditer(skeleton or ""):
+        name = m.group(1)
+        if name not in seen:
+            seen.append(name)
+    return seen
+
+
+def validate_fact_value(name: str, value: Any) -> Tuple[bool, str]:
+    """Validate one fact value against its schema. Returns (ok, reason)."""
+    key = (name or "").strip()
+    text = "" if value is None else str(value)
+    if key not in FACT_SCHEMAS:
+        return False, f"unknown_fact:{key}"
+    spec = FACT_SCHEMAS[key]
+    max_len = int(spec.get("max_len") or 80)
+    if len(text) > max_len:
+        return False, f"fact_too_long:{key}"
+    if _URL_RE.search(text):
+        return False, f"fact_contains_url:{key}"
+    if any(ch in _FORBIDDEN_FACT_CHARS for ch in text):
+        return False, f"fact_forbidden_chars:{key}"
+    kind = spec.get("kind") or "text"
+    if kind == "money":
+        cleaned = text.replace("$", "").replace(",", "").strip()
+        if not re.match(r"^\d+(\.\d{1,2})?$", cleaned):
+            return False, f"fact_not_money:{key}"
+    elif kind == "number":
+        cleaned = text.replace(",", "").strip()
+        if not re.match(r"^\d+(\.\d+)?$", cleaned):
+            return False, f"fact_not_number:{key}"
+    else:
+        # text: letters, digits, spaces, and common punctuation only.
+        if not re.match(r"^[A-Za-z0-9 .,'’\-:/()+%°]*$", text):
+            return False, f"fact_bad_charset:{key}"
+    return True, ""
+
+
+def validate_facts(facts: Optional[Dict[str, Any]]) -> Tuple[bool, List[str]]:
+    """Validate every fact against the typed allowlist. Unknown keys are errors."""
+    problems: List[str] = []
+    for key, val in (facts or {}).items():
+        ok, reason = validate_fact_value(key, val)
+        if not ok:
+            problems.append(reason)
+    return (not problems), problems
+
+
+def render_skeleton(skeleton: str, facts: Optional[Dict[str, Any]]) -> str:
+    """Substitute {{placeholders}} from facts. Unknown placeholders stay as-is."""
+    def _sub(m: "re.Match[str]") -> str:
+        name = m.group(1)
+        val = (facts or {}).get(name)
+        return "" if val is None else str(val)
+    return _PLACEHOLDER_RE.sub(_sub, skeleton or "")
+
+
+def verify_template_render(
+    skeleton: str, task_type: str, draft_text: str, facts: Optional[Dict[str, Any]]
+) -> Tuple[bool, str]:
+    """Verify draft == render(skeleton, facts) exactly. Extra sentences are blocked.
+
+    Every substituted value must come from the typed fact allowlist and pass
+    per-field validation. Free-form AI text that does not match is rejected
+    (caller treats it as needs-you).
+    """
+    ok_facts, problems = validate_facts(facts)
+    if not ok_facts:
+        return False, ";".join(problems)
+    expected = render_skeleton(skeleton, facts)
+    draft = (draft_text or "").strip()
+    if draft != expected.strip():
+        # Distinguish an extra/edited sentence from a pure fact mismatch.
+        if expected.strip() and expected.strip() in draft:
+            return False, "extra_content_blocked"
+        return False, "draft_does_not_match_skeleton_render"
+    return True, ""
 
 
 # ---- template registry (approved, versioned by hash) ----
@@ -242,12 +359,14 @@ class AuthorityStore:
             )"""
         )
         # Approved template pins (hash-versioned). Edit invalidates pin.
+        # Phase 5: skeleton text is stored so send-time render can be verified.
         c.execute(
             """CREATE TABLE IF NOT EXISTS template_pins (
                 tenant_id TEXT NOT NULL,
                 template_id TEXT NOT NULL,
                 task_type TEXT NOT NULL DEFAULT '',
                 template_hash TEXT NOT NULL,
+                skeleton TEXT NOT NULL DEFAULT '',
                 approved_by TEXT NOT NULL DEFAULT '',
                 approved_at REAL NOT NULL,
                 revoked_at REAL,
@@ -255,6 +374,7 @@ class AuthorityStore:
                 PRIMARY KEY (tenant_id, template_id, template_hash)
             )"""
         )
+        dbmod.ensure_column(c, "template_pins", "skeleton", "TEXT NOT NULL DEFAULT ''")
         # Persisted cap counters (survive restart). key = counter bucket.
         c.execute(
             """CREATE TABLE IF NOT EXISTS cap_counters (
@@ -707,22 +827,33 @@ class AuthorityStore:
     def approve_template_pin(
         self, tenant_id: str, template_id: str, task_type: str, draft_text: str, actor: str
     ) -> Dict[str, Any]:
-        """Pin an approved template hash. Owner-gated action in API layer; audited here."""
+        """Pin an approved template skeleton. Owner-gated action in API layer; audited here.
+
+        Phase 5: `draft_text` is the TEMPLATE SKELETON (may contain {{placeholders}}).
+        The hash covers the skeleton + task type. Send-time verification renders
+        the skeleton with typed facts and requires an exact match.
+        """
         tid = (tenant_id or "").strip().lower()
         tid_tpl = (template_id or "").strip()
         ttype = (task_type or "").strip()
         if not tid or not tid_tpl:
             raise ValueError("tenant_id and template_id required")
-        th = template_hash(ttype, draft_text or "")
+        skeleton = draft_text or ""
+        th = template_hash(ttype, skeleton)
         now = _now()
         self._conn.execute(
             """INSERT OR REPLACE INTO template_pins
-               (tenant_id, template_id, task_type, template_hash, approved_by, approved_at, revoked_at, revoke_reason)
-               VALUES (?, ?, ?, ?, ?, ?, NULL, '')""",
-            (tid, tid_tpl, ttype, th, (actor or "").strip().lower(), now),
+               (tenant_id, template_id, task_type, template_hash, skeleton, approved_by, approved_at, revoked_at, revoke_reason)
+               VALUES (?, ?, ?, ?, ?, ?, ?, NULL, '')""",
+            (tid, tid_tpl, ttype, th, skeleton, (actor or "").strip().lower(), now),
         )
         self._conn.commit()
-        rec = {"template_id": tid_tpl, "task_type": ttype, "template_hash": th}
+        rec = {
+            "template_id": tid_tpl,
+            "task_type": ttype,
+            "template_hash": th,
+            "placeholders": extract_placeholders(skeleton),
+        }
         self.append_audit(
             tenant_id=tid, agent_id="", action="template_pin_approved", authority_state=AUTH_GATED,
             policy_clause="owner_gated_template_approve",
@@ -752,20 +883,60 @@ class AuthorityStore:
             )
         return count
 
-    def is_template_pin_valid(self, tenant_id: str, template_id: str, task_type: str, draft_text: str) -> Tuple[bool, str]:
-        """Valid only when an unrevoked pin exists for this exact hash."""
+    def is_template_pin_valid(
+        self,
+        tenant_id: str,
+        template_id: str,
+        task_type: str,
+        draft_text: str,
+        facts: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """Valid only when an unrevoked pin exists AND the draft matches the
+        skeleton render exactly.
+
+        Phase 5 skeleton pinning:
+        - Look up the stored skeleton for (tenant, template_id, task_type).
+        - Verify draft == render(skeleton, facts) where every substituted value
+          comes from the typed fact allowlist (per-field validated).
+        - Extra sentences / malicious fact values are rejected (caller: needs-you).
+        - Free-form AI text that does not match any pinned render is invalid.
+        """
         tid = (tenant_id or "").strip().lower()
         tid_tpl = (template_id or "").strip()
         ttype = (task_type or "").strip()
-        th = template_hash(ttype, draft_text or "")
+        # Find the active pin skeleton for this template/task.
         row = self._conn.execute(
-            """SELECT template_hash FROM template_pins
-               WHERE tenant_id = ? AND template_id = ? AND template_hash = ? AND revoked_at IS NULL""",
-            (tid, tid_tpl, th),
+            """SELECT template_hash, skeleton FROM template_pins
+               WHERE tenant_id = ? AND template_id = ? AND (task_type = ? OR task_type = '')
+                 AND revoked_at IS NULL
+               ORDER BY approved_at DESC LIMIT 1""",
+            (tid, tid_tpl, ttype),
         ).fetchone()
-        if row:
+        if not row:
+            # Fall back: hash-match a pin that stored the draft as its own skeleton
+            # (no-placeholder templates where draft == skeleton).
+            th = template_hash(ttype, draft_text or "")
+            row2 = self._conn.execute(
+                """SELECT template_hash, skeleton FROM template_pins
+                   WHERE tenant_id = ? AND template_id = ? AND template_hash = ? AND revoked_at IS NULL""",
+                (tid, tid_tpl, th),
+            ).fetchone()
+            if row2:
+                return True, th
+            return False, th
+
+        skeleton = row[1] or ""
+        th = row[0] or template_hash(ttype, skeleton)
+        # No placeholders: draft must be the skeleton itself (exact match).
+        if not extract_placeholders(skeleton):
+            if (draft_text or "").strip() == skeleton.strip():
+                return True, th
+            return False, template_hash(ttype, draft_text or "")
+        # Skeleton has placeholders: verify render(skeleton, facts) == draft.
+        ok, reason = verify_template_render(skeleton, ttype, draft_text, facts or {})
+        if ok:
             return True, th
-        return False, th
+        return False, template_hash(ttype, draft_text or "")
 
     # ---- persisted cap counters (survive restart; unknown state => fail closed) ----
 
@@ -958,8 +1129,9 @@ class AuthorityStore:
         template_id = (item.get("template_id") or item.get("task_type") or "").strip()
         task_type = (item.get("task_type") or "").strip()
         draft_text = item.get("draft_text") or ""
+        facts = item.get("facts") if isinstance(item.get("facts"), dict) else {}
         snap["template_id"] = template_id
-        valid_pin, th = self.is_template_pin_valid(tenant_id, template_id, task_type, draft_text)
+        valid_pin, th = self.is_template_pin_valid(tenant_id, template_id, task_type, draft_text, facts=facts)
         snap["template_hash"] = th
         if not template_id:
             failed.append("missing_template_id")
