@@ -102,7 +102,12 @@ class ApprovalQueue:
             if existing.tenant_id == tenant_id and existing.opportunity_id == opportunity_id and existing.task_type == task_type and existing.status == "PENDING_APPROVAL" and bool(existing.sandbox) == bool(sandbox):
                 return existing
         # Creator owns the work unless a caller assigns someone else (visibility groups).
-        owner = (owner_email or "").strip().lower() or (tenant_id or "").strip().lower()
+        # Only an email-like tenant is a person; org_id tenants leave the item unassigned.
+        owner = (owner_email or "").strip().lower()
+        if not owner:
+            tid = (tenant_id or "").strip().lower()
+            if "@" in tid and "." in tid.split("@")[-1]:
+                owner = tid
         item = QueueItem(
             id=str(uuid.uuid4())[:8],
             tenant_id=tenant_id,

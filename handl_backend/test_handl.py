@@ -4882,7 +4882,7 @@ class TestStaleReengageEndpoints(HttpTestBase):
         from autopilot import GAP_STALE
 
         cookie = self._pro("stale-ae-send@example.com")
-        tenant = "stale-ae-send@example.com"
+        tenant = self.runtime.orgs.resolve_tenant("stale-ae-send@example.com", ensure=True)
         agent = "closer"
         model = DefaultTemplateAdapter()
         # Grant send_policy + raise rung to policy_send.
@@ -4963,7 +4963,7 @@ class TestStaleReengageEndpoints(HttpTestBase):
 
     def test_audit_rows_for_auto_enroll_over_http(self):
         cookie = self._pro("stale-ae-audit@example.com")
-        tenant = "stale-ae-audit@example.com"
+        tenant = self.runtime.orgs.resolve_tenant("stale-ae-audit@example.com", ensure=True)
         report = self._generate(cookie)
         auto = report.get("auto_enroll") or {}
         self.assertGreater(auto.get("enrolled", 0), 0)
@@ -5248,7 +5248,9 @@ class TestIntakeReadPiiHttpGate(HttpTestBase):
         self.assertIn("jane@example.com", item.get("body") or "")
         self.assertEqual((item.get("pii") or {}).get("contact_email"), "jane@example.com")
         self.assertTrue(full.get("unsealed"))
-        audit = self.runtime.authority.list_audit("pii-gate-http@example.com", limit=50)
+        audit = self.runtime.authority.list_audit(
+            self.runtime.orgs.resolve_tenant("pii-gate-http@example.com", ensure=True), limit=50
+        )
         self.assertTrue(any(a.get("action") == "intake_pii_unsealed" for a in audit))
 
     def test_retention_endpoint_owner_gated_and_honored(self) -> None:
@@ -5383,6 +5385,10 @@ class TestHumanOnePushSms(HttpTestBase):
         self.assertEqual(code, 200)
         return hdrs.get("Set-Cookie", "").split(";")[0]
 
+    def _org(self, email: str) -> str:
+        """Data-plane tenant key (personal org id) for direct store access."""
+        return self.runtime.orgs.resolve_tenant(email, ensure=True)
+
     def test_sms_draft_approve_send_mock_audit_reversibility(self) -> None:
         from outbound import MockSmsProvider, one_push_approve_send_sms, clean_phone
         os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
@@ -5429,8 +5435,9 @@ class TestHumanOnePushSms(HttpTestBase):
         from authority import SEND_AUTHORITY_ENABLED
         os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
         self.assertTrue(SEND_AUTHORITY_ENABLED)
-        tenant = "sms-noauto@example.com"
-        cookie = self._pro(tenant)
+        email = "sms-noauto@example.com"
+        cookie = self._pro(email)
+        tenant = self._org(email)
         item = self.runtime.queue.enqueue(tenant, "OPP-NA", "followup_touch", "Hi, checking in on your project. Estimates are preliminary and subject to site survey, utility, and AHJ approval.", to_email="x@example.com")
         # Policy path is blocked (auto-send off)
         code, body = self.request_error("/queue/" + item.id + "/send", {"to_email": "x@example.com"}, headers={"Cookie": cookie})
@@ -5443,13 +5450,14 @@ class TestHumanOnePushSms(HttpTestBase):
 
     def test_send_sms_http_end_to_end_and_chain(self) -> None:
         os.environ.setdefault("HANDL_SESSION_SECRET", SESSION_SECRET)
-        tenant = "sms-http@example.com"
-        cookie = self._pro(tenant)
+        email = "sms-http@example.com"
+        cookie = self._pro(email)
+        tenant = self._org(email)
         draft = "Hi Jordan, following up on your solar project. Happy to help with next steps. Estimates are preliminary and subject to site survey, utility, and AHJ approval."
         item = self.runtime.queue.enqueue(tenant, "OPP-H1", "followup_touch", draft, to_email="jordan@example.com")
         before = len([i for i in self.runtime.queue.list_items(tenant) if i["status"] == "PENDING_APPROVAL"])
         code, res, _ = self.request("/queue/" + item.id + "/send_sms", {
-            "to_phone": "(555) 123-4567", "actor": tenant,
+            "to_phone": "(555) 123-4567", "actor": email,
         }, headers={"Cookie": cookie})
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])

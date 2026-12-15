@@ -4920,7 +4920,7 @@ refreshSessionState().then(() => {
             session). URL query credentials (?key=) are never accepted. The
             follow-up-sequence checkbox defaults on only for Pro/trial tenants.
             """
-            page_tenant = self._session_user()
+            page_tenant = self._tenant()
             auto_enroll_checked = False
             if page_tenant:
                 auto_enroll_checked = runtime.kill_switch.requires_upgrade(page_tenant, "sequences") is None
@@ -5277,7 +5277,7 @@ refreshSessionState().then(() => {
             tenant = self._tenant()
             if not (tenant or "").strip():
                 return False
-            aid = (agent_id or "").strip() or tenant
+            aid = (agent_id or "").strip() or self._session_user() or tenant
             try:
                 return bool(runtime.authority.has_scope(tenant, aid, CAP_READ_PII))
             except Exception:
@@ -6909,10 +6909,11 @@ loadTenants();
                 self._send_json(200, {"authenticated": False}, {"Set-Cookie": self._clear_session_cookie()})
                 return
             if self.path == "/auth/logout_all":
-                if not (tenant or "").strip():
+                user = self._session_user()
+                if not (user or "").strip():
                     self._send_json(401, {"error": "sign_in_required", "message": "Sign in to continue."})
                     return
-                revoked = runtime.auth.logout_all(tenant)
+                revoked = runtime.auth.logout_all(user)
                 runtime.queue._log(tenant, "session", f"LOGOUT_ALL:{revoked}")
                 self._send_json(200, {
                     "authenticated": False,

@@ -54,6 +54,7 @@ def filter_visible(role: Optional[str], user_email: str, items: List[Dict[str, A
     """Visibility groups: rep/field-tech see own (or unassigned) deals; manager/owner see all.
 
     Unassigned (`owner_email` empty) stays visible to everyone so shared work is not lost.
+    An owner that is not an email (legacy org_id keys) is treated as unassigned.
     """
     normalized = normalize_role(role)
     if normalized in ("owner", "manager"):
@@ -62,7 +63,7 @@ def filter_visible(role: Optional[str], user_email: str, items: List[Dict[str, A
     out = []
     for item in items or []:
         owner = (item.get(owner_key) or "").strip().lower()
-        if not owner or owner == user:
+        if not owner or owner == user or ("@" not in owner):
             out.append(item)
     return out
 
