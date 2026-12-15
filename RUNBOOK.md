@@ -4,8 +4,8 @@
 - **Production (Railway):** `https://handl-os-production.up.railway.app/`
 - **Owner Command Center:** `https://handl-os-production.up.railway.app/owner`
 - **Health Check:** `https://handl-os-production.up.railway.app/health` (`200 OK` → `{"status": "ok", "service": "handl-backend"}`)
-- **Local macOS App:** `/Users/at914/Desktop/Handl/Handl.app` (`http://127.0.0.1:8787/`)
-- **GitHub Repository:** `https://github.com/atravis817/handl-os` (`main`)
+- **Local macOS App:** ``<repo-root>`/Handl.app` (`http://127.0.0.1:8787/`)
+- **GitHub Repository:** `https://github.com/<github-owner>/<repo>` (`main`)
 
 ---
 
@@ -44,7 +44,7 @@ Amazon SES, Mailgun, or a Google app password):
 Codes are never written to logs. They expire in 15 minutes with a 5-attempt limit.
 
 ### Setup: Stripe webhook
-1. Stripe Dashboard → Developers → Webhooks → `we_1UkDDIDdmpbdczjMOsmYp1RS`.
+1. Stripe Dashboard → Developers → Webhooks → `<stripe-webhook-id>`.
 2. Copy the **Signing secret** (`whsec_...`) into `HANDL_STRIPE_WEBHOOK_SECRET`.
 3. The webhook resolves the tenant from `data.object.metadata.tenant_id` (preferred), `client_reference_id`, or `customer_email`. Configure your Payment Link / Checkout Session to pass `metadata.tenant_id`. A webhook whose event does not identify a tenant is rejected with `400 tenant_unresolved`.
 
@@ -86,11 +86,11 @@ Admin sign-in uses `HANDL_ADMIN_EMAIL` (default `admin@handl.os`) and `HANDL_ADM
 ## 5. Deploying Updates
 1. Commit & push changes to `main` (use explicit paths, never `git add .`):
    ```bash
-   cd /Users/at914/Desktop/Handl
+   cd <repo-root>
    git add handl_backend Dockerfile Procfile .gitignore .dockerignore RUNBOOK.md
    git commit -m "Your change" && git push origin main
    ```
-2. In Railway (`https://railway.com/project/cf50a120-8849-4641-9bed-cd4398e75647`), click **Settings → Source → Check for updates → Update**.
+2. In Railway (`https://railway.com/project/<railway-project-id>`), click **Settings → Source → Check for updates → Update**.
 3. Verify `https://handl-os-production.up.railway.app/health` returns `200 OK`.
 4. Confirm deploy logs show `Handl headless backend listening on http://0.0.0.0:8080`. The app now defaults to port 8080 (`PORT` is still honored).
 

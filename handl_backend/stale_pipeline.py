@@ -1,7 +1,6 @@
 """Deterministic Salesforce stale-pipeline report for Handl.
 
-This module is the productized version of the REDACTED_CLIENT handoff:
-opportunities are read from a Salesforce CSV export (with optional primary
+Opportunities are read from a Salesforce CSV export (with optional primary
 contact columns or a second Contact Roles CSV), stale is measured by
 Last Activity (never Last Modified), blank-activity rows are kept in a second
 list, duplicates are merged, contact data is cleaned, and the result is
