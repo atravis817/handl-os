@@ -136,7 +136,11 @@ demo package, handoff checklist.
 
 ## Contact
 
-<your email>
+**Via marketplace listing inbox** (SideProjectors / AcquireBase) — fastest route
+to the seller. A direct email is added to the data room at deal time; no
+personal address is published. (Decision 2026-12-15: no domain registration
+for the sale; Resend sends stay mock until keys + a verified sending domain
+exist.)
 
 ---
 
@@ -171,5 +175,5 @@ demo package, handoff checklist.
 3. [ ] Confirm PII scrub is done (item 33) — **no listing until scrub is complete**
 4. [ ] Confirm OAuth secrets rotated (D8) before sharing any admin access
 5. [ ] 3–6 demo screenshots, synthetic data only (`example.com`, `555-01xx`)
-6. [ ] Use a sale-specific contact email (not a personal daily one)
+6. [x] Contact route chosen: marketplace inbox (no personal email published; domain skipped 2026-12-15)
 7. [ ] Data room stays private until NDA — never attach the full zip publicly
